@@ -50,6 +50,11 @@ test("the tools are listed, and a DM is answered in its own thread (task roots o
   const instructions = ch.client.getInstructions();
   assert.match(instructions, /That holds in a direct message \(dm="true"\) too: answer in its thread, never at the top level of the DM\./);
   assert.ok(!instructions.includes("leave out reply"), "no top-level DM answers any more");
+  assert.ok(
+    instructions.includes("To attach a file, pass its own path in send (files, or path); if that ever fails, run gp-attach <file> and send the path it prints."),
+    "one line on attaching a file, with gp-attach as the fallback",
+  );
+  assert.equal(instructions.split("gp-attach").length, 2, "gp-attach is named once");
   assert.ok(!instructions.includes("DM task roots are on"));
   await ch.close();
 });

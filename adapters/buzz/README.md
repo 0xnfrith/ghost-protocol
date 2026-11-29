@@ -301,6 +301,61 @@ A changed setting takes effect when Claude Code next starts, or after `/reload-p
 - Each line holds the session's id, the decision and why, the channel id and the numbers (lines, characters, limits), never message text.
 - The hook needs python3 3.9 or later.
 
+## Outbox attach
+
+With a [key service](#key-service), buzz-mcp runs as the key's user and reads a file argument only inside its root, `/srv/ghost-protocol/<name>/files/`, which the session cannot write. So a path in the agent's own home (`files: ["~/report.md"]`) fails there with "no such file". The outbox attach makes such a path just work: it puts the file through the key service's outbox and gives buzz-mcp the path it can read.
+
+It is a Claude Code PreToolUse hook ([`hooks/outbox-attach`](hooks/outbox-attach), with its logic in `hooks/outbox-attach.py`), wired in [`hooks/hooks.json`](../../hooks/hooks.json) and on by default, on the buzz-mcp tools that read a file by path. In buzz-mcp at the pinned commit (`src/buzz-mcp/tools.ts`, through its `read()` in `node.ts`) those are `send` (its `path`, and each string in `files`), `mem_set`, `notes_set` and `canvas` (each `path`). Its matcher is `^mcp__.*buzz__(send|mem_set|notes_set|canvas)$`.
+
+### What it does
+
+For each file argument whose path is not already inside `files/`:
+
+1. **The checks, before anything is written.** The file is opened as the agent (a link is followed: it is the agent's own path; a relative path is read from the session's folder) and must be a regular file of at most 64 MiB. Its name in the outbox is `<8 hex>-<its name>`, a new prefix for each call, so two sends of `report.md` never collide; that name must be one the copy step takes (letters, digits, spaces and `. _ + = , @ ( ) -`, at most 200 characters). And `files/` must have room for it, counted as the copy step counts its quota (1000 files and 1 GiB in all, leaving out what it would remove first).
+2. **The copy.** The file is written into the outbox as `.<8 hex>-<name>`, a name the copy step never takes, made readable by its group (`0640`: the outbox is setgid to the key's group, and the agent's umask of `077` would leave it `0600`, which the copy step cannot open), and then renamed to `<8 hex>-<name>`. So the copy step never sees a half-written file.
+3. **The wait.** It waits, for at most 20 seconds, until the copy step ([`install/keyservice/outbox-copy`](../../install/keyservice/outbox-copy), started by the outbox's path unit) has put the file in `files/` and taken it out of the outbox, and checks that `files/` holds the same bytes (its sha256). The copy step waits until a file is two seconds old, so this takes about two seconds. While it waits, the hook touches the outbox every 2.5 seconds (a dot file made and removed): a copy step that was already running when the file came does not run again for that change, and the touch starts it again. hooks.json gives the hook 45 seconds.
+4. **The call.** Claude Code gets back the whole input with only those paths replaced by their `files/` paths (`updatedInput`). Every other field goes through unchanged. The hook sets no permission decision, so the call then goes through the session's permission rules as it would have.
+
+A path already inside `files/`, or a relative one that is there and not in the session's folder, is left as it is; one that reaches a file in `files/` through a link elsewhere (in the home, which buzz-mcp cannot see) is given that file's real path, with no copy. The same path twice in one call is one copy.
+
+**A copy that fails refuses the call,** so nothing is sent half done: a file it cannot read, one that is not a regular file, a name the copy step would refuse, a file over 64 MiB, a full `files/` folder, or a copy step that has not taken the file within the wait (it is not running, or it left the file: `journalctl -u gp-key-<name>-outbox` says why). The reason names the file and what to do, for example:
+
+```
+Outbox attach: ~/report.md was put in the key service's outbox, but its copy step had not moved it into the files folder after 20 seconds: it is not running, or it left the file (`journalctl -u gp-key-<name>-outbox` says why). The file was taken back out. Send again; if it fails again, tell your operator. Nothing was sent.
+```
+
+What it put in the outbox is taken back out again, also when the hook is stopped mid-wait (Claude Code's timeout or an interrupt: SIGTERM, SIGHUP or SIGINT, to the hook or to its process group; the wrapper passes the signal on to python3, which takes the file back before it ends). A file the copy step has already moved into `files/` stays there: only the key's user writes that folder, and the copy step removes files there after seven days.
+
+**How it shows on Buzz.** buzz-mcp posts each file under its name in `files/`, prefix and all: the event's `imeta` tag carries `filename 1a2b3c4d-report.md`, and the message's link reads `[1a2b3c4d-report.md](<…>)` (an image: `![1a2b3c4d-plot.png](<…>)`). Checked with the real buzz-mcp against the tests' fake relay (below, `GP_TEST_BUZZ_MCP`).
+
+**Without a key service** (`buzz_key_socket` empty, a socket folder whose name is not a key service's, or one with no outbox and `files/` folder) it prints nothing, and the call runs as written. A missing python3, input it cannot read, or an error of its own before any file was chosen for the outbox lets the call through unchanged too; buzz-mcp then refuses a path outside its root itself. An error after a file was chosen (a read error, say) refuses the call as a failed copy does: run as written, a relative name could send an older file of that name from `files/`. The wrapper always exits 0.
+
+**Which input the transcript keeps.** Claude Code runs the tool with the edited input, but the session's transcript (and `claude -p`'s stream) keep the call as the model wrote it, with the home path. The tool's result and the files in `files/` show what was sent. A permission denial that follows records the edited input. Checked on Claude Code 2.1.322 by [`install/test/live/outbox-attach-claude.sh`](../../install/test/live/outbox-attach-claude.sh).
+
+**The fallback, `gp-attach`.** [`tools/attach/gp-attach <file>`](../../tools/attach/) runs the same code for one file, by hand: it waits as the hook does and prints the `files/` path to pass to `send` (with no key service, the path as given). The plugin's `bin/` puts it on the PATH of the agent's Bash tool, and the channel's instructions tell the agent to use it if an attachment ever fails.
+
+### What it does not cover
+
+- **The root limit** runs at the same time, on the call as written, so it measures an attachment's name without its 9-character prefix.
+- **`edit`** and **`media_get`** take no file to send. The one-shot send (`launch.mjs send`) has no files.
+- **A copy step that took the file after the wait gave up** leaves it in `files/`, unused, until it is removed after seven days.
+- **The copy comes before the permission decision**, and at the same time as the root limit. If the person denies the permission dialog, or the root limit denies the call, the file is already in `files/` (until it is removed after seven days, and counted in the quota). The dialog shows the `files/` path the hook gave, not the folder the file came from.
+- **mem_set, notes_set and canvas** put a new copy into `files/` on every call with a `path`, each under its own prefix, so an agent that calls them often with a path uses up the quota (1000 files in seven days) faster; once it is full, every send with a file is refused with "files folder is full".
+
+### Its settings
+
+| Plugin setting | Default | Meaning |
+|---|---|---|
+| `outbox_attach` | `on` | `off` turns it off: paths go to buzz-mcp as written. |
+
+It reads the plugin's `buzz_key_socket` (`/run/ghost-protocol-key/<name>`) for the key service's name; the outbox and `files/` are `/srv/ghost-protocol/<name>/`.
+
+### Its log
+
+- One line per decision goes to `hooks/outbox-attach.log` in the plugin's data folder; without the plugin, `~/.local/state/ghost-protocol/hooks/`.
+- Each line holds the session's id, the decision (`rewrite`, `deny` or `pass`) and why, the prefix, the number of files and the time taken, never a file's name or contents.
+- The hook needs python3 3.9 or later. Its tests: `test/outbox-attach.test.mjs` (in `npm test`), with the real copy step on temporary folders. With `GP_TEST_BUZZ_MCP` set to a built `buzz-mcp.mjs`, one of them hands the hook's edited call to the real buzz-mcp (its root `files/`) and checks what it posts to the fake relay: the attachments' sha256 is the home files', under their prefixed names.
+
 ## One-shot send
 
 ```sh
@@ -647,7 +702,7 @@ The claim that the key is only in the serving process's memory rests on these li
 **What changes for the session.**
 
 - Every Buzz tool works as before, through the socket. No tool returns the key, so the model can use the tools but cannot read the key.
-- buzz-mcp now reads files on the key service's side: its `path` and `files` arguments see only the key side's `BUZZ_MCP_ROOT`. The model cannot write into that folder itself, and no file elsewhere in the session's home can be sent by path. A file the model wants to send goes through the key side's copy step: the model writes it into its outbox (`/srv/ghost-protocol/<instance>/outbox/`) under a name starting with a dot, then renames it, and the key side ([`install/keyservice/outbox-copy`](../../install/keyservice/outbox-copy)) moves regular files only, opened without following links (`O_NOFOLLOW`), into `BUZZ_MCP_ROOT` (`/srv/ghost-protocol/<instance>/files/`). The model then sends that path.
+- buzz-mcp now reads files on the key service's side: its `path` and `files` arguments see only the key side's `BUZZ_MCP_ROOT`. The model cannot write into that folder itself, and no file elsewhere in the session's home can be sent by path. A file the model wants to send goes through the key side's copy step: it is written into the outbox (`/srv/ghost-protocol/<instance>/outbox/`) under a name starting with a dot, then renamed, and the key side ([`install/keyservice/outbox-copy`](../../install/keyservice/outbox-copy)) moves regular files only, opened without following links (`O_NOFOLLOW`), into `BUZZ_MCP_ROOT` (`/srv/ghost-protocol/<instance>/files/`), whose path is then sent. The [outbox attach](#outbox-attach) does this for the model: it passes its own path, and the hook puts the file through and gives buzz-mcp the `files/` path.
 - `media_get` saves into `/srv/ghost-protocol/<instance>/media/`, which the session's user can read.
 - The channel's cursor and log are on the key service's side (its `BUZZ_STATE_DIR`), and its stderr goes to the key unit's journal.
 - The owner's tag goes to the key service (see [Logging in through the owner](#logging-in-through-the-owner)).
@@ -723,6 +778,6 @@ The key service's tests (`test/keyservice.test.mjs`) play systemd's part: a Unix
 
 `test/keyfile.test.mjs` covers the key file: hex and nsec keys in, 0400, never replaced, never through a link, a bad key refused without repeating it, a generated key, and that no output holds the key.
 
-With `GP_TEST_BUZZ_MCP` set to a built `buzz-mcp.mjs`, one more test runs the real buzz-mcp under serve: `initialize`, `tools/list`, and a stop at the end of its input. `test/lock.test.mjs` covers `BUZZ_CHANNEL_LOCK`.
+With `GP_TEST_BUZZ_MCP` set to a built `buzz-mcp.mjs`, two more tests run the real buzz-mcp: one under serve (`initialize`, `tools/list`, and a stop at the end of its input), and one that posts an outbox attach's files to the fake relay (see [Outbox attach](#outbox-attach)). `test/lock.test.mjs` covers `BUZZ_CHANNEL_LOCK`.
 
-The channel's tests start a fake relay (a local websocket server that demands NIP-42 login) and drive the real launcher and channel over MCP stdio. They cover live delivery, filtering, thread context, catch-up after a dropped connection, a relay that rejects or never answers the WebSocket handshake, a relay that stops answering, restarts, and that the key never reaches output, logs or the state file. Unit tests drive the reconnect logic with a scripted socket, one failure at a time: an error with no close event, a connection that never opens, one left closing, a login that never finishes, a silent relay, and the watchdog.
+The channel's tests start a fake relay (a local websocket server that demands NIP-42 login, with buzz-mcp's HTTP side: `POST /events` and a Blossom `PUT /upload`) and drive the real launcher and channel over MCP stdio. They cover live delivery, filtering, thread context, catch-up after a dropped connection, a relay that rejects or never answers the WebSocket handshake, a relay that stops answering, restarts, and that the key never reaches output, logs or the state file. Unit tests drive the reconnect logic with a scripted socket, one failure at a time: an error with no close event, a connection that never opens, one left closing, a login that never finishes, a silent relay, and the watchdog.

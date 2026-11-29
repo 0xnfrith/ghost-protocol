@@ -13,6 +13,8 @@ VOCABULARY.md
 adapters/
 agents/
 backlog/
+# The plugin's commands: Claude Code puts this folder on the PATH of the agent's Bash tool.
+bin/
 docker/
 docs/
 # The internal repository's own operating scripts: not part of the product.

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# outbox-attach: a Claude Code PreToolUse hook on the Buzz MCP tools that read
+# a file by path (buzz-mcp's send, with its `path` and `files`; mem_set,
+# notes_set and canvas, with their `path`). On a key service, buzz-mcp runs as
+# the key's user and reads a file only inside /srv/ghost-protocol/<name>/files,
+# so a path in the agent's home (`files: ["~/report.md"]`) fails there. This
+# hook puts each such file through the key service's outbox, waits until its
+# copy step (install/keyservice/outbox-copy) has moved it into files/, and
+# hands the call back with only those paths changed to their files/ paths.
+# The plugin wires it (hooks/hooks.json); the plugin option outbox_attach
+# switches it off.
+#
+# WHAT IT READS: the hook input (tool_name, tool_input, cwd), the plugin's
+# buzz_key_socket option (/run/ghost-protocol-key/<name>: the key service's
+# name), and the files it is asked to attach. It writes only into the key
+# service's outbox, and its log.
+#
+# WITHOUT A KEY SERVICE (buzz_key_socket empty, or no outbox and files folder
+# for it) it prints nothing: the call runs as written.
+#
+# A COPY THAT FAILS (a file it cannot read, a name the copy step refuses, a
+# file over 64 MiB, a full files folder, no copy in time) refuses the call
+# with one reason, so nothing is sent half done, and takes back out of the
+# outbox what it put there.
+#
+# Its logic, and gp-attach's: outbox-attach.py next to this file, Python 3.9
+# or later. Log: <plugin data>/hooks/outbox-attach.log (without the plugin:
+# ~/.local/state/ghost-protocol/hooks/outbox-attach.log), counts and a prefix,
+# never a file's name or contents. Tests: test/outbox-attach.test.mjs.
+#
+# This wrapper always exits 0: for a PreToolUse hook exit 2 means "block the
+# call", so an error here must not block every Buzz send. A refusal travels
+# only as JSON on stdout.
+#
+# A stop (SIGTERM, SIGHUP, SIGINT: Claude Code's timeout or an interrupt) is
+# passed on to python3, which then takes back what it put in the outbox, and
+# the wrapper waits for it to finish. Claude Code signals either the hook's
+# process group or the hook alone; this covers both.
+set -u
+case "$(printf '%s' "${CLAUDE_PLUGIN_OPTION_OUTBOX_ATTACH:-on}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')" in
+  off | false | no | 0) exit 0 ;;
+esac
+py="$(dirname "$0")/outbox-attach.py"
+[ -r "$py" ] || exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+pid=""
+trap '[ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null' TERM HUP INT
+# In the background so a signal reaches the trap at once; stdin given back
+# explicitly (a background job's is /dev/null otherwise).
+python3 -I -B "$py" <&0 &
+pid=$!
+wait "$pid"
+while kill -0 "$pid" 2>/dev/null; do wait "$pid"; done
+exit 0

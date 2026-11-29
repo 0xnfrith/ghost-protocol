@@ -83,7 +83,7 @@ if t_tool jq; then
 $(t_env jq -r '.hooks[][].hooks[].command' "$SRC/hooks/hooks.json")
 EOF
     check "every hook command is an executable file in the plugin" [ -z "$missing" ]
-    check "hooks.json wires the fifteen hook commands" [ "$n" = 15 ]
+    check "hooks.json wires the sixteen hook commands" [ "$n" = 16 ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "turn-state runs at UserPromptSubmit, Stop and StopFailure (a turn an API error ended)" \
         [ "$(t_env jq -r '[.hooks | to_entries[] | select(any(.value[].hooks[]; .command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/turn-state\"")) | .key] | sort | join(",")' "$SRC/hooks/hooks.json")" = "Stop,StopFailure,UserPromptSubmit" ]
@@ -93,11 +93,14 @@ EOF
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "the root limit runs before the Buzz send tool, alone" \
         [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__send$") | .hooks[].command' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/root-limit"' ]
+    # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
+    check "the outbox attach runs before the Buzz tools that read a file by path, alone, with longer than its wait" \
+        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__(send|mem_set|notes_set|canvas)$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/outbox-attach" 45' ]
     v="$(t_env jq -r '[.userConfig | (.root_limit_lines, .root_limit_chars, .root_limit_exempt, .root_limit_channels) | .default] | join(",")' "$SRC/.claude-plugin/plugin.json")"
     check "plugin.json: the root limit's numbers and lists are empty by default (the hook's own defaults)" [ "$v" = ",,," ]
     v="$(t_env jq -r '.userConfig.unattended | "\(.default) \(.options | join(","))"' "$SRC/.claude-plugin/plugin.json")"
     check "plugin.json: unattended is on/off, off by default (an attended instance is unchanged)" [ "$v" = "off on,off" ]
-    for k in time_stamp auto_pull chrome_guard reply_guard root_limit automode_drift memory_backup; do
+    for k in time_stamp auto_pull chrome_guard reply_guard root_limit outbox_attach automode_drift memory_backup; do
         # shellcheck disable=SC2016  # $k is jq's variable
         v="$(t_env jq -r --arg k "$k" '.userConfig[$k] | "\(.default) \(.options | join(","))"' "$SRC/.claude-plugin/plugin.json")"
         check "plugin.json: $k is on/off, on by default" [ "$v" = "on on,off" ]

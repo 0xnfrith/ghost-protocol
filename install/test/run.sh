@@ -49,7 +49,7 @@ if command -v shellcheck >/dev/null 2>&1; then
     if (cd "$ROOT" && shellcheck -x -P SCRIPTDIR install/boot.sh install/install install/install-claude-code.sh \
             install/layout/move install/layout/worktree-hook install/service/start \
             hooks/time-stamp hooks/auto-pull hooks/chrome-guard hooks/sync-mains hooks/automode-drift hooks/session-id hooks/turn-state hooks/load-proof \
-            adapters/buzz/hooks/reply-guard adapters/buzz/hooks/unattended-deny tools/ruleset/ruleset \
+            adapters/buzz/hooks/reply-guard adapters/buzz/hooks/unattended-deny adapters/buzz/hooks/outbox-attach tools/attach/gp-attach bin/gp-attach tools/ruleset/ruleset \
             tools/automode/watch install/automode-guard/guard install/automode-guard/setup install/keyservice/setup \
             install/memory-backup/backup install/memory-backup/setup hooks/memory-backup \
             statusline/statusline.sh statusline/wire \

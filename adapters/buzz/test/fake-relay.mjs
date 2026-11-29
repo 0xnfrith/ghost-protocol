@@ -24,6 +24,12 @@
 // proof checked) answers with relay-signed events, one `p` tag each.
 // hooks.presenceHttp: "ok", "fail" (an HTTP 500) or "forged" (signed by
 // another key).
+// For a client that posts over HTTP, as Block's buzz-mcp does: POST /events
+// (NIP-98 signed, its proof checked; the event's own signature checked, then
+// stored as a client's EVENT is) and PUT /upload, a Blossom upload (its kind
+// 24242 proof checked, with `t upload` and an `x` tag that is the body's
+// sha256), answered as Buzz answers one: {url, sha256, size, type}. Both are
+// recorded in stats.httpEvents and stats.uploads (the bytes too).
 import { once } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
@@ -52,10 +58,12 @@ export async function startFakeRelay({
   const relayPubkey = getPublicKey(relaySecret);
   const presence = new Map();
   const http = createServer((req, res) => {
-    if (req.method === "POST" && req.url === "/query") {
+    const routes = { "POST /query": queryHttp, "POST /events": eventsHttp, "PUT /upload": uploadHttp };
+    const route = routes[`${req.method} ${req.url}`];
+    if (route) {
       const chunks = [];
       req.on("data", (c) => chunks.push(c));
-      req.on("end", () => queryHttp(req, res, Buffer.concat(chunks)));
+      req.on("end", () => route(req, res, Buffer.concat(chunks)));
       return;
     }
     if (!String(req.headers.accept ?? "").includes("application/nostr+json")) {
@@ -94,22 +102,30 @@ export async function startFakeRelay({
       done(true);
     }
   };
+  const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+  /** The signed event in an `Authorization: Nostr <base64>` header, or null. */
+  const proofOf = (req) => {
+    try {
+      const auth = String(req.headers.authorization ?? "");
+      return JSON.parse(Buffer.from(auth.replace(/^Nostr /, ""), "base64").toString("utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const tagOf = (event, name) => event?.tags?.find((t) => t[0] === name)?.[1];
+  const fresh = (event) => Math.abs(event.created_at - Date.now() / 1000) < 60;
+  /** A NIP-98 proof for a POST of `body` to `path`. */
+  const nip98 = (req, body, path) => {
+    const proof = proofOf(req);
+    return Boolean(
+      proof && proof.kind === 27235 && verifyEvent(proof) && fresh(proof) && tagOf(proof, "u") === `${httpBase}${path}` &&
+        tagOf(proof, "method") === "POST" && tagOf(proof, "payload") === sha256(body),
+    );
+  };
   // POST /query: only the presence snapshot, after the NIP-98 proof's checks.
   const queryHttp = (req, res, body) => {
     stats.httpQueries.push({ headers: req.headers, body: body.toString("utf8") });
-    let proof;
-    try {
-      const auth = String(req.headers.authorization ?? "");
-      proof = JSON.parse(Buffer.from(auth.replace(/^Nostr /, ""), "base64").toString("utf8"));
-    } catch {
-      proof = null;
-    }
-    const want = (name) => proof?.tags?.find((t) => t[0] === name)?.[1];
-    const fresh = proof && Math.abs(proof.created_at - Date.now() / 1000) < 60;
-    const valid =
-      proof && proof.kind === 27235 && verifyEvent(proof) && fresh && want("u") === `${httpBase}/query` && want("method") === "POST" &&
-      want("payload") === createHash("sha256").update(body).digest("hex");
-    if (!valid) {
+    if (!nip98(req, body, "/query")) {
       res.writeHead(401).end(JSON.stringify({ error: "bad proof" }));
       return;
     }
@@ -127,6 +143,43 @@ export async function startFakeRelay({
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(events));
   };
+  // POST /events: a signed event, stored and pushed as a client's EVENT is.
+  const eventsHttp = (req, res, body) => {
+    let event = null;
+    try {
+      event = JSON.parse(body.toString("utf8"));
+    } catch {
+      // answered below
+    }
+    const ok = nip98(req, body, "/events") && event && verifyEvent(event);
+    stats.httpEvents.push({ event, accepted: Boolean(ok) });
+    res.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+    res.end(JSON.stringify(ok ? { accepted: true, message: "" } : { accepted: false, message: "invalid: bad proof or signature" }));
+    if (ok) relay.publish(event);
+  };
+  // PUT /upload: a Blossom upload, kept in memory and described as Buzz describes one.
+  const uploadHttp = (req, res, body) => {
+    const proof = (() => {
+      try {
+        const auth = String(req.headers.authorization ?? "").replace(/^Nostr /, "");
+        return JSON.parse(Buffer.from(auth, "base64url").toString("utf8"));
+      } catch {
+        return null;
+      }
+    })();
+    const hash = sha256(body);
+    const ok =
+      proof && proof.kind === 24242 && verifyEvent(proof) && tagOf(proof, "t") === "upload" && tagOf(proof, "x") === hash &&
+      Number(tagOf(proof, "expiration")) > Date.now() / 1000 && req.headers["x-sha-256"] === hash;
+    const type = String(req.headers["content-type"] ?? "application/octet-stream");
+    stats.uploads.push({ sha256: hash, size: body.length, type, data: body, accepted: Boolean(ok), pubkey: proof?.pubkey });
+    if (!ok) {
+      res.writeHead(401).end("bad upload proof");
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ url: `${httpBase}/media/${hash}`, sha256: hash, size: body.length, type }));
+  };
   const wss = new WebSocketServer({ server: http, verifyClient });
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
@@ -134,7 +187,7 @@ export async function startFakeRelay({
   const httpBase = `http://127.0.0.1:${http.address().port}`;
   const stored = [];
   const conns = new Set();
-  const stats = { connections: 0, auths: 0, reqs: [], handshakes: 0, rejected: 0, hung: 0, events: [], authTags: [], httpQueries: [] };
+  const stats = { connections: 0, auths: 0, reqs: [], handshakes: 0, rejected: 0, hung: 0, events: [], authTags: [], httpQueries: [], httpEvents: [], uploads: [] };
   let refuse = false;
   // refuseEvents: a reason to refuse every client EVENT with; silentEvents:
   // never answer one; refuseAuth: refuse every login.
@@ -267,7 +320,7 @@ export async function startFakeRelay({
     });
   });
 
-  return {
+  const relay = {
     url,
     stats,
     hooks,
@@ -371,6 +424,7 @@ export async function startFakeRelay({
       await new Promise((resolve) => http.close(resolve));
     },
   };
+  return relay;
 }
 
 /** A signed kind-9 channel message. */

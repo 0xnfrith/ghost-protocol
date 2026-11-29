@@ -17,9 +17,9 @@ set -euo pipefail
 
 # The test workflows: the output (and job) name in tests.yml, then the paths whose changes call it. A path ending in / is a folder,
 # any other path is one file, and * calls the row on every run, whatever changed (an empty change too).
-#   install-test   the installer, the hooks, the adapter's hooks, the tools, the status line and the plugin; its tests read README.md
-#                  and .claude-plugin/, copy the whole tracked tree into the repositories they install from, and commit to that
-#                  copy's VOCABULARY.md (keyservice.test.sh)
+#   install-test   the installer, the hooks, the adapter's hooks, the tools, the plugin's commands (bin/), the status line and the
+#                  plugin; its tests read README.md and .claude-plugin/, copy the whole tracked tree into the repositories they
+#                  install from, and commit to that copy's VOCABULARY.md (keyservice.test.sh)
 #   adapter-tests  the Buzz adapter; its load-proof test also runs the load-proof hook, which sources hooks/lib/ and install/lib/,
 #                  against the fake relay, with a manifest fixture
 #   rollout-check-test  the rollout check and, because its tests run the hooks that keep the session id and the turn marker and write
@@ -34,13 +34,13 @@ set -euo pipefail
 #   gates          the secret scan of every commit, and the scan of the tree for internal names, stray keys and email addresses:
 #                  a change anywhere can add either, so every run calls them
 rows=(
-  "install-test   .claude-plugin/ .gitignore .mcp.json README.md VOCABULARY.md adapters/ agents/ hooks/ install/ statusline/ tools/"
+  "install-test   .claude-plugin/ .gitignore .mcp.json README.md VOCABULARY.md adapters/ agents/ bin/ hooks/ install/ statusline/ tools/"
   "blackout-test  tools/blackout/"
   "adapter-tests  adapters/buzz/ hooks/load-proof hooks/lib/ install/lib/ install/test/fixtures/manifests/good-v1.toml"
   "rollout-check-test  tools/rollout-check/ hooks/session-id hooks/turn-state hooks/load-proof hooks/lib/ install/lib/ install/test/fixtures/manifests/"
   "backlog-test   backlog/ .claude-plugin/plugin.json"
   "tool-tests     tools/ docker/ .dockerignore LICENSE NOTICE persona/ AGENTS.md README.md docs/quick-start.md"
-  "evals          adapters/ hooks/ install/ docker/ .dockerignore .claude-plugin/plugin.json .mcp.json persona/ evals/"
+  "evals          adapters/ bin/ hooks/ install/ docker/ .dockerignore .claude-plugin/plugin.json .mcp.json persona/ evals/"
   "gates          *"
 )
 # The paths that no test reads, on purpose (the gates still scan them):

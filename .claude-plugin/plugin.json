@@ -141,6 +141,16 @@
       "description": "Comma-separated limits for single channels, each <channel id>=<lines>:<chars>, for example 6f1e...=10:800. A channel listed here uses its own limits instead of the two above. Empty (the default): none.",
       "default": ""
     },
+    "outbox_attach": {
+      "type": "string",
+      "title": "Outbox attach",
+      "description": "on (the default): with a key service (Key service socket folder set), a file the agent attaches to a Buzz send by its own path (files, or path; also for mem_set, notes_set and canvas) is put through the key service's outbox first, and the call is given the path buzz-mcp can read. A file that cannot be put through refuses the call, with the reason. Without a key service it does nothing. off: paths go to buzz-mcp as written.",
+      "options": [
+        "on",
+        "off"
+      ],
+      "default": "on"
+    },
     "task_roots": {
       "type": "string",
       "title": "DM task roots",

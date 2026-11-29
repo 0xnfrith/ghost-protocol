@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# gp-attach: puts one file through a key service's outbox and prints the path
+# to give the Buzz send tool (README.md here). It is the outbox attach hook's
+# own step (adapters/buzz/hooks/outbox-attach.py, the same code), for when the
+# hook did not do it: the agent runs it, then sends the path it prints.
+#
+#   gp-attach [--socket <folder>] <file>
+#
+# Exit codes: 0 the path is on stdout; 1 refused (the reason on stderr); 2 usage.
+set -u
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+py="$here/../../adapters/buzz/hooks/outbox-attach.py"
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "gp-attach: needs python3 (3.9 or later)" >&2
+    exit 1
+fi
+exec python3 -I -B "$py" attach "$@"

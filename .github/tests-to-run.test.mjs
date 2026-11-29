@@ -104,6 +104,7 @@ test("a change to one part calls only the tests that read it, and the gates", ()
   assert.deepEqual(pullRequest({ "install/lib/instance.sh": "changed\n" }), ["install-test", "adapter-tests", "rollout-check-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/session-id": "changed\n" }), ["install-test", "rollout-check-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "install/install": "changed\n" }), ["install-test", "evals", "gates"]);
+  assert.deepEqual(pullRequest({ "bin/gp-attach": "changed\n" }), ["install-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "tools/ruleset/ruleset": "changed\n" }), ["install-test", "tool-tests", "gates"]);
   assert.deepEqual(pullRequest({ "README.md": "changed\n" }), ["install-test", "tool-tests", "gates"]);
   // tools/release/t/quickstart.sh reads the quick start, README.md and AGENTS.md; the other docs stay untested.

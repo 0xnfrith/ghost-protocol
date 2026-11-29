@@ -1,6 +1,6 @@
 # Hooks
 
-The plugin ships these Claude Code hooks, wired in [`hooks.json`](hooks.json). The core ones live here; the reply guard, the root limit and unattended mode's permission hook are Buzz-specific and live in the Buzz adapter.
+The plugin ships these Claude Code hooks, wired in [`hooks.json`](hooks.json). The core ones live here; the reply guard, the root limit, the outbox attach and unattended mode's permission hook are Buzz-specific and live in the Buzz adapter.
 
 | Hook | Event | What it does | Switch |
 |---|---|---|---|
@@ -15,6 +15,7 @@ The plugin ships these Claude Code hooks, wired in [`hooks.json`](hooks.json). T
 | [`load-proof`](load-proof) | SessionStart | At a start of the instance's own `claude`, records the sha256 and first line of its class file (`CLAUDE.md` in its home) and of its team repo's `AGENTS.md`, with the plugin's version and commit, in `proof.json`, and posts one line about it on Buzz. See [Load proof](#load-proof). | `load_proof` |
 | [reply guard](../adapters/buzz/hooks/reply-guard) | Stop, and PostToolUse (the Buzz send and react tools, and the channel's task tool) | A turn in which the operator messaged the agent on Buzz cannot end until each message has an answer on Buzz; with `task_roots` on, a top-level DM from the operator also needs a task state and an answer in its thread. The PostToolUse part keeps a record of each successful send, reaction and task state, because the transcript can lag. | `reply_guard` |
 | [root limit](../adapters/buzz/hooks/root-limit) | PreToolUse (the Buzz send tool) | Refuses a top-level post (a send with no reply, in a channel or a DM) longer than 5 non-empty lines or 400 characters, and tells the agent to post a short root and put the rest in a reply. Replies are never limited. The operator's exceptions: exempt channels, a channel's own limit, and a one-time pass in a file only root can write. | `root_limit` |
+| [outbox attach](../adapters/buzz/hooks/outbox-attach) | PreToolUse (the Buzz tools that read a file by path: send, mem_set, notes_set, canvas) | With a [key service](../adapters/buzz/README.md#key-service), puts a file the agent attaches by its own path (`~/report.md`) through the key service's outbox, waits until its copy step has moved it into the folder buzz-mcp reads, and gives the call that path instead; every other field is unchanged. A file that cannot be put through refuses the call, with the reason. Without a key service it does nothing. See the [Buzz adapter's README](../adapters/buzz/README.md#outbox-attach). | `outbox_attach` |
 | [unattended-deny](../adapters/buzz/hooks/unattended-deny) | PermissionRequest | In [unattended mode](../README.md#unattended-mode), denies every permission dialog with a message telling the agent to report on Buzz that the step needs a person. | `unattended`, off by default |
 
 ## Switches
@@ -36,6 +37,7 @@ The plugin ships these Claude Code hooks, wired in [`hooks.json`](hooks.json). T
 | `memory_backup` | `on` | The memory backup's trigger; off, only its timer runs it. |
 | `reply_guard` | `on` | The reply guard; its own settings are in the [Buzz adapter's README](../adapters/buzz/README.md#reply-guard). |
 | `root_limit` | `on` | The root limit; its own settings are in the [Buzz adapter's README](../adapters/buzz/README.md#root-limit). |
+| `outbox_attach` | `on` | The outbox attach; it acts only with a key service (`buzz_key_socket`). See the [Buzz adapter's README](../adapters/buzz/README.md#outbox-attach). |
 | `load_proof` | `off` | The load proof. Only an explicit `on` turns it on; off or unset, a start of the instance's own `claude` only removes the last `proof.json`. |
 | `load_proof_channel` | empty | The Buzz channel that gets the load proof's line, a channel id. Empty: the file only, no post. |
 | `memory_limit_index_lines` | `150` | The [memory size](#memory-size) limit on `MEMORY.md`'s lines. `off` or `0`: no limit. |
@@ -101,7 +103,7 @@ An instance that already runs copies of these hooks from its own settings would 
 - bash: 3.2 or later, as macOS ships it.
 - jq: for auto-pull, the Chrome guard, the load proof and the memory size.
 - git: 2.31 or later, for auto-pull, the Chrome guard and the load proof (all read the manifest's checkout).
-- python3: 3.9 or later, for the reply guard and the root limit.
+- python3: 3.9 or later, for the reply guard, the root limit and the outbox attach.
 
 A hook whose tool is missing does nothing.
 
@@ -123,7 +125,7 @@ What each one does:
 - The core hooks have their own tests: `install/test/run.sh hook-time-stamp hook-auto-pull hook-sync-mains hook-chrome-guard hook-session-id hook-turn-state hook-load-proof hook-unattended-deny`. `hook-sync-mains`, `hook-session-id`, `hook-turn-state` and `hook-unattended-deny` end with their mutation checks.
 - The load proof's other two are in the Buzz adapter: `test/load-proof.test.mjs` (in `npm test`) runs the real hook and the real one-shot send against the fake relay, and `node test/load-proof-mutants.mjs` runs both load-proof suites against broken copies of the hook, one break each; every copy must fail. It takes a few minutes and is not part of `npm test`.
 - The memory size's test lives beside its tool: `tools/memory-size/test` runs the tool and the hook, then its revert proofs (copies with one piece of the code taken back out; the test must fail on each).
-- The reply guard's and the root limit's tests run with the Buzz adapter's (`npm test` in `adapters/buzz`).
+- The reply guard's, the root limit's and the outbox attach's tests run with the Buzz adapter's (`npm test` in `adapters/buzz`). The outbox attach's live check in real Claude Code is [`install/test/live/outbox-attach-claude.sh`](../install/test/live/outbox-attach-claude.sh).
 
 ## Memory size
 

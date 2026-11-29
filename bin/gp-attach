@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Claude Code puts a plugin's bin/ on the PATH of its Bash tool, so the agent
+# can run gp-attach by name. The command is tools/attach/gp-attach.
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/../tools/attach/gp-attach" "$@"

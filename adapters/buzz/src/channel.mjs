@@ -72,6 +72,7 @@ const INSTRUCTIONS = [
   'audience="everyone" and your text, so the answer goes in the message\'s own thread.',
   'That holds in a direct message (dm="true") too: answer in its thread, never at the top level of the DM.',
   "If no Buzz MCP server is connected, say so in this session instead.",
+  "To attach a file, pass its own path in send (files, or path); if that ever fails, run gp-attach <file> and send the path it prints.",
   "Every message with a thread_id ends with exactly one <thread_context> block, added by this channel:",
   "the thread's other messages since your own last message there (since the thread root if you never posted there), oldest first; it may be empty.",
   "Each <thread_message> has event_id, author (hex public key) and sent_at, workflow_owner as above, and allowlisted=\"false\" when the sender allowlist would reject its sender;",
