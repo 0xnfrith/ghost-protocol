@@ -4,6 +4,8 @@
 .claude-plugin/
 AGENTS.md
 .github/
+# The staging image job builds from this export for a machine that is not ours: it is not part of the product.
+!.github/workflows/staging-image.yml
 .gitignore
 .mcp.json
 LICENSE
@@ -24,4 +26,5 @@ install/
 persona/
 statusline/
 tools/
+!tools/staging-image/
 .dockerignore
