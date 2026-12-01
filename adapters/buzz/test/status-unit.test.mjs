@@ -480,6 +480,14 @@ test("own claude: the first claude above the channel must be start's pane-pid", 
   const one = tempDir("own-one");
   writeFileSync(join(one, "pane-pid"), "1\n");
   assert.equal(ownClaude(one, { start: "1", proc: tree({}) }), false, "pid 1 is never it");
+  // A pane-pid is a regular file the instance wrote: a link to one, or a folder, is not (a link could name a pid of the agent's choosing).
+  const linked = tempDir("own-link");
+  writeFileSync(join(linked, "real"), "500\n");
+  symlinkSync(join(linked, "real"), join(linked, "pane-pid"));
+  assert.equal(ownClaude(linked, { start: "600", proc: tree(nodes) }), false, "a link to the right pid");
+  const folder = tempDir("own-folder");
+  mkdirSync(join(folder, "pane-pid"));
+  assert.equal(ownClaude(folder, { start: "600", proc: tree(nodes) }), false, "a folder");
   const link = tempDir("own-link");
   symlinkSync(join(dir, "pane-pid"), join(link, "pane-pid"));
   assert.equal(ownClaude(link, { start: "600", proc: tree(nodes) }), false, "a link is refused");

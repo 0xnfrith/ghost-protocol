@@ -1,27 +1,29 @@
-// The agent's status line: one short line that says whether the agent is
-// working, idle or waiting, on what, and for what, published as a NIP-38 user
-// status (kind 30315, d=general), with the agent's presence (kind 20001)
-// beside it. Every member of the relay can read both, so the line is built
+// The agent's presence (kind 20001: online, now and every minute, and offline
+// at a clean stop) and, apart from it, its status line: one short line that
+// says whether the agent is working, idle or waiting, on what, and for what,
+// published as a NIP-38 user status (kind 30315, d=general). Every member of the relay can read both, so the line is built
 // only from fixed words, event ids, and the text the agent itself gives the
 // channel's `status` tool. A message's text has no way in: nothing here takes
 // it (see "Status line" in README.md, which is the format's one contract).
 //
 //   formatLine / parseLine   the line's grammar, its caps and its cutting
+//   Presence                 the presence beat, on its own: it needs no turn
+//                            state and no status line
 //   StatusPublisher          when a line goes out (settle, gap, refresh,
-//                            expiry), and presence; on any clock (tests use
+//                            expiry), with a Presence beside it when it is
+//                            given a way to send one; on any clock (tests use
 //                            a fake one)
-//   ownClaude                whether this channel's claude is the instance's
-//                            own (hooks/lib/own-claude.sh, in Node)
-//   watchInstance            the instance's local inputs: the turn marker
-//                            (hooks/turn-state) and the unattended-deny wait
+//   (instance.mjs: ownClaude, whether this channel's claude is the instance's
+//   own (hooks/lib/own-claude.sh, in Node), and watchInstance, the instance's
+//   local inputs: the turn marker (hooks/turn-state) and the unattended-deny wait)
 //   readStatuses             the read: each agent's newest line, its name
 //                            and its presence, every event checked
 import { createHash, randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { verifyEvent } from "nostr-tools/pure";
+import { instanceStateDir, ownClaude, realClock, watchInstance } from "./instance.mjs";
+
+// The own-claude check, the state folder and the turn marker's watch are in instance.mjs, which the key service's pipe can use too.
+export { instanceStateDir, ownClaude, realClock, watchInstance };
 
 export const KIND_STATUS = 30315;
 export const KIND_PRESENCE = 20001;
@@ -41,6 +43,9 @@ export const GAP_MS = 15_000;
 export const REFRESH_MS = 10 * 60_000;
 export const EXPIRY_SECONDS = 30 * 60;
 export const PRESENCE_MS = 60_000;
+/** start writes pane-pid a moment after claude starts its servers: until this session is known as the instance's own, look again every 2 seconds, for half a minute. */
+const OWN_RETRY_MS = 2000;
+const OWN_RETRIES = 15;
 const NAMES_KEPT = 32;
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -118,13 +123,93 @@ export function parseLine(line) {
 /** The fallback task name for a root: its first 8 hex. */
 export const rootTask = (root) => `task ${root.slice(0, 8)}`;
 
-const realClock = {
-  now: () => Date.now(),
-  setTimeout: (fn, ms) => setTimeout(fn, ms),
-  clearTimeout: (t) => clearTimeout(t),
-  setInterval: (fn, ms) => setInterval(fn, ms),
-  clearInterval: (t) => clearInterval(t),
-};
+
+/**
+ * The agent's presence: "online" at each login and every presenceMs while
+ * connected, "offline" at a clean stop, through `send` (kind 20001, content the
+ * status, no tags, as Buzz's app sends it; Buzz holds it for 180 seconds and
+ * clears it when the agent's last connection closes). Only while `own()` says
+ * this is the instance's own session: a `claude -p` the agent runs loads its
+ * own channel, which must neither say online nor take the agent offline. With
+ * no `send` it only keeps the beat, for `onBeat`, which runs after each one
+ * that `own()` allowed (the status line's first line waits for it).
+ */
+export class Presence {
+  constructor({ send = null, own = () => true, log = () => {}, clock = realClock, presenceMs = PRESENCE_MS, onBeat = () => {} }) {
+    Object.assign(this, { sendPresence: send, own, log, clock, presenceMs, onBeat });
+    this.live = false;
+    this.stopped = false;
+    this.timer = null;
+    this.notOwnSaid = false;
+    this.retryTimer = null;
+    this.retries = 0;
+  }
+
+  /** The channel logged in: online now and every presenceMs. */
+  connected() {
+    if (this.stopped) return;
+    this.live = true;
+    this.retries = 0;
+    this.clock.clearInterval(this.timer);
+    this.timer = this.clock.setInterval(() => this.beat(), this.presenceMs);
+    this.beat();
+  }
+
+  beat() {
+    if (!this.live || this.stopped) return;
+    if (!this.isOwn()) return this.lookAgain();
+    this.retries = 0;
+    if (this.sendPresence) {
+      try {
+        Promise.resolve(this.sendPresence("online")).catch(() => {});
+      } catch {
+        // not sent: the next beat tries again
+      }
+    }
+    this.onBeat();
+  }
+
+  lookAgain() {
+    if (this.retryTimer || this.retries >= OWN_RETRIES) return;
+    this.retries += 1;
+    this.retryTimer = this.clock.setTimeout(() => {
+      this.retryTimer = null;
+      this.beat();
+    }, OWN_RETRY_MS);
+  }
+
+  /** The connection is gone: nothing goes out until the next login. */
+  disconnected() {
+    this.live = false;
+    this.clock.clearInterval(this.timer);
+    this.clock.clearTimeout(this.retryTimer);
+    this.timer = this.retryTimer = null;
+  }
+
+  /** A clean stop: offline, when this was live and the instance's own. */
+  stop() {
+    const wasLive = this.live && !this.stopped && this.own();
+    this.stopped = true;
+    this.clock.clearInterval(this.timer);
+    this.clock.clearTimeout(this.retryTimer);
+    if (wasLive && this.sendPresence) {
+      try {
+        this.sendPresence("offline");
+      } catch {
+        // going anyway
+      }
+    }
+  }
+
+  isOwn() {
+    if (this.own()) return true;
+    if (!this.notOwnSaid) {
+      this.notOwnSaid = true;
+      this.log("presence: this session is not the instance's own claude (start's pane-pid); nothing is published");
+    }
+    return false;
+  }
+}
 
 /**
  * Decides the line and when it goes out. Its inputs carry no message text:
@@ -157,7 +242,7 @@ export class StatusPublisher {
     expirySeconds = EXPIRY_SECONDS,
     presenceMs = PRESENCE_MS,
   }) {
-    Object.assign(this, { sendEvent: send, sendPresence: presence, own, log, clock, settleMs, gapMs, refreshMs, expirySeconds, presenceMs });
+    Object.assign(this, { sendEvent: send, own, log, clock, settleMs, gapMs, refreshMs, expirySeconds });
     this.busy = false;
     this.root = null;
     this.names = new Map(); // root ("" for none) -> the agent's name for its task
@@ -166,7 +251,8 @@ export class StatusPublisher {
     this.sent = null; // { line, at }
     this.timer = null;
     this.refreshTimer = null;
-    this.presenceTimer = null;
+    // The beat (and presence, when `presence` is given) is the Presence's; it asks isOwn() here and says nothing itself, so the one "not the instance's own" line is this publisher's.
+    this.beating = new Presence({ send: presence, own: () => this.isOwn(), clock, presenceMs, onBeat: () => this.firstLine() });
     this.live = false;
     this.everLive = false;
     this.firstPending = false;
@@ -332,9 +418,7 @@ export class StatusPublisher {
     this.live = true;
     if (!this.everLive) this.firstPending = true;
     this.everLive = true;
-    this.clock.clearInterval(this.presenceTimer);
-    this.presenceTimer = this.clock.setInterval(() => this.beat(), this.presenceMs);
-    this.beat();
+    this.beating.connected();
     if (this.firstPending || this.timer !== null) return;
     const line = this.line();
     if (!this.sent || this.sent.line !== line) this.changed();
@@ -345,12 +429,8 @@ export class StatusPublisher {
     else if (!line.startsWith("idle") && this.refreshTimer === null) this.flush(true);
   }
 
-  /** Presence online; and the first line, when it is still to go (the session was not yet known as the instance's own). */
-  beat() {
-    if (!this.live || this.stopped || !this.isOwn()) return;
-    Promise.resolve()
-      .then(() => this.sendPresence("online"))
-      .catch(() => {});
+  /** The first line, when it is still to go (the session was not yet known as the instance's own): after a beat that was. */
+  firstLine() {
     if (this.firstPending) {
       this.firstPending = false;
       this.flush(true);
@@ -360,120 +440,16 @@ export class StatusPublisher {
   /** The connection is gone: nothing goes out until the next login. */
   disconnected() {
     this.live = false;
-    this.clock.clearInterval(this.presenceTimer);
-    this.presenceTimer = null;
+    this.beating.disconnected();
   }
 
   /** A clean stop: presence offline (the line stays as it is). */
   stop() {
-    const wasLive = this.live && !this.stopped && this.own();
     this.stopped = true;
     this.clock.clearTimeout(this.timer);
     this.clock.clearTimeout(this.refreshTimer);
-    this.clock.clearInterval(this.presenceTimer);
-    if (wasLive) {
-      try {
-        this.sendPresence("offline");
-      } catch {
-        // going anyway
-      }
-    }
+    this.beating.stop();
   }
-}
-
-// --- whose claude ---------------------------------------------------------------
-
-const procReader = {
-  ppid(pid) {
-    try {
-      const m = /^PPid:\s*(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"));
-      return m ? m[1] : "";
-    } catch {
-      const r = spawnSync("ps", ["-o", "ppid=", "-p", pid], { encoding: "utf8" });
-      return r.status === 0 ? r.stdout.replace(/\s/g, "") : "";
-    }
-  },
-  name(pid) {
-    try {
-      return readFileSync(`/proc/${pid}/comm`, "utf8").split("\n")[0];
-    } catch {
-      const r = spawnSync("ps", ["-o", "comm=", "-p", pid], { encoding: "utf8" });
-      return r.status === 0 ? r.stdout.trim().split("/").pop() : "";
-    }
-  },
-};
-
-/**
- * True when, walking up from `start` (this process's parent), the first claude
- * met is the pid in <stateDir>/pane-pid: the claude start runs in the
- * instance's pane. A process named claude, or named as the pane's process is,
- * met first is another claude (say, a `claude -p` the agent ran). Fails closed.
- */
-export function ownClaude(stateDir, { start = process.ppid, proc = procReader } = {}) {
-  let pane;
-  try {
-    const file = join(stateDir, "pane-pid");
-    if (!lstatSync(file).isFile()) return false;
-    pane = readFileSync(file, "utf8").split("\n")[0].trim();
-  } catch {
-    return false;
-  }
-  const isPid = (p) => /^[0-9]+$/.test(p) && p !== "0" && p !== "1";
-  if (!isPid(pane)) return false;
-  const paneName = proc.name(pane);
-  let p = String(start);
-  for (let i = 0; i < 64; i += 1) {
-    if (!isPid(p)) return false;
-    if (p === pane) return true;
-    const name = proc.name(p);
-    if (name === "claude" || (paneName && name === paneName)) return false;
-    p = proc.ppid(p);
-  }
-  return false;
-}
-
-/** The instance's state folder, from GP_INSTANCE_NAME, or null when this is no instance's session. */
-export function instanceStateDir(env) {
-  const name = env.GP_INSTANCE_NAME ?? "";
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return null;
-  const xdg = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  return join(xdg, "ghost-protocol", name);
-}
-
-/**
- * Reads the instance's local inputs every `everyMs`: the turn marker
- * (<state>/turn, "busy <id>" or "idle <id>": only the word is passed on) and
- * the wait file the unattended-deny hook writes (<state>/status-wait,
- * "deny <seconds>": a change is passed on as denied()). A wait file that was
- * there before the start counts for nothing. Returns a stop function.
- */
-export function watchInstance({ stateDir, onTurn, onDenied, everyMs = 1000, clock = realClock }) {
-  const read = (name) => {
-    try {
-      return readFileSync(join(stateDir, name), "utf8").split("\n")[0].slice(0, 100);
-    } catch {
-      return null;
-    }
-  };
-  let turn = null;
-  let wait = read("status-wait");
-  const tick = () => {
-    const t = read("turn");
-    if (t !== turn) {
-      turn = t;
-      const m = /^(busy|idle)(?: |$)/.exec(t ?? "");
-      if (m) onTurn(m[1]);
-    }
-    const w = read("status-wait");
-    if (w !== wait) {
-      wait = w;
-      if (w !== null && /^deny [0-9]+$/.test(w)) onDenied();
-    }
-  };
-  tick();
-  const timer = clock.setInterval(tick, everyMs);
-  timer?.unref?.();
-  return () => clock.clearInterval(timer);
 }
 
 // --- settings -------------------------------------------------------------------

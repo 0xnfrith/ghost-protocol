@@ -1,6 +1,6 @@
-// The status line in the real channel, against the fake relay: off by
-// default; on only for the instance's own session; the line and presence it
-// publishes; that no message text ever reaches them (a DM's, a private
+// The status line and presence in the real channel, against the fake relay: the
+// line off by default and presence on, both only for the instance's own
+// session; the line and presence it publishes; that no message text ever reaches them (a DM's, a private
 // channel's); the `status` and `agent_status` tools; the one-shot
 // `launch.mjs status read`; and the unattended-deny wait. The parts alone
 // are test/status-unit.test.mjs.
@@ -88,7 +88,7 @@ function room(relay, { type = "stream", visibility = type === "dm" ? "private" :
   return id;
 }
 
-test("off by default: no line, no presence, and only the task tools", async () => {
+test("the line is off by default: no line, only the task tools; presence is its own setting, on by default", async () => {
   const relay = await relayWith();
   const D = room(relay, { type: "dm" });
   const a = await agentChannel(relay, { status: null, env: { BUZZ_DM_MESSAGES: "all", BUZZ_TRUSTED_PUBKEYS: partner.npub } });
@@ -97,9 +97,35 @@ test("off by default: no line, no presence, and only the task tools", async () =
   await waitFor(() => a.ch.received.length === 1, { what: "the DM" });
   a.turn("busy");
   await pause(800);
-  assert.deepEqual([ofAgent(relay, 30315).length, ofAgent(relay, 20001).length], [0, 0]);
+  assert.equal(ofAgent(relay, 30315).length, 0, "no line");
+  assert.equal(relay.presence().get(agent.pubkey), "online", "presence, with no status line");
   assert.deepEqual(await toolNames(a.ch), ["task", "task_list"]);
   assert.doesNotMatch(a.log(), /status line on/);
+  assert.match(a.log(), /presence on/);
+});
+
+test("presence off: nothing at all with the line off, and no presence under the line either", async () => {
+  const relay = await relayWith();
+  const off = await agentChannel(relay, { status: null, env: { BUZZ_PRESENCE: "off", BUZZ_ACTIVITY: "off" } });
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  off.turn("busy");
+  await pause(800);
+  assert.deepEqual([ofAgent(relay, 30315).length, ofAgent(relay, 20001).length], [0, 0]);
+  assert.doesNotMatch(off.log(), /presence on|activity on/);
+  const relay2 = await relayWith();
+  await agentChannel(relay2, { env: { BUZZ_PRESENCE: "off", BUZZ_ACTIVITY: "off" } });
+  await waitFor(() => ofAgent(relay2, 30315).length > 0, { what: "the line" });
+  await pause(500);
+  assert.equal(ofAgent(relay2, 20001).length, 0, "the line without presence");
+});
+
+test("a bad presence setting is off, and said", async () => {
+  const relay = await relayWith();
+  const a = await agentChannel(relay, { status: null, env: { BUZZ_PRESENCE: "sometimes" } });
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  await pause(500);
+  assert.equal(ofAgent(relay, 20001).length, 0);
+  assert.match(a.log(), /BUZZ_PRESENCE must be on or off; it is off/);
 });
 
 test("on, but not an instance's session (no GP_INSTANCE_NAME): nothing published, and the log says why", async () => {

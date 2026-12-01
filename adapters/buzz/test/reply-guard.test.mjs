@@ -35,6 +35,8 @@ const KEYS = JSON.parse(readFileSync(join(FIX, "keys.json"), "utf8"));
 const OP = KEYS.op;
 const E1 = "11".repeat(32);
 const E2 = "22".repeat(32);
+const T1 = "44".repeat(32);
+const SUBTHREAD = "mcp__plugin_ghost-protocol_buzz__reply_in_subthread";
 const DM = "d3d3d3d3-0000-4000-8000-000000000001";
 const CH = "e4e4e4e4-0000-4000-8000-000000000002";
 const CH2 = "f5f5f5f5-0000-4000-8000-000000000003";
@@ -132,6 +134,13 @@ check("ch-thread-reply-to-context-id", false, "allow", "answered");
 check("ch-reply-other-thread", false, "block", "unanswered", E1);
 check("ch-tagged-wrong-channel", false, "block", "unanswered", E1);
 check("ch-tagged-npub-mention", false, "allow", "answered");
+check("subthread-reply-to-root", false, "allow", "answered");
+check("subthread-reply-to-context-id", false, "allow", "answered");
+check("subthread-reply-other-thread", false, "block", "unanswered", E1);
+check("subthread-no-parent", false, "block", "unanswered", E1);
+check("subthread-failed", false, "block", "unanswered", E1);
+check("subthread-audience-agents", false, "block", "unanswered", E1);
+check("subthread-in-dm-thread", false, "allow", "answered");
 check("send-no-channel-reply-in-thread", false, "allow", "answered");
 check("at-name-in-text", false, "allow", "answered");
 check("at-other-name-in-text", false, "block", "unanswered", E1);
@@ -348,6 +357,16 @@ test("record: a send the transcript does not show yet answers (the file at Stop 
   verdict(r, "allow", "answered");
   assert.match(r.log, /decision=allow why=answered msgs=111111111111 late=111111111111/);
 });
+test("record: a reply_in_subthread the transcript does not show yet answers, by its parent, and is kept as a reply", () => {
+  const data = dataDir();
+  verdict(stopIn(data, "subthread-reply-other-thread"), "block", "unanswered", E1);
+  recordCall(data, SUBTHREAD, { parent: T1, audience: "everyone", text: "reply-canary" }, "toolu_late40");
+  verdict(stopIn(data, "subthread-reply-other-thread"), "allow", "answered");
+  const kept = readFileSync(recordFile(data), "utf8");
+  assert.match(kept, new RegExp(`"reply": ?"${T1}"`));
+  assert.ok(!kept.includes("reply-canary"), "the record keeps ids and tags, never the text");
+});
+
 test("record: a reaction on the message answers too", () => {
   const data = dataDir();
   recordCall(data, REACT, { id: E1, emoji: "+1" }, "toolu_late02");

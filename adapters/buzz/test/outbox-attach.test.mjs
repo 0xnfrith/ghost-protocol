@@ -37,6 +37,7 @@ const OUTBOX_COPY = join(REPO, "install", "keyservice", "outbox-copy");
 const GP_ATTACH = join(REPO, "tools", "attach", "gp-attach");
 const BIN_ATTACH = join(REPO, "bin", "gp-attach");
 const SEND = "mcp__plugin_ghost-protocol_buzz__send";
+const REPLY_IN_SUBTHREAD = "mcp__plugin_ghost-protocol_buzz__reply_in_subthread";
 
 const made = [];
 const children = [];
@@ -262,15 +263,16 @@ test("a home path in files becomes its files/ path; every other field is passed 
   assert.ok(!log.includes("report"), "the log holds no file name");
 });
 
-test("send's path is rewritten too, and so is the path of mem_set, notes_set and canvas", async () => {
+test("send's path is rewritten too, and so is the path of reply_in_subthread, mem_set, notes_set and canvas_set", async () => {
   const ks = keyService();
   const src = home(ks, "notes/body.md");
   copyLoop(ks);
   for (const [tool, input] of [
     [SEND, { channel: "c1", path: "~/notes/body.md", audience: "everyone" }],
+    [REPLY_IN_SUBTHREAD, { parent: "ab".repeat(32), path: "~/notes/body.md", audience: "everyone" }],
     ["mcp__plugin_ghost-protocol_buzz__mem_set", { slug: "s", path: `${ks.home}/notes/body.md` }],
     ["mcp__plugin_ghost-protocol_buzz__notes_set", { name: "runbook", path: "  ~/notes/body.md  " }],
-    ["mcp__buzz__canvas", { channel: "c1", path: "notes/body.md" }],
+    ["mcp__buzz__canvas_set", { channel: "c1", path: "notes/body.md" }],
   ]) {
     const out = rewritten(await runHook(ks, input, { tool }));
     landed(ks, out.path, src);
@@ -278,6 +280,22 @@ test("send's path is rewritten too, and so is the path of mem_set, notes_set and
     assert.deepEqual({ ...out, path: input.path }, input, tool);
   }
   outboxClean(ks);
+});
+
+test("reply_in_subthread's files are rewritten like send's, and the old canvas tool is not this hook's", async () => {
+  const ks = keyService();
+  const a = home(ks, "a.txt");
+  const b = home(ks, "b.md");
+  copyLoop(ks);
+  const input = { parent: "cd".repeat(32), text: "t", files: ["~/a.txt", "~/b.md"], audience: "agents" };
+  const out = rewritten(await runHook(ks, input, { tool: REPLY_IN_SUBTHREAD }));
+  landed(ks, out.files[0], a);
+  landed(ks, out.files[1], b);
+  assert.deepEqual({ ...out, files: input.files }, input, "only the paths changed");
+  outboxClean(ks);
+  // `canvas` is not a tool of the pinned build; it is the name of the one before the rename.
+  const old = await runHook(ks, { channel: "c1", path: "~/a.txt" }, { tool: "mcp__buzz__canvas" });
+  assert.equal(old.out.trim(), "", "a tool the matcher does not name is left alone");
 });
 
 test("several files: each one rewritten in its place, under one prefix; the same path twice is one copy", async () => {
@@ -571,11 +589,17 @@ test("the hook's rules are outbox-copy's: the name pattern, the size limit, the 
   // The matcher is the hook's own, and covers buzz-mcp's tools that read a path.
   assert.equal(entries[0].matcher, pick(mine, /^TOOL_RE = re\.compile\(r"(.*)"\)$/m));
   const matcher = new RegExp(entries[0].matcher);
-  for (const t of ["send", "mem_set", "notes_set", "canvas"]) {
+  for (const t of ["send", "reply_in_subthread", "mem_set", "notes_set", "canvas_set"]) {
     assert.ok(matcher.test(`mcp__plugin_ghost-protocol_buzz__${t}`), t);
     assert.ok(matcher.test(`mcp__buzz__${t}`), t);
   }
-  for (const t of ["mcp__plugin_ghost-protocol_buzz__read", "mcp__plugin_ghost-protocol_buzz-channel__task", "mcp__plugin_ghost-protocol_buzz__send_x"]) {
+  for (const t of [
+    "mcp__plugin_ghost-protocol_buzz__read",
+    "mcp__plugin_ghost-protocol_buzz-channel__task",
+    "mcp__plugin_ghost-protocol_buzz__send_x",
+    "mcp__plugin_ghost-protocol_buzz__canvas",
+    "mcp__plugin_ghost-protocol_buzz__canvas_get",
+  ]) {
     assert.ok(!matcher.test(t), t);
   }
 });

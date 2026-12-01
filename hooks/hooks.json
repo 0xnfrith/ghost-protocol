@@ -1,5 +1,5 @@
 {
-  "description": "Ghost Protocol's hooks: the time stamp, auto-pull, the Chrome guard, the Buzz reply guard (and its record of Buzz calls and task states), the Buzz root limit (top-level posts kept short), the Buzz outbox attach (a file the agent attaches put through a key service's outbox), the auto-mode drift check, the memory backup's trigger, the session-id and turn-state hooks for install/service/start (turn-state also at StopFailure, which ends a turn an API error cut short), the load proof (which rule files a start found, in a file and on Buzz), the memory-size note (the agent tells its operator once when its auto memory passes a limit; no limit is set by default), and unattended mode's permission hook. See hooks/README.md.",
+  "description": "Ghost Protocol's hooks: the time stamp, auto-pull, the Chrome guard, the Buzz reply guard (and its record of Buzz calls and task states), the Buzz root limit (top-level posts kept short), the Buzz outbox attach (a file the agent attaches put through a key service's outbox), the Buzz destructive-deny (the tools that delete or take away refused unless the owner names them), the auto-mode drift check, the memory backup's trigger, the session-id and turn-state hooks for install/service/start (turn-state also at StopFailure, which ends a turn an API error cut short), the load proof (which rule files a start found, in a file and on Buzz), the Buzz rules (how to behave on Buzz, put into each session's context), the memory-size note (the agent tells its operator once when its auto memory passes a limit; no limit is set by default), and unattended mode's permission hook. See hooks/README.md.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -29,7 +29,17 @@
         ]
       },
       {
-        "matcher": "^mcp__.*buzz__send$",
+        "matcher": "^mcp__.*buzz__(delete|channel_delete|channel_archive|channel_leave|channel_move|member_remove|mem_rm|notes_rm|solo_worker_archive|solo_worker_stop)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/destructive-deny\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__.*buzz__(send|reply_in_subthread)$",
         "hooks": [
           {
             "type": "command",
@@ -39,7 +49,7 @@
         ]
       },
       {
-        "matcher": "^mcp__.*buzz__(send|mem_set|notes_set|canvas)$",
+        "matcher": "^mcp__.*buzz__(send|reply_in_subthread|mem_set|notes_set|canvas_set)$",
         "hooks": [
           {
             "type": "command",
@@ -61,7 +71,7 @@
         ]
       },
       {
-        "matcher": "^mcp__.*(buzz__(send|react)|buzz-channel__task)$",
+        "matcher": "^mcp__.*(buzz__(send|reply_in_subthread|react)|buzz-channel__task)$",
         "hooks": [
           {
             "type": "command",
@@ -130,6 +140,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/load-proof\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/buzz-rules\"",
+            "timeout": 5
           }
         ]
       }

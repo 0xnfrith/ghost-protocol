@@ -174,6 +174,14 @@ A message a Buzz workflow posts is signed by the relay's own key, so its author 
 
 Keys are 64 lower-case hex characters. Then the sender allowlist is asked about the owner instead of the author, in all three places that ask it: the delivery, the record of a dropped message, and the `allowlisted` mark in [thread context](#thread-context). The `author` attribute stays the relay's key: it is the real signer. `workflow_owner` is the owner, present only when the owner was judged (so a reader can tell the message was let in through a stamp). The owner scheduled the message; they did not necessarily write every word, since a workflow's trigger can fill in parts of its text. The channel's instructions say so. A workflow the agent itself owns (the owner is the watched identity or the key the channel logs in with) is the agent's own message and is never delivered, allowlist or not, so an agent cannot wake itself through its own workflow; in a thread it ends the context as the agent's own message does. A scheduled self-wake would need that rule lifted. A dropped workflow message is logged with both keys (`author <relay key>, workflow owner <key>`) and is kept, like any dropped message, under the owner: one owner's flood of workflows cannot push out another's.
 
+## Buzz rules
+
+Buzz's app gives its own agents a long set of base instructions: when to mention, when to publish, which audience a message has, how to thread, what to trust. A GHOST Protocol agent had the tools and none of that. [`persona/buzz-rules.md`](../../persona/buzz-rules.md) is those instructions adapted for it, about 1,000 words. Buzz's memory (Claude Code's own replaces it) and its workspace layout and working location (GHOST Protocol keeps `/data/work`) are left out. Where GHOST Protocol differs, the rules say what it does: only the owner gives instructions, and a direct message is answered in its thread.
+
+- **How it loads:** the SessionStart hook [`hooks/buzz-rules`](../../hooks/buzz-rules) puts the file into the session's context at each start (a new session, a resume, a clear, a compaction) when `buzz_relay_url` is set. The plugin setting `buzz_rules` (`on`, the default, or `off`) switches it off. It needs jq.
+- **Where it comes from:** [`persona/buzz-rules.source`](../../persona/buzz-rules.source) names the commit of block/buzz-app the rules were adapted at, and each section file with the first 32 hex digits of its sha256 there. `test/buzz-rules.test.mjs` fails when that commit is not the one in [`buzz-mcp.pin`](buzz-mcp.pin): a new pin needs the new sections read, the rules adapted, and the record rewritten with `node scripts/check-buzz-rules.mjs --write` (without `--write` it names each section whose text changed). With `GP_TEST_BUZZ_MCP` or `GP_TEST_BUZZ_APP` set, the test also holds each section to the checkout's text.
+- **What else it holds:** every tool the rules name is a tool of the pinned build, and nothing the owner ruled out is in them.
+
 ## Reply guard
 
 The reply guard is a Claude Code Stop hook ([`hooks/reply-guard`](hooks/reply-guard), with its logic in `hooks/reply-guard.py`). The plugin wires it ([`hooks/hooks.json`](../../hooks/hooks.json)), and it is on by default. It enforces one rule: a message from the operator gets its answer on Buzz, where the operator is. A reply in the terminal alone does not reach them.
@@ -183,11 +191,11 @@ The reply guard is a Claude Code Stop hook ([`hooks/reply-guard`](hooks/reply-gu
 - **When a turn ends**, it reads the current turn of the session transcript and its own record (below), and nothing else: no relay, no model.
 - **The operator's messages:** the channel's own deliveries from the operator. Copies of a `<channel>` tag anywhere else (typed text, tool output, subagents) never count.
 - **An answer** is one of these, made after the message arrived and not failed:
-  - a Buzz `send` that replies in the message's thread;
+  - a Buzz `send` that replies in the message's thread, or a `reply_in_subthread` whose `parent` is the thread's root or a message in it (its `parent` stands where a `send` has its `reply`, and it has no channel of its own, so it counts only by its place in the thread);
   - a `send` that tags the operator in the message's channel (in `mentions`, or in its text as `nostr:npub1…` or `@Name`, outside code);
   - any `send` in the operator's DM;
   - a `react` on the message itself, or the channel's `task` tool on it (a state other than `none`).
-  - A `send` with audience `agents` never counts.
+  - A `send` or `reply_in_subthread` with audience `agents` never counts.
 - **With [DM task roots](#dm-task-roots) on** (`task_roots`), a DM message from the operator is answered only by a `send` in its thread (or, in a thread, a reaction on it): a tag, `@Name` or a top-level `send` in the DM no longer counts. A top-level DM from the operator needs a state (the `task` tool on it, in its channel, whose result holds its success line, or a reaction helper's success line; the Buzz `react` tool is no state) and a `send` in its thread. A short root (one or two words and at most 40 characters) needs the state alone, unless it was set done. A catch-up root whose thread shows the agent spoke there after it has its answer. The reason names the `task` call, the `send` call, or both, and says to reply to the message itself or its thread's root. The record keeps a `task` call only when its result holds the success line. Channels are unchanged.
 - **A catch-up message** also counts as answered when a later message in the same thread shows, by its thread context, that the agent spoke there after it.
 - **An unanswered message** blocks the turn from ending, once. The reason names each open message with the `send` call that answers it. The next stop always ends (`stop_hook_active` is the loop valve), and a message still open then is logged as a miss.
@@ -229,7 +237,7 @@ Hooks get the plugin's settings as `CLAUDE_PLUGIN_OPTION_<KEY>` environment vari
 
 A channel or a DM reads best as a list of short roots: the reader scrolls the top level, sees many threads on one screen, and opens the one to dive into. One long root fills the screen and pushes the others away. The root limit keeps every top-level post short, for every agent on the plugin, so the rule does not depend on the agent remembering it.
 
-It is a Claude Code PreToolUse hook on the Buzz `send` tool ([`hooks/root-limit`](hooks/root-limit), with its logic in `hooks/root-limit.py`), wired in [`hooks/hooks.json`](../../hooks/hooks.json) and on by default. Its matcher, `^mcp__.*buzz__send$`, also takes the `send` tool of any other MCP server whose name ends in `buzz`; that is harmless, since such a tool would post to Buzz too.
+It is a Claude Code PreToolUse hook on the Buzz `send` and `reply_in_subthread` tools ([`hooks/root-limit`](hooks/root-limit), with its logic in `hooks/root-limit.py`), wired in [`hooks/hooks.json`](../../hooks/hooks.json) and on by default. A `reply_in_subthread` replies under its `parent` and is never a root, so a trimmed non-empty `parent` lets it through as a `reply` does; with none it is held to the limits like a root. Its matcher, `^mcp__.*buzz__(send|reply_in_subthread)$`, also takes the `send` tool of any other MCP server whose name ends in `buzz`; that is harmless, since such a tool would post to Buzz too.
 
 ### What it checks
 
@@ -305,7 +313,7 @@ A changed setting takes effect when Claude Code next starts, or after `/reload-p
 
 With a [key service](#key-service), buzz-mcp runs as the key's user and reads a file argument only inside its root, `/srv/ghost-protocol/<name>/files/`, which the session cannot write. So a path in the agent's own home (`files: ["~/report.md"]`) fails there with "no such file". The outbox attach makes such a path just work: it puts the file through the key service's outbox and gives buzz-mcp the path it can read.
 
-It is a Claude Code PreToolUse hook ([`hooks/outbox-attach`](hooks/outbox-attach), with its logic in `hooks/outbox-attach.py`), wired in [`hooks/hooks.json`](../../hooks/hooks.json) and on by default, on the buzz-mcp tools that read a file by path. In buzz-mcp at the pinned commit (`src/buzz-mcp/tools.ts`, through its `read()` in `node.ts`) those are `send` (its `path`, and each string in `files`), `mem_set`, `notes_set` and `canvas` (each `path`). Its matcher is `^mcp__.*buzz__(send|mem_set|notes_set|canvas)$`.
+It is a Claude Code PreToolUse hook ([`hooks/outbox-attach`](hooks/outbox-attach), with its logic in `hooks/outbox-attach.py`), wired in [`hooks/hooks.json`](../../hooks/hooks.json) and on by default, on the buzz-mcp tools that read a file by path. In buzz-mcp at the pinned commit (`src/buzz-mcp/tools.ts`, through its `read()` in `node.ts`) those are `send` and `reply_in_subthread` (each its `path`, and each string in `files`), `mem_set`, `notes_set` and `canvas_set` (each `path`). Its matcher is `^mcp__.*buzz__(send|reply_in_subthread|mem_set|notes_set|canvas_set)$`. Block renamed `canvas` to `canvas_set` after the first pin; `test/buzz-tools.test.mjs` fails when this matcher, or any other tool name in a hook, is not a tool of the pinned build.
 
 ### What it does
 
@@ -356,6 +364,15 @@ It reads the plugin's `buzz_key_socket` (`/run/ghost-protocol-key/<name>`) for t
 - Each line holds the session's id, the decision (`rewrite`, `deny` or `pass`) and why, the prefix, the number of files and the time taken, never a file's name or contents.
 - The hook needs python3 3.9 or later. Its tests: `test/outbox-attach.test.mjs` (in `npm test`), with the real copy step on temporary folders. With `GP_TEST_BUZZ_MCP` set to a built `buzz-mcp.mjs`, one of them hands the hook's edited call to the real buzz-mcp (its root `files/`) and checks what it posts to the fake relay: the attachments' sha256 is the home files', under their prefixed names.
 
+## Destructive tools
+
+Block's buzz-mcp registers tools that delete, archive, leave or stop something, with no gate of their own: `delete` (a message), `mem_rm` and `notes_rm` (a memory, a shared note), `channel_delete`, `channel_archive`, `channel_leave`, `channel_move`, `member_remove`, and `solo_worker_archive` and `solo_worker_stop`. An agent runs in auto mode with nobody to confirm, so the PreToolUse hook [`hooks/destructive-deny`](hooks/destructive-deny) (logic in `hooks/destructive-deny.py`, matcher in [`hooks/hooks.json`](../../hooks/hooks.json)) refuses all ten unless the owner names them in the plugin option `buzz_allow_destructive`: a comma list of tool names, empty by default, trimmed and lower-cased; a name outside the ten does nothing.
+
+- A refusal names the tool, says nothing was changed, and tells the agent to say in the thread what it wanted and why, not to retry. It fails closed: a missing python3 or logic file, or a logic that does not exit 0, refuses the call.
+- The log (`hooks/destructive-deny.log` in the plugin's data folder) holds the session, the decision and the tool's name, never an argument.
+- **A tool added by a new pin must be classified.** `test/buzz-tools.test.mjs` fails unless every tool in `buzz-mcp.tools` is one of the ten or is on its named list of tools that delete nothing (reads; posts and edits of the agent's own words; additions that keep what was there; drafts the owner reviews), so a bump forces the choice.
+- Tests: `test/destructive-deny.test.mjs` and `test/buzz-tools.test.mjs`.
+
 ## One-shot send
 
 ```sh
@@ -394,9 +411,37 @@ BUZZ_RELAY_URL=https://relay.example.com BUZZ_KEY_COMMAND="op read op://vault/it
 - **Login and the key:** as for the send, the key used only for the relay login. It has no key service side and no socket: `serve thread` and a `BUZZ_KEY_SOCKET` session refuse it.
 - **Exit 0:** the relay answered, with or without replies. **Exit 1:** the relay refused the login or the request, closed the connection, could not be reached, or did not answer within `BUZZ_SEND_TIMEOUT_MS` (default 30000). **Exit 2:** a usage error, or a bad setting or key. Nothing is printed then.
 
+## Presence and activity
+
+Buzz's app draws three things for an agent, and an agent that Buzz itself runs sends the signals for all of them. A GHOST Protocol agent sends the same from its channel, so it does not look offline or idle, on a phone or to its teammates. The shapes are Block's (`src/features/relay/typing-protocol.ts` and `src/features/agents/activity.ts` in block/buzz-app, `crates/buzz-acp` in block/buzz); `test/activity-unit.test.mjs` holds each one to what the app accepts.
+
+- **The green dot** (plugin setting `presence`, `BUZZ_PRESENCE`): kind 20001, content `online`, no tags, at login and every 60 seconds; Buzz holds it 180 seconds, so the dot is grey within 3 minutes of a stop. `offline` at a clean stop.
+- **The working dots** (`activity`, `BUZZ_ACTIVITY`): a typing pulse, kind 20002, no content, tags `h` (the channel) and `e` (the thread's root, marked `root`, and the message the work is for, marked `reply`). It starts when a message is delivered to the session and goes every 3 seconds until the turn ends; Buzz's clients drop the dots 8 seconds after the last pulse. If no turn follows within 30 seconds, the message did not start work, and the pulses stop.
+- **The bubble under the message, and the owner's Activity tab** (also `activity`): kind 24200 events tagged `p` (the owner), `agent` and `frame` = `telemetry`, whose content is JSON encrypted from the agent to the owner (NIP-44 v2): `turn_started` when the turn marker says busy, with the messages that started it and the thread's root; `turn_liveness` every 10 seconds (Buzz counts a turn as working for 30 seconds after its last frame); `turn_steered` for a message that arrives during the turn; `turn_completed` at its end (`cancelled` at a clean stop of the channel, `terminated` after six hours). The relay takes a frame from an agent whose login carries its owner's NIP-OA attestation, for that owner only, so without `BUZZ_AUTH_TAG` there is no telemetry, only the dots.
+
+**Where.** Only in the instance's own session: a session that [`install/service/start`](../../install/service/start) runs (`GP_INSTANCE_NAME`), under the claude whose pid start wrote to `pane-pid` (as for the status line and the session-id and turn-state hooks). A `claude -p` the agent runs loads its own channel, which publishes nothing and takes nobody offline. Start writes `pane-pid` a moment after claude starts its servers, so until the session is known as the instance's own, presence looks again every 2 seconds, for half a minute. The container image's agent runs this way, so it is on there. The turn is [`hooks/turn-state`](../../hooks/turn-state)'s marker, read once a second. A delivered message gives the dots and the frames its channel, its id and its thread's root, and nothing of its text.
+
+**What a member can learn.** Presence: online or offline, to every member of the relay. The dots: that the agent works in that thread, to those who can read the channel. The telemetry: nothing, unless the member is the owner; it names channels, message ids and times, never message text (`test/activity.test.mjs` checks).
+
+**Settings.** `presence` and `activity`, `on` (the default) or `off`; a bad value is off, and the log says so. For tests: `BUZZ_STATUS_PRESENCE_MS` and `BUZZ_STATUS_POLL_MS`, and `BUZZ_ACTIVITY_TYPING_MS`, `BUZZ_ACTIVITY_LIVENESS_MS` and `BUZZ_ACTIVITY_GRACE_MS` (milliseconds, 10 to 3,600,000). The container image's agent also puts the owner's attestation on its profile (`gp profile publish`), so Buzz's app knows whose agent it is.
+
+### With a key service
+
+There the channel runs as the key's user, who can neither tell which claude is the instance's own nor read the turn marker. The pipe (`launch.mjs channel` with `BUZZ_KEY_SOCKET`) runs in the session's user, under the claude that started it, and can. It watches the session with the same code and writes one JSON-RPC notification line into the stream to the channel when that changes (`src/session.mjs`):
+
+```json
+{"jsonrpc":"2.0","method":"notifications/ghost-protocol/session","params":{"own":true,"turn":"busy"}}
+```
+
+`own` says whether this is the instance's own claude; a `claude -p` the agent ran says `false`, and so does a session with no `GP_INSTANCE_NAME`. `turn` is `busy`, `idle` or `null`, and only for the instance's own claude.
+
+- **It is advice and nothing else.** The channel uses it to decide whether this connection may show the agent online and working, and when its turns begin and end. It opens no tool and relaxes no check, and a notification that is not exactly this one is dropped. The session already controls every byte it sends the channel, so the line gives it nothing new. Only a boolean and two fixed words cross it: no prompt, no path, no id.
+- **The pipe writes it only after the key service's first byte, and only between two lines the session sent**, so it never lands inside a message. Without it (an older pipe), `own` stays false: the agent looks offline, as before. A connection whose session said `own: false` sends no presence, dots or telemetry, and never takes the agent offline.
+- The status line stays off in a key service: it needs more of the session than this.
+
 ## Status line
 
-Off by default (`status_line`, `BUZZ_STATUS`). When on, the channel publishes one short public line about the agent, and its presence, to the relay. **This section is the line's one contract:** the channel's `agent_status` tool, the one-shot `status read`, and any other reader follow it.
+Off by default (`status_line`, `BUZZ_STATUS`). When on, the channel publishes one short public line about the agent to the relay. Presence has its own setting and is on by default (see [Presence and activity](#presence-and-activity)). **This section is the line's one contract:** the channel's `agent_status` tool, the one-shot `status read`, and any other reader follow it.
 
 ### The line
 
@@ -415,7 +460,7 @@ A NIP-38 user status: kind 30315, one tag `["d","general"]`, and for working and
   - `waiting | task: update to version 0.16.0 | waits on: the operator's yes`
   - `waiting | waits on: a person to allow a step`
 - **Expiry:** a working or waiting line expires 30 minutes after it is sent, and is sent again every 10 minutes while it still holds. When that resend falls due while the connection is down, the same line goes out again at the next login, so a line that still holds never expires. An `idle` line never expires. Buzz's relay does not apply NIP-40 itself, so a reader compares the tag with its own clock: an expired line no longer holds (the agent stopped mid-task). Buzz's app does the same.
-- **Presence:** kind 20001, content `online` (no tags, as Buzz's app sends it), at login and every 60 seconds on the channel's own connection; Buzz holds it for 180 seconds. `offline` at a clean stop. Buzz also clears it when the agent's last connection closes.
+- **Presence:** kind 20001, as [Presence and activity](#presence-and-activity) says. It goes out with or without the line.
 
 ### What a member can learn
 
@@ -568,7 +613,9 @@ The plugin asks for the settings that have a plugin name. The rest are environme
 | `task_open_emoji`, `task_done_emoji` | `BUZZ_TASK_OPEN_EMOJI`, `BUZZ_TASK_DONE_EMOJI` | no | The reactions of the open and done states: a plain emoji, or a custom emoji's name. Defaults: ⭕ and ✅. |
 | `task_open_emoji_url`, `task_done_emoji_url` | `BUZZ_TASK_OPEN_EMOJI_URL`, `BUZZ_TASK_DONE_EMOJI_URL` | no | A custom emoji's image, `https://`. Empty for a plain emoji. A bad emoji setting turns the task tools off (they answer with the reason, and the log says it at start); the channel keeps running. A plain emoji is no ASCII and no space, at most 64 bytes. |
 | `buzz_operator_pubkeys` | `BUZZ_OPERATOR_PUBKEYS` | no | The reply guard's operator (see [its settings](#its-settings)). The channel reads it only to warn at start when task roots are on and an operator key is not trusted. |
-| `status_line` | `BUZZ_STATUS` | no | `on`: the [status line](#status-line) and presence. `off` (the default): none. |
+| `status_line` | `BUZZ_STATUS` | no | `on`: the [status line](#status-line). `off` (the default): none. |
+| `buzz_rules` | | no | `on` (the default) or `off`: the [Buzz rules](#buzz-rules) put into each session's context. |
+| `presence`, `activity` | `BUZZ_PRESENCE`, `BUZZ_ACTIVITY` | no | `on` (the default) or `off`: [presence, and the dots and the telemetry](#presence-and-activity). |
 | `status_agents` | `BUZZ_STATUS_AGENTS` | no | Comma-separated public keys (hex or `npub1…`) that `agent_status` and `status read` read by default, besides the agent's own. Empty by default. |
 | `buzz_mcp_path` | `BUZZ_MCP_PATH` | no | A built `buzz-mcp.mjs` to use instead of the one the build script makes. |
 | | `BUZZ_AUTH_TAG` | no | The owner's NIP-OA `auth` tag, as one JSON array: `["auth", "<owner public key, 64 hex>", "<conditions>", "<signature, 128 hex>"]`. When set, the channel and the one-shot send add it to their relay logins (see [Logging in through the owner](#logging-in-through-the-owner)). Unset, the logins are as before. A malformed value stops the channel at start, and the send before it connects (exit 2), with a fixed message. |
@@ -632,6 +679,7 @@ A key service keeps the key with another OS user. systemd runs the channel and b
 **The pipe: the session's side.** Set `buzz_key_socket` (`BUZZ_KEY_SOCKET`) to the folder of the key service's sockets. Then `launch.mjs channel` and `launch.mjs buzz-mcp`:
 
 - read no key, run no key command and install nothing;
+- for the channel, write the session's advice (whether this is the instance's own claude, and its turn) into the stream to it, between the session's own lines: [Presence and activity](#with-a-key-service);
 - refuse to start if `BUZZ_KEY_COMMAND` or `BUZZ_PRIVATE_KEY` is set too: leave the plugin's key command empty, or this side still holds a way to the key;
 - drop the empty `BUZZ_KEY_COMMAND` the plugin passes anyway (`.mcp.json` names it for every server, filled in or not): the pipe runs itself again without it (`execve`: the same process, stdin and stdout), so the name is not in its `/proc/<pid>/environ`. Node.js before 22.15 has no `process.execve`, and a node binary the pipe cannot run is checked first; in both cases the empty name stays, and the pipe says so on stderr. A run again that fails past that check cannot go back: Node.js aborts the process, so the pipe ends and Claude Code sees the server exit;
 - connect to `<folder>/channel.sock` or `<folder>/buzz-mcp.sock` and copy bytes both ways. Claude Code sees an ordinary stdio MCP server, the channel's `claude/channel` handshake and its notifications included;
@@ -725,11 +773,13 @@ The launcher starts buzz-mcp from that path. It warns on stderr when the built c
 
 ### Updating buzz-mcp
 
-1. Pick the new `block/buzz-app` commit, and note its full 40-character id.
+1. Pick the new `block/buzz-app` commit, a tagged release, and note its full 40-character id (the commit a tag points at, not the tag object).
 2. Change the `commit=` line in [`buzz-mcp.pin`](buzz-mcp.pin).
 3. Rebuild: `scripts/build-buzz-mcp.sh`. The changed pin makes it rebuild.
-4. Run the tests (`npm test` in this folder) and the [live check](#live-check).
-5. Open a pull request with the pin change and what you checked.
+4. Make the tool list again: `node scripts/list-buzz-mcp-tools.mjs --write`. It writes [`buzz-mcp.tools`](buzz-mcp.tools), the tools the new build offers. A tool that a hook names and the build lacks fails `test/buzz-tools.test.mjs`: Block renames tools between releases (`canvas` became `canvas_set`, `channels` became `channel_list`), and a hook on an old name never fires and never says so. A tool the build adds that deletes or takes something away belongs in `hooks/destructive-deny.py`, with its matcher in `hooks/hooks.json`.
+5. Compare the packages bundled in the build with the repository's `NOTICE` and `docs/provenance.md` (`tools/release/t/provenance.sh` holds the list): a package that is new needs its licence and copyright line there.
+6. Run the tests (`npm test` in this folder, with `GP_TEST_BUZZ_MCP` set to the build) and the [live check](#live-check).
+7. Open a pull request with the pin change and what you checked.
 
 ## Live check
 

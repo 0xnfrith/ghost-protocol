@@ -7,7 +7,10 @@ This product ships with, and builds into its image, third-party software:
 buzz-mcp (the Buzz tools, as a stdio MCP server)
 
   Built from: https://github.com/block/buzz-app
-  At commit:  facef4d5bdb494dca46f20c5bd881e402d2b4331 (adapters/buzz/buzz-mcp.pin)
+  At commit:  464b1b4fb6b32de5c25921a8278a2d13b14f4c4e (adapters/buzz/buzz-mcp.pin; Block's release v1.0.9)
+  Adapted: persona/buzz-rules.md is adapted from the base-prompt sections of the
+  same repository at the same commit (src/features/agent-harness/sections),
+  which persona/buzz-rules.source lists; the changes are the adaptation.
   Copyright 2026 Block, Inc.
   Licensed under the Apache License, Version 2.0.
 
@@ -253,7 +256,8 @@ Packages bundled into buzz-mcp
 
 The buzz-mcp build is one script with its npm dependencies bundled in. These
 are the packages it holds (the versions at the pinned commit), with their
-licences. Each copyright line is the one in the package's own LICENSE file.
+licences. Each copyright line is the one in the package's own LICENSE file, without the
+author's email address if it has one (this tree is scanned for addresses).
 
   @modelcontextprotocol/server 2.3.1
       Apache License, Version 2.0, and the MIT License for contributions that
@@ -269,6 +273,80 @@ licences. Each copyright line is the one in the package's own LICENSE file.
   zod 4.6.5                  MIT License. Copyright (c) 2025 Colin McDonnell
   nostr-tools 2.25.2         The Unlicense: a dedication to the public domain
                              (https://unlicense.org/).
+  ccount 2.0.1               MIT License. Copyright (c) 2015 Titus Wormer
+  character-entities 2.0.2   MIT License. Copyright (c) 2015 Titus Wormer
+  decode-named-character-reference 1.3.0
+                             MIT License. Copyright (c) Titus Wormer
+  escape-string-regexp 5.0.0
+                             MIT License. Copyright (c) Sindre Sorhus (https://sindresorhus.com)
+  mdast-util-find-and-replace 3.0.2
+                             MIT License. Copyright (c) Titus Wormer
+  mdast-util-from-markdown 2.0.3
+                             MIT License. Copyright (c) Titus Wormer
+  mdast-util-gfm 3.1.0       MIT License. Copyright (c) Titus Wormer
+  mdast-util-gfm-autolink-literal 2.0.1
+                             MIT License. Copyright (c) 2020 Titus Wormer
+  mdast-util-gfm-footnote 2.1.0
+                             MIT License. Copyright (c) Titus Wormer
+  mdast-util-gfm-strikethrough 2.0.0
+                             MIT License. Copyright (c) 2020 Titus Wormer
+  mdast-util-gfm-table 2.0.0
+                             MIT License. Copyright (c) 2020 Titus Wormer
+  mdast-util-gfm-task-list-item 2.0.0
+                             MIT License. Copyright (c) 2020 Titus Wormer
+  mdast-util-to-string 4.0.0
+                             MIT License. Copyright (c) 2015 Titus Wormer
+  micromark 4.0.2            MIT License. Copyright (c) Titus Wormer
+  micromark-core-commonmark 2.0.3
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-extension-gfm 3.0.0
+                             MIT License. Copyright (c) 2020 Titus Wormer
+  micromark-extension-gfm-autolink-literal 2.1.0
+                             MIT License. Copyright (c) 2020 Titus Wormer
+  micromark-extension-gfm-footnote 2.1.0
+                             MIT License. Copyright (c) 2021 Titus Wormer
+  micromark-extension-gfm-strikethrough 2.1.0
+                             MIT License. Copyright (c) 2020 Titus Wormer
+  micromark-extension-gfm-table 2.1.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-extension-gfm-task-list-item 2.1.0
+                             MIT License. Copyright (c) 2020 Titus Wormer
+  micromark-factory-destination 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-factory-label 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-factory-space 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-factory-title 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-factory-whitespace 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-character 2.1.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-chunked 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-classify-character 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-combine-extensions 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-decode-numeric-character-reference 2.0.2
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-decode-string 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-html-tag-name 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-normalize-identifier 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-resolve-all 2.0.1
+                             MIT License. Copyright (c) Titus Wormer
+  micromark-util-subtokenize 2.1.0
+                             MIT License. Copyright (c) Titus Wormer
+  unist-util-is 6.0.1        MIT License. Copyright (c) 2015 Titus Wormer
+  unist-util-stringify-position 4.0.0
+                             MIT License. Copyright (c) 2016 Titus Wormer
+  unist-util-visit-parents 6.0.2
+                             MIT License. Copyright (c) 2016 Titus Wormer
+  yaml 2.9.1                 ISC License. Copyright Eemeli Aro
 
 The MIT License:
 
@@ -289,6 +367,20 @@ The MIT License:
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+The ISC License (yaml):
+
+  Permission to use, copy, modify, and/or distribute this software for any purpose
+  with or without fee is hereby granted, provided that the above copyright notice
+  and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+  REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+  FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+  INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+  OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+  TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+  THIS SOFTWARE.
 
 The adapter's own npm dependencies (adapters/buzz, installed into the image with
 `npm ci --omit=dev`) are under the MIT, ISC, BSD-2-Clause, BSD-3-Clause and

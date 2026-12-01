@@ -15,6 +15,7 @@ import sys
 
 SERVER = "plugin:ghost-protocol:buzz-channel"
 SEND = "mcp__plugin_ghost-protocol_buzz__send"
+SUBTHREAD = "mcp__plugin_ghost-protocol_buzz__reply_in_subthread"
 REACT = "mcp__plugin_ghost-protocol_buzz__react"
 TASK = "mcp__plugin_ghost-protocol_buzz-channel__task"
 
@@ -130,6 +131,15 @@ class T:
             inp["mentions"] = mentions
         return self.tool(SEND, inp, ok=ok, sidechain=sidechain)
 
+    def subthread(self, parent=None, mentions=None, audience="everyone", ok=True, text="reply-canary"):
+        """reply_in_subthread: a reply under `parent`, with no channel of its own."""
+        inp = {"audience": audience, "text": text}
+        if parent:
+            inp["parent"] = parent
+        if mentions is not None:
+            inp["mentions"] = mentions
+        return self.tool(SUBTHREAD, inp, ok=ok)
+
     def react(self, e, off=None, ok=True):
         inp = {"id": e, "emoji": "👍"}
         if off is not None:
@@ -217,6 +227,15 @@ def fixtures():
     case("nostr-npub-in-text").msg(E1, OP, CH, S1).send(CH, None, [], text="nostr:%s reply-canary" % OP_NPUB).say()
     case("nostr-other-npub-in-text").msg(E1, OP, CH, S1).send(
         CH, None, [], text="nostr:%s reply-canary" % _bech32_npub(AGENT)).say()
+    # reply_in_subthread names the message it replies under as `parent`, and has no channel
+    case("subthread-reply-to-root").msg(E1, OP, CH, S1, thread=T1).subthread(T1).say()
+    case("subthread-reply-to-context-id").msg(
+        E1, OP, CH, S1, thread=T1, ctx=("agent_reply", "0", [(E2, AGENT, S1)])).subthread(E2).say()
+    case("subthread-reply-other-thread").msg(E1, OP, CH, S1, thread=T1).subthread(E3).say()
+    case("subthread-no-parent").msg(E1, OP, CH, S1, thread=T1).subthread(None, [OP]).say()
+    case("subthread-failed").msg(E1, OP, CH, S1, thread=T1).subthread(T1, ok=False).say()
+    case("subthread-audience-agents").msg(E1, OP, CH, S1, thread=T1).subthread(T1, audience="agents").say()
+    case("subthread-in-dm-thread").msg(E1, OP, DM, S1, dm=True, thread=T1).subthread(T1).say()
     case("send-no-channel-reply-in-thread").msg(E1, OP, CH, S1, thread=T1).send(None, E1, []).say()
     case("send-no-channel-no-reply").msg(E1, OP, CH, S1, thread=T1).send(None, None, [OP]).say()
     # order: an answer must come after the message

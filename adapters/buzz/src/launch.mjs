@@ -52,6 +52,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { keyFdProblem, namedFd, PIPE_WAIT_MS, pipe, probe, readFd, untrustedCode, untrustedFolder } from "./keyservice.mjs";
+import { adviceLine, watchSession } from "./session.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const say = (message) => process.stderr.write(`buzz-channel launch: ${message}\n`);
@@ -232,7 +233,7 @@ async function pipeTo(target, folder) {
   if (target === "thread") fail("BUZZ_KEY_SOCKET is set, but the one-shot thread read has no socket and no key service side");
   if (target === "status") fail("BUZZ_KEY_SOCKET is set, but the one-shot status read has no socket and no key service side");
   if (target === "channel" && (setting("BUZZ_STATUS") ?? "").toLowerCase() === "on") {
-    say("BUZZ_STATUS=on has no effect with a key service: the channel runs as the key's user, which cannot read the session's turn state, so the status line is off");
+    say("BUZZ_STATUS=on has no effect with a key service: the channel runs as the key's user, which cannot read the session's turn state, so the status line is off (presence and activity go on: this side tells the channel which claude is the instance's own, and its turn)");
   }
   if (setting("BUZZ_KEY_COMMAND") || "BUZZ_PRIVATE_KEY" in process.env) {
     fail(
@@ -250,6 +251,8 @@ async function pipeTo(target, folder) {
     output: process.stdout,
     say,
     waitMs,
+    // The channel's presence and activity need two facts the key's user cannot see; this side says them (src/session.mjs).
+    session: target === "channel" ? { watch: (onLine) => watchSession({ onChange: (state) => onLine(adviceLine(state)) }) } : null,
   });
   setTimeout(() => process.exit(), 1000).unref();
 }

@@ -1,7 +1,7 @@
 {
   "name": "ghost-protocol",
   "displayName": "Ghost Protocol",
-  "version": "0.15.7",
+  "version": "0.16.0",
   "description": "A personal agent system for Claude Code. First adapter: Buzz, a channel that pushes Buzz mentions into a running session.",
   "author": {
     "name": "0xnfrith"
@@ -129,6 +129,19 @@
       "description": "The most characters a top-level post may have, counted as characters (code points), not bytes; each of a post's first three links (URL characters only, up to 200) counts as 20, and an attached file that is not an image or video counts its name. Empty (the default): 400.",
       "default": ""
     },
+    "buzz_rules": {
+      "type": "string",
+      "title": "Buzz rules",
+      "description": "on (the default): at each start of a session, when a Buzz relay is set, the plugin puts persona/buzz-rules.md into its context: how to behave on Buzz (when to mention and to publish, which audience, how to thread), adapted from the instructions Buzz's own agents get. off: nothing. See adapters/buzz/README.md, Buzz rules.",
+      "options": ["on", "off"],
+      "default": "on"
+    },
+    "buzz_allow_destructive": {
+      "type": "string",
+      "title": "Destructive Buzz tools allowed",
+      "description": "Comma-separated names of the Buzz tools that delete, archive, leave or stop something which the agent may use: delete, mem_rm, notes_rm, channel_delete, channel_archive, channel_leave, channel_move, member_remove, solo_worker_archive, solo_worker_stop. Empty (the default): all ten are refused by the destructive-deny hook. See adapters/buzz/README.md, Destructive tools.",
+      "default": ""
+    },
     "root_limit_exempt": {
       "type": "string",
       "title": "Root limit exempt channels",
@@ -191,6 +204,20 @@
       "description": "off (the default): no status line. on: the agent publishes a short public status line (working, idle or waiting, on what task, for what) and its presence to the relay, where every member can read them. Built only from fixed words, event ids and the words the agent gives its status tool, never from a message's text. Only for an instance that install/service/start runs, and not with a key service. See adapters/buzz/README.md, Status line.",
       "options": ["off", "on"],
       "default": "off"
+    },
+    "presence": {
+      "type": "string",
+      "title": "Presence",
+      "description": "on (the default): the agent tells the relay it is online, now and every minute, and offline when it stops: Buzz shows a green dot to every member of the relay, on phones too, and nothing more than online or offline. off: it says nothing. Only for an instance that install/service/start runs. See adapters/buzz/README.md, Presence and activity.",
+      "options": ["on", "off"],
+      "default": "on"
+    },
+    "activity": {
+      "type": "string",
+      "title": "Activity",
+      "description": "on (the default): while a turn works for a message, the agent sends the working dots to that message's thread, and encrypted telemetry of the turn to its owner, which Buzz shows as the bubble under the message and as live work on the owner's Activity tab. The telemetry needs the owner's attestation (buzz_auth_tag). off: neither. Only for an instance that install/service/start runs. See adapters/buzz/README.md, Presence and activity.",
+      "options": ["on", "off"],
+      "default": "on"
     },
     "status_agents": {
       "type": "string",

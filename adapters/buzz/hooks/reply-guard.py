@@ -25,7 +25,9 @@ channel, structure only):
     results, typed prompts and subagent (sidechain) entries are never read as
     deliveries either.
   - The agent's answers are assistant tool_use blocks: the Buzz MCP `send`
-    (channel, reply, mentions, audience, text) and `react` (id, emoji, off),
+    (channel, reply, mentions, audience, text), `reply_in_subthread` (parent,
+    mentions, audience, text: it counts as a send whose reply is its parent) and
+    `react` (id, emoji, off),
     the buzz channel's `task` (channel, id, state), or a Bash command running
     one of the reaction helpers named in reply_guard_helpers, as <helper> <id>
     [<state>]. Each is paired with its tool_result; an is_error result is not
@@ -125,7 +127,7 @@ ATTR_RE = re.compile(r' ([a-z_]+)="([^"<>]*)"')
 # The channel's thread context: the LAST block, closing right before </channel>.
 CTX_RE = re.compile(r'<thread_context thread_id="([0-9a-f]{64})"((?: [a-z_]+="[^"<>]*")*)>([^<]*(?:<(?!/?thread_context)[^<]*)*)</thread_context>\s*</channel>\s*\Z')
 CTX_MSG_RE = re.compile(r'<thread_message event_id="([0-9a-f]{64})"')
-SEND_RE = re.compile(r"^mcp__.*buzz__send$")
+SEND_RE = re.compile(r"^mcp__.*buzz__(send|reply_in_subthread)$")
 REACT_RE = re.compile(r"^mcp__.*buzz__react$")
 # The buzz channel's own tool that sets a task root's state (src/task.mjs).
 TASK_RE = re.compile(r"^mcp__.*buzz-channel__task$")
@@ -382,9 +384,11 @@ def answers_in(d):
             text = inp.get("text") if isinstance(inp.get("text"), str) else ""
             tagged = set(k for k in (parse_key(str(x)) for x in ments) if k)
             tagged |= set(k for k in (npub_to_hex(x) for x in NOSTR_RE.findall(text)) if k)
+            # reply_in_subthread names the message it replies under as `parent`.
+            replying = inp.get("parent" if name.endswith("reply_in_subthread") else "reply")
             out.append({"kind": "send", "id": tid,
                         "channel": str(inp.get("channel") or "").lower(),
-                        "reply": str(inp.get("reply") or "").lower(),
+                        "reply": str(replying or "").lower(),
                         "mentions": tagged,
                         "text": CODE_RE.sub(" ", text),
                         "audience": inp.get("audience")})
@@ -432,7 +436,7 @@ def results_in(d, want):
 
 
 # --- The check --------------------------------------------------------------------
-NEEDLES = (b'"kind":"channel"', b"buzz__send", b"buzz__react", b"buzz-channel__task",
+NEEDLES = (b'"kind":"channel"', b"buzz__send", b"buzz__reply_in_subthread", b"buzz__react", b"buzz-channel__task",
            b'"is_error":true') + tuple(n.encode() for n in HELPERS)
 
 

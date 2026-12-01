@@ -93,3 +93,33 @@ export function filesUnder(dir) {
 export function keyAbsent(key, texts) {
   return texts.every((t) => !t.includes(key.hex) && !t.toLowerCase().includes(key.hex) && !t.includes(key.nsec));
 }
+
+/** A clock whose time moves only when advance() says so, timers and all (a timer that fires may leave work for the microtask queue: await it, or settle). */
+export function fakeClock(start = 1_800_000_000_000) {
+  let t = start;
+  let seq = 0;
+  const timers = new Map();
+  return {
+    now: () => t,
+    setTimeout: (fn, ms) => (timers.set(++seq, { at: t + ms, fn }), seq),
+    clearTimeout: (id) => timers.delete(id),
+    setInterval: (fn, ms) => (timers.set(++seq, { at: t + ms, fn, every: ms }), seq),
+    clearInterval: (id) => timers.delete(id),
+    async advance(ms) {
+      const end = t + ms;
+      for (;;) {
+        let next = null;
+        for (const [id, x] of timers) if (x.at <= end && (!next || x.at < next[1].at)) next = [id, x];
+        if (!next) break;
+        const [id, x] = next;
+        t = x.at;
+        if (x.every) x.at += x.every;
+        else timers.delete(id);
+        x.fn();
+        await new Promise((r) => setImmediate(r));
+      }
+      t = end;
+      await new Promise((r) => setImmediate(r));
+    },
+  };
+}

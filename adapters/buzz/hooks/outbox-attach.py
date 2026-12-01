@@ -29,8 +29,9 @@ puts the file through the outbox:
      the file came, and so missed it, runs again;
   4. the path becomes <files>/<8 hex>-<name>.
 
-The hook does this for every file argument of the call (the send tool's `path`
-and each string in its `files`; mem_set's, notes_set's and canvas's `path`),
+The hook does this for every file argument of the call (the `path` and each
+string in the `files` of send and reply_in_subthread; mem_set's, notes_set's
+and canvas_set's `path`),
 and hands Claude Code back the whole input with only those paths replaced
 (updatedInput). It sets no permission decision: the call then goes through the
 session's permission rules as it would have. A path already inside files/ (or
@@ -70,10 +71,10 @@ import time
 OPT = "CLAUDE_PLUGIN_OPTION_"
 # The tools of buzz-mcp (block/buzz-app src/buzz-mcp/tools.ts at the pinned
 # commit) that read a file by path, through its read() against BUZZ_MCP_ROOT:
-# send (`path`, and each string in `files`), mem_set, notes_set and canvas
-# (`path`). hooks/hooks.json's matcher is this one.
-TOOL_RE = re.compile(r"^mcp__.*buzz__(send|mem_set|notes_set|canvas)$")
-FILES_TOOL = "send"
+# send and reply_in_subthread (`path`, and each string in `files`), mem_set,
+# notes_set and canvas_set (`path`). hooks/hooks.json's matcher is this one.
+TOOL_RE = re.compile(r"^mcp__.*buzz__(send|reply_in_subthread|mem_set|notes_set|canvas_set)$")
+FILES_TOOLS = ("send", "reply_in_subthread")
 
 # Where a key service lives (install/lib/keyservice.sh: KS_RUN and KS_SRV).
 RUN_BASE = os.environ.get("GP_OUTBOX_ATTACH_RUN_BASE") or "/run/ghost-protocol-key"
@@ -518,12 +519,13 @@ def stage_all(ks, wanted, seconds=None):
 
 def file_args(tool, inp):
     """The file arguments of a call, as [(key, index or None, value)]: `path`,
-    and for send each string in `files`. Only strings that are not blank."""
+    and for send and reply_in_subthread each string in `files`. Only strings
+    that are not blank."""
     out = []
     p = inp.get("path")
     if isinstance(p, str) and p.strip():
         out.append(("path", None, p.strip()))
-    if tool == FILES_TOOL and isinstance(inp.get("files"), list):
+    if tool in FILES_TOOLS and isinstance(inp.get("files"), list):
         for i, f in enumerate(inp["files"]):
             if isinstance(f, str) and f:
                 out.append(("files", i, f))

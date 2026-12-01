@@ -40,6 +40,7 @@ const CH = "e4e4e4e4-0000-4000-8000-000000000002";
 const CH2 = "f5f5f5f5-0000-4000-8000-000000000003";
 const ROOT = "11".repeat(32);
 const SEND = "mcp__plugin_ghost-protocol_buzz__send";
+const SUBTHREAD = "mcp__plugin_ghost-protocol_buzz__reply_in_subthread";
 const CANARY = "zebra-canary";
 
 let runs = 0;
@@ -237,6 +238,24 @@ test("a reply that is not a string is no reply", () => {
   verdict(send(root(lines(6), { reply: 42 })), "deny", "long");
   verdict(send(root(lines(6), { reply: [ROOT] })), "deny", "long");
   verdict(send(root(lines(6), { reply: null })), "deny", "long");
+});
+
+// reply_in_subthread replies under its `parent`, as a send replies with its `reply`.
+const subthread = (toolInput, name = SUBTHREAD) => runRaw(input(toolInput, { tool_name: name }));
+test("a reply_in_subthread of any size passes: it replies under its parent", () => {
+  verdict(subthread({ parent: ROOT, text: `${lines(80)}\n${"z".repeat(5000)}`, audience: "agents" }), "allow", "reply");
+  verdict(subthread({ parent: ROOT, text: lines(40), files: ["a.txt", "b.txt"], audience: "agents" }), "allow", "reply");
+  verdict(subthread({ parent: ROOT, text: lines(40), audience: "agents" }, "mcp__buzz__reply_in_subthread"), "allow", "reply");
+});
+test("a reply_in_subthread with no parent is limited like a root", () => {
+  verdict(subthread({ text: lines(6), audience: "agents" }), "deny", "long", "has 6 non-empty lines");
+  verdict(subthread({ parent: "   ", text: lines(6), audience: "agents" }), "deny", "long");
+  verdict(subthread({ parent: 42, text: lines(6), audience: "agents" }), "deny", "long");
+  verdict(subthread({ text: "Short enough", audience: "agents" }), "allow", "short");
+});
+test("a reply_in_subthread's `reply`, and a send's `parent`, make no reply", () => {
+  verdict(subthread({ reply: ROOT, text: lines(6), audience: "agents" }), "deny", "long");
+  verdict(send(root(lines(6), { parent: ROOT })), "deny", "long");
 });
 
 // Direct messages: the DM's top level is a root like any other.
@@ -543,6 +562,12 @@ test("a send nested past 64 levels whose tool name is written with \\u escapes i
   verdict(runRaw(at(65, SEND.replace("buzz__send", "\\u0062\\u0075\\u007A\\u007a__send"))), "deny", "unreadable-send");
   verdict(runRaw(at(64, name)), "allow", "short");
   verdict(runRaw(at(65, "mcp__plugin_ghost-protocol_buzz\\u005f_edit")), "allow", "bad-input");
+});
+test("a reply_in_subthread nested past 64 levels is refused as a send is, by its name in plain bytes or in \\u escapes", () => {
+  const at = (n, tool) => `{"tool_name":"${tool}","tool_input":{"parent":"${ROOT}","text":"hi","x":${"[".repeat(n - 2)}${"]".repeat(n - 2)}}}`;
+  verdict(runRaw(at(65, SUBTHREAD)), "deny", "unreadable-send", "could not be read");
+  verdict(runRaw(at(65, SUBTHREAD.replace("buzz__reply", "buzz\\u005f_reply"))), "deny", "unreadable-send", "could not be read");
+  verdict(runRaw(at(64, SUBTHREAD)), "allow", "reply");
 });
 test("an unterminated string of 100,000 \\\" is read in one pass, and the send is refused", () => {
   // Skipping strings by a regex that starts again at each quote took seconds here, past the hook's

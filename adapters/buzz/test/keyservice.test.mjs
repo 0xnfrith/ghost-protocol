@@ -60,6 +60,7 @@ import { pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { decrypt, getConversationKey } from "nostr-tools/nip44";
 import { bytesToHex } from "nostr-tools/utils";
 import { keyFdProblem, namedFd, untrustedCode } from "../src/keyservice.mjs";
 import { message, startFakeRelay } from "./fake-relay.mjs";
@@ -1159,6 +1160,119 @@ test("end to end: a session reaches the real channel through the pipe, which log
   } finally {
     relay.hooks.requireAuthTag = false;
   }
+});
+
+test("end to end: the pipe tells the channel in the key service that it is the instance's own claude and when its turn runs: presence, dots and the owner's telemetry", async () => {
+  const home = keyHome("e2e-session");
+  const chan = randomUUID();
+  const inst = join(home.dir, "xdg", "ghost-protocol", "t-agent");
+  mkdirSync(inst, { recursive: true });
+  // The pipe's parent is this process: start's pane-pid names it, so this session is the instance's own claude.
+  writeFileSync(join(inst, "pane-pid"), `${process.pid}\n`);
+  const ks = await keyService({
+    target: "channel",
+    home,
+    maxConnections: 1,
+    env: {
+      BUZZ_RELAY_URL: relay.url,
+      BUZZ_CHANNELS: chan,
+      BUZZ_STATE_DIR: join(home.dir, "state"),
+      BUZZ_LOG_FILE: join(home.dir, "channel.log"),
+      BUZZ_BACKOFF_MS: "50",
+      BUZZ_BACKOFF_MAX_MS: "200",
+      BUZZ_HEARTBEAT_MS: "200",
+      BUZZ_STATUS_PRESENCE_MS: "200",
+      BUZZ_ACTIVITY_TYPING_MS: "100",
+      BUZZ_ACTIVITY_LIVENESS_MS: "250",
+    },
+  });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [LAUNCH, "channel"],
+    env: { BUZZ_KEY_SOCKET: ks.dir, GP_INSTANCE_NAME: "t-agent", XDG_STATE_HOME: join(home.dir, "xdg"), BUZZ_STATUS_POLL_MS: "50" },
+    stderr: "pipe",
+  });
+  const errChunks = [];
+  transport.stderr.on("data", (c) => errChunks.push(c));
+  const client = new Client({ name: "test-session", version: "0.0.0" });
+  const received = [];
+  client.fallbackNotificationHandler = async (n) => {
+    if (n.method === "notifications/claude/channel") received.push(n.params);
+  };
+  const eventsBefore = relay.stats.events.length;
+  await client.connect(transport);
+  await waitFor(() => relay.presence().get(agent.pubkey) === "online", { what: "presence online, once the pipe says the session is the instance's own" });
+  const e = message(sender.secret, { channel: chan, mention: agent.pubkey, content: "through the pipe, zebra-canary" });
+  relay.publish(e);
+  await waitFor(() => received.length === 1, { what: "the mention" });
+  writeFileSync(join(inst, "turn"), "busy p-1\n");
+  const mine = (kind) => relay.stats.events.slice(eventsBefore).filter((x) => x.pubkey === agent.pubkey && x.kind === kind);
+  const frames = () => mine(24200).map((x) => JSON.parse(decrypt(x.content, getConversationKey(owner.secret, agent.pubkey))));
+  await waitFor(() => mine(20002).length > 0 && frames().some((f) => f.kind === "turn_started"), { what: "the dots and the turn's start" });
+  assert.deepEqual(frames().find((f) => f.kind === "turn_started").payload, { triggeringEventIds: [e.id], threadRootEventId: e.id });
+  writeFileSync(join(inst, "turn"), "idle p-1\n");
+  await waitFor(() => frames().at(-1)?.kind === "turn_completed", { what: "the turn's end" });
+  assert.ok(!relay.stats.events.slice(eventsBefore).some((x) => JSON.stringify(x).includes("zebra-canary")), "no message text in anything the agent published");
+  await client.close();
+  await waitFor(() => ks.children.size === 0, { what: "the channel to stop with the session" });
+  leakTexts.push(Buffer.concat(errChunks).toString("utf8"));
+});
+
+test("end to end: a session that is not the instance's own claude (a claude -p the agent ran) is told to the channel as such: no presence, no dots, no telemetry, and no offline", async () => {
+  const home = keyHome("e2e-session-child");
+  const chan = randomUUID();
+  const inst = join(home.dir, "xdg", "ghost-protocol", "t-agent");
+  mkdirSync(inst, { recursive: true });
+  // start's pane-pid names another process, which is not above this one: the instance's own claude is elsewhere.
+  const elsewhere = spawn("sleep", ["60"], { stdio: "ignore" });
+  cleanups.push(async () => elsewhere.kill());
+  writeFileSync(join(inst, "pane-pid"), `${elsewhere.pid}\n`);
+  writeFileSync(join(inst, "turn"), "busy p-9\n");
+  const ks = await keyService({
+    target: "channel",
+    home,
+    maxConnections: 1,
+    env: {
+      BUZZ_RELAY_URL: relay.url,
+      BUZZ_CHANNELS: chan,
+      BUZZ_STATE_DIR: join(home.dir, "state"),
+      BUZZ_LOG_FILE: join(home.dir, "channel.log"),
+      BUZZ_BACKOFF_MS: "50",
+      BUZZ_BACKOFF_MAX_MS: "200",
+      BUZZ_HEARTBEAT_MS: "200",
+      BUZZ_STATUS_PRESENCE_MS: "200",
+      BUZZ_ACTIVITY_TYPING_MS: "100",
+      BUZZ_ACTIVITY_LIVENESS_MS: "250",
+    },
+  });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [LAUNCH, "channel"],
+    env: { BUZZ_KEY_SOCKET: ks.dir, GP_INSTANCE_NAME: "t-agent", XDG_STATE_HOME: join(home.dir, "xdg"), BUZZ_STATUS_POLL_MS: "50" },
+    stderr: "pipe",
+  });
+  const errChunks = [];
+  transport.stderr.on("data", (c) => errChunks.push(c));
+  const client = new Client({ name: "test-session", version: "0.0.0" });
+  const received = [];
+  client.fallbackNotificationHandler = async (n) => {
+    if (n.method === "notifications/claude/channel") received.push(n.params);
+  };
+  const eventsBefore = relay.stats.events.length;
+  const presenceBefore = relay.presence().get(agent.pubkey);
+  await client.connect(transport);
+  const e = message(sender.secret, { channel: chan, mention: agent.pubkey, content: "to a claude -p" });
+  await waitFor(() => relay.stats.reqs.some((r) => r.subId.startsWith("buzz-channel-sub-")), { what: "the channel to subscribe" });
+  relay.publish(e);
+  await waitFor(() => received.length === 1, { what: "the mention: it still reaches the session" });
+  await new Promise((r) => setTimeout(r, 1500));
+  const mine = relay.stats.events.slice(eventsBefore).filter((x) => x.pubkey === agent.pubkey && [20001, 20002, 24200].includes(x.kind));
+  assert.deepEqual(mine, [], "nothing of presence, dots or telemetry");
+  assert.equal(relay.presence().get(agent.pubkey), presenceBefore, "and the agent's presence is as it was");
+  await client.close();
+  await waitFor(() => ks.children.size === 0, { what: "the channel to stop with the session" });
+  assert.deepEqual(relay.stats.events.slice(eventsBefore).filter((x) => x.pubkey === agent.pubkey && x.kind === 20001), [], "not even an offline at its stop");
+  leakTexts.push(Buffer.concat(errChunks).toString("utf8"));
 });
 
 test("end to end: the one-shot send runs as `serve send`, with the key from the file descriptor and the tag", async () => {

@@ -2,12 +2,12 @@
 // buzz-standin.mjs: a stand-in for Block's buzz-mcp, for the live test of the
 // outbox attach hook (outbox-attach-claude.sh). A stdio MCP server with no
 // dependencies, run by Claude Code under the server name `buzz`, so the
-// plugin's matcher (^mcp__.*buzz__send$) fires on its tools.
+// plugin's matcher (^mcp__.*buzz__(send|reply_in_subthread|mem_set|notes_set|canvas_set)$) fires on its tools.
 //
-// It talks to no relay and posts nothing. Its tools (send, mem_set, notes_set,
-// canvas) take buzz-mcp's arguments, record the exact input they were called
+// It talks to no relay and posts nothing. Its tools (send, reply_in_subthread,
+// mem_set, notes_set, canvas_set) take buzz-mcp's arguments, record the exact input they were called
 // with, and read each file argument (`path`, and every string in `files` for
-// send) as buzz-mcp reads it: resolved against STANDIN_ROOT (buzz-mcp's
+// send and reply_in_subthread) as buzz-mcp reads it: resolved against STANDIN_ROOT (buzz-mcp's
 // BUZZ_MCP_ROOT), then refused when its real path is outside that root. For
 // each file read it records the sha256 and size of the bytes it got.
 //
@@ -40,7 +40,16 @@ const TOOLS = [
   },
   { name: "mem_set", description: "Write memory (stand-in).", inputSchema: { type: "object", properties: { slug: str, text: str, path: str, expected: str }, required: ["slug"] } },
   { name: "notes_set", description: "Publish a note (stand-in).", inputSchema: { type: "object", properties: { name: str, title: str, summary: str, tags: strs, text: str, path: str }, required: ["name"] } },
-  { name: "canvas", description: "Replace a canvas (stand-in).", inputSchema: { type: "object", properties: { channel: str, text: str, path: str } } },
+  {
+    name: "reply_in_subthread",
+    description: "Reply under a message (stand-in).",
+    inputSchema: {
+      type: "object",
+      properties: { parent: str, text: str, path: str, files: strs, mentions: strs, audience: { type: "string", enum: ["everyone", "agents"] }, final: { type: "boolean" } },
+      required: ["parent", "audience"],
+    },
+  },
+  { name: "canvas_set", description: "Write a canvas (stand-in).", inputSchema: { type: "object", properties: { channel: str, content: str, path: str, expected: str } } },
 ];
 
 /** buzz-mcp's read(): resolve against the root, refuse what is outside it. */
@@ -56,7 +65,7 @@ function call(name, args) {
   const a = args && typeof args === "object" ? args : {};
   const record = { tool: name, input: a, read: [], error: null };
   try {
-    if (name === "send" && Array.isArray(a.files)) {
+    if ((name === "send" || name === "reply_in_subthread") && Array.isArray(a.files)) {
       a.files.forEach((f, i) => {
         if (typeof f === "string") record.read.push({ arg: `files[${i}]`, path: f, ...read(f) });
       });

@@ -1,4 +1,5 @@
 # The block/buzz-app commit that buzz-mcp is built from.
 # Change it only by pull request; see README.md, "Updating buzz-mcp".
+# At the release tag v1.0.9 of Block's buzz-app.
 repo=https://github.com/block/buzz-app
-commit=facef4d5bdb494dca46f20c5bd881e402d2b4331
+commit=464b1b4fb6b32de5c25921a8278a2d13b14f4c4e

@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """The root limit's logic. The rule and why: see root-limit next to this file.
 
-PreToolUse hook on the Buzz MCP send tool. Reads the hook input JSON on stdin,
+PreToolUse hook on the Buzz MCP send and reply_in_subthread tools. Reads the hook input JSON on stdin,
 and prints nothing (allow) or a PreToolUse deny:
   {"hookSpecificOutput": {"hookEventName": "PreToolUse",
    "permissionDecision": "deny", "permissionDecisionReason": "..."}}
 Claude Code then does not run the call, and shows the reason to the model.
+
+A reply_in_subthread (Block's buzz-mcp) always replies under its `parent`, so it
+is allowed when its trimmed `parent` is a non-empty string, as a send with a
+`reply` is; with no parent it is held to the limits like a send with none.
 
 What a send is (Block's buzz-mcp, the `send` tool): `reply` counts only as a
 non-empty string once trimmed; without one, a message with a `channel` goes
@@ -42,7 +46,7 @@ Measured on the text with its leading and trailing whitespace trimmed:
     list, or an entry that is not a string, counts as the worst case.
 
 Input that cannot be parsed (a nesting too deep, say) but could name the send
-tool is refused: its bytes hold the name, or do once their \\u escapes are
+or reply_in_subthread tool is refused: its bytes hold the name, or do once their \\u escapes are
 decoded. So is a send that runs the hook out of memory (MemoryError). The
 nesting is counted in one pass over the text, so no input makes it slow.
 
@@ -83,7 +87,9 @@ import time
 OPT = "CLAUDE_PLUGIN_OPTION_"
 DEFAULT_LINES = 5
 DEFAULT_CHARS = 400
-SEND_RE = re.compile(r"^mcp__.*buzz__send$")
+# send, and reply_in_subthread (a reply under `parent`, so never a root: it is
+# held to the limits only when it names no parent).
+SEND_RE = re.compile(r"^mcp__.*buzz__(send|reply_in_subthread)$")
 # A link's body: the URL characters of RFC 3986 and %, nothing else (no
 # zero-width space, no other Unicode), so prose cannot pass as one link.
 URL_RE = re.compile(r"\b(?:https?|buzz)://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", re.I)
@@ -99,7 +105,7 @@ UNTIL_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):
 MEDIA_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|mp4)$", re.I)
 MEDIA_CHARS = 20               # what one embedded image or video counts for
 NAME_MAX_BYTES = 255           # buzz-mcp's cap on an attachment's name
-SEND_NAME = b"buzz__send"
+SEND_NAMES = (b"buzz__send", b"buzz__reply_in_subthread")
 # Hook input nests a few levels at most. Past this depth the input counts as
 # unreadable, so the verdict does not depend on how deep the machine's Python
 # can parse (with an unlimited stack, Python 3.14 parses 100,000 levels).
@@ -361,12 +367,14 @@ def too_deep(text):
 
 
 def may_name_send(raw):
-    """True when input that cannot be read could name the send tool: its bytes
-    hold the name, or they do once their \\u escapes are decoded."""
-    if raw is None or SEND_NAME in raw:
+    """True when input that cannot be read could name a send tool (send or
+    reply_in_subthread): its bytes hold a name, or they do once their \\u
+    escapes are decoded."""
+    if raw is None or any(n in raw for n in SEND_NAMES):
         return True
     text = raw.decode("utf-8", "replace")
-    return SEND_NAME.decode() in U_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    text = U_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    return any(n.decode() in text for n in SEND_NAMES)
 
 
 def deny_unreadable():
@@ -405,7 +413,8 @@ def main():
         if not isinstance(inp, dict):
             log(session, "allow", why="bad-input")
             return 0
-        if text_of(inp.get("reply")):
+        # reply_in_subthread always replies under its `parent`.
+        if text_of(inp.get("parent" if name.endswith("reply_in_subthread") else "reply")):
             log(session, "allow", why="reply")
             return 0
         channel = text_of(inp.get("channel")) or ""

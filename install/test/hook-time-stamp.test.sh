@@ -83,19 +83,24 @@ if t_tool jq; then
 $(t_env jq -r '.hooks[][].hooks[].command' "$SRC/hooks/hooks.json")
 EOF
     check "every hook command is an executable file in the plugin" [ -z "$missing" ]
-    check "hooks.json wires the sixteen hook commands" [ "$n" = 16 ]
+    check "hooks.json wires the eighteen hook commands" [ "$n" = 18 ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "turn-state runs at UserPromptSubmit, Stop and StopFailure (a turn an API error ended)" \
         [ "$(t_env jq -r '[.hooks | to_entries[] | select(any(.value[].hooks[]; .command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/turn-state\"")) | .key] | sort | join(",")' "$SRC/hooks/hooks.json")" = "Stop,StopFailure,UserPromptSubmit" ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
-    check "the reply guard's record runs on the Buzz send and react tools and the channel's task tool, as record" \
-        [ "$(t_env jq -r '.hooks.PostToolUse[] | select(.matcher == "^mcp__.*(buzz__(send|react)|buzz-channel__task)$") | .hooks[].command' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/reply-guard" record' ]
+    check "the reply guard's record runs on the Buzz send, reply_in_subthread and react tools and the channel's task tool, as record" \
+        [ "$(t_env jq -r '.hooks.PostToolUse[] | select(.matcher == "^mcp__.*(buzz__(send|reply_in_subthread|react)|buzz-channel__task)$") | .hooks[].command' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/reply-guard" record' ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
-    check "the root limit runs before the Buzz send tool, alone" \
-        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__send$") | .hooks[].command' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/root-limit"' ]
+    check "the root limit runs before the Buzz send and reply_in_subthread tools, alone" \
+        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__(send|reply_in_subthread)$") | .hooks[].command' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/root-limit"' ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "the outbox attach runs before the Buzz tools that read a file by path, alone, with longer than its wait" \
-        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__(send|mem_set|notes_set|canvas)$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/outbox-attach" 45' ]
+        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__(send|reply_in_subthread|mem_set|notes_set|canvas_set)$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/outbox-attach" 45' ]
+    # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
+    check "the destructive deny runs before the ten Buzz tools that delete, archive, leave or stop something, alone" \
+        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__(delete|channel_delete|channel_archive|channel_leave|channel_move|member_remove|mem_rm|notes_rm|solo_worker_archive|solo_worker_stop)$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/destructive-deny" 5' ]
+    check "plugin.json: no Buzz tool that deletes is allowed by default" \
+        [ "$(t_env jq -r '.userConfig.buzz_allow_destructive.default' "$SRC/.claude-plugin/plugin.json")" = "" ]
     v="$(t_env jq -r '[.userConfig | (.root_limit_lines, .root_limit_chars, .root_limit_exempt, .root_limit_channels) | .default] | join(",")' "$SRC/.claude-plugin/plugin.json")"
     check "plugin.json: the root limit's numbers and lists are empty by default (the hook's own defaults)" [ "$v" = ",,," ]
     v="$(t_env jq -r '.userConfig.unattended | "\(.default) \(.options | join(","))"' "$SRC/.claude-plugin/plugin.json")"
@@ -108,8 +113,8 @@ EOF
     v="$(t_env jq -r '.userConfig.load_proof | "\(.default) \(.options | join(","))"' "$SRC/.claude-plugin/plugin.json")"
     check "plugin.json: load_proof is on/off, off by default (a fleet's settings turn it on)" [ "$v" = "off on,off" ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
-    check "load-proof runs at SessionStart, next to the auto-mode drift check and the session id" \
-        [ "$(t_env jq -r '.hooks.SessionStart[].hooks[].command' "$SRC/hooks/hooks.json" | tr '\n' ' ')" = '"${CLAUDE_PLUGIN_ROOT}/hooks/automode-drift" "${CLAUDE_PLUGIN_ROOT}/hooks/session-id" "${CLAUDE_PLUGIN_ROOT}/hooks/load-proof" ' ]
+    check "load-proof runs at SessionStart, next to the auto-mode drift check, the session id and the Buzz rules" \
+        [ "$(t_env jq -r '.hooks.SessionStart[].hooks[].command' "$SRC/hooks/hooks.json" | tr '\n' ' ')" = '"${CLAUDE_PLUGIN_ROOT}/hooks/automode-drift" "${CLAUDE_PLUGIN_ROOT}/hooks/session-id" "${CLAUDE_PLUGIN_ROOT}/hooks/load-proof" "${CLAUDE_PLUGIN_ROOT}/hooks/buzz-rules" ' ]
     check "hooks.json gives load-proof 10 seconds" [ "$(t_env jq -r '.hooks.SessionStart[].hooks[] | select(.command | endswith("/hooks/load-proof\"")) | .timeout' "$SRC/hooks/hooks.json")" = 10 ]
     v="$(t_env jq -r '.userConfig.load_proof_channel | "[\(.default)] \(has("options"))"' "$SRC/.claude-plugin/plugin.json")"
     check "plugin.json: load_proof_channel is a free text, empty by default (file only)" [ "$v" = "[] false" ]

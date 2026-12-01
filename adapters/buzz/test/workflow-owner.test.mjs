@@ -122,7 +122,8 @@ test("a workflow owned by an allowlisted key that names the agent is delivered, 
     workflow_owner: owner.pubkey, // whom the allowlist judged
     sent_at: new Date(e.created_at * 1000).toISOString(),
   });
-  assert.ok(logText().includes(`delivered ${e.id}`));
+  // The channel writes this line after it has handed the message over, so the message can be here a moment before it.
+  await waitFor(() => logText().includes(`delivered ${e.id}`), { what: "the delivered line in the log" });
   await shut(ch);
 });
 

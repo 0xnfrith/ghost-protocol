@@ -14,7 +14,12 @@
 //       so, beside the agent.
 //
 // The profile's content is {"name", "display_name"}, both the agent's name.
-// No picture: init is given none.
+// No picture: init is given none. Its one tag is the owner's NIP-OA `auth` tag
+// when the agent has it (.gp/tag): the owner's signed proof that this agent is
+// theirs, which Buzz's app reads off the profile to know whose agent it is (and
+// so to show it online, with the owner's attestation, and to show its activity).
+// Without the tag, no tags. A tag that arrives later, or changes, is published
+// as a new profile.
 import { existsSync, readFileSync } from "node:fs";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
@@ -29,6 +34,16 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** The kind-0 content for a name. */
 export const profileContent = (name) => JSON.stringify({ name, display_name: name });
+
+/** The owner's `auth` tag as the tag file holds it, or null when there is none or it is not one: ["auth", owner, conditions, signature]. */
+export function ownerTag(text) {
+  try {
+    const t = text ? JSON.parse(text) : null;
+    return Array.isArray(t) && t.length === 4 && t[0] === "auth" && t.every((part) => typeof part === "string") ? t : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * One try. Returns "published" or "unchanged"; throws GpError("profile-failed").
@@ -47,23 +62,18 @@ export async function publishOnce({ now = Date.now(), check } = {}) {
   try {
     const pubkey = publicKeyOf(secret);
     const last = readJson(L.profile, {});
-    if (last.pubkey === pubkey && last.name === cfg.name && last.relay_url === cfg.relay_url) return "unchanged";
+    const tag = ownerTag(read(L.tag));
+    const proof = tag ? tag[3] : null; // the signature stands for the whole tag: a new attestation is a new one
+    if (last.pubkey === pubkey && last.name === cfg.name && last.relay_url === cfg.relay_url && (last.proof ?? null) === proof) return "unchanged";
     const { finalizeEvent } = await import("nostr-tools/pure");
     // A kind-0 replaces the older one by created_at: never go back in time.
     const created_at = Math.max(Math.floor(now / 1000), (last.created_at ?? 0) + 1);
-    const event = finalizeEvent({ kind: KIND_PROFILE, created_at, tags: [], content: profileContent(cfg.name) }, secret);
-    let tag;
-    try {
-      const t = read(L.tag);
-      tag = t ? JSON.parse(t) : undefined;
-    } catch {
-      tag = undefined;
-    }
+    const event = finalizeEvent({ kind: KIND_PROFILE, created_at, tags: tag ? [tag] : [], content: profileContent(cfg.name) }, secret);
     const run = check ?? (await import("./relaycheck.mjs")).relayCheck;
-    const r = await run({ url: relaySocketUrl(cfg.relay_url), secret, tag, event, timeoutMs: 15000 });
+    const r = await run({ url: relaySocketUrl(cfg.relay_url), secret, tag: tag ?? undefined, event, timeoutMs: 15000 });
     if (r.relay !== "connected") throw new GpError("profile-failed", `the relay did not take the login: ${r.relay}${r.detail ? ` (${r.detail})` : ""}`);
     if (!r.sent) throw new GpError("profile-failed", `the relay refused the profile${r.detail ? `: ${r.detail}` : ""}`);
-    writeJson(L.profile, { pubkey, name: cfg.name, relay_url: cfg.relay_url, event_id: event.id, created_at, at: new Date(now).toISOString() });
+    writeJson(L.profile, { pubkey, name: cfg.name, relay_url: cfg.relay_url, proof, event_id: event.id, created_at, at: new Date(now).toISOString() });
     return "published";
   } finally {
     secret.fill(0);

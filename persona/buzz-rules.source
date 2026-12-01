@@ -1,0 +1,25 @@
+# Where persona/buzz-rules.md comes from: the base-prompt sections of Block's buzz-app (Apache License 2.0), adapted for a GHOST Protocol agent.
+# scripts/check-buzz-rules.mjs holds this file to a checkout of block/buzz-app at the commit of adapters/buzz/buzz-mcp.pin, and test/buzz-rules.test.mjs holds
+# the commit below to that pin: a new pin fails the test until the rules are adapted to its sections again and this file is recorded with --write.
+# Each section below is src/features/agent-harness/sections/<name>, with the first 32 hex digits of its sha256 at the commit. How each one became part of the rules:
+#   trust.md          Trust, with the order of instructions cut to what a GHOST Protocol agent has; only its owner gives instructions (owner's ruling)
+#   mentions.md, callbacks.md   Mentions: a message carries its sender's key, not a name, here
+#   publishing.md, audience.md, progress.md   When to publish, Audience, Progress: progress goes to agents, milestones to everyone (owner's ruling)
+#   threading.md, routing.md    Threads and places: the channel's tag carries the thread to reply to, and a direct message is answered in its thread (owner's ruling)
+#   waiting.md, etiquette.md, tools.md, product-help.md   as they are, cut to the tools this agent has
+# Left out on purpose (owner's ruling, 2026-12-01): memory.md (Claude Code's own memory is the one copy), workspace-layout*.md and working-location*.md (GHOST Protocol
+# keeps /data/work and its own layout). Also: turn-contract.md and session-model*.md (the channel's own instructions say how a message arrives), intro.md, autonomy.md,
+# commit-identity.md and repo-conventions.md (the persona and the repository's own rules say these).
+commit=464b1b4fb6b32de5c25921a8278a2d13b14f4c4e
+sections/trust.md sha256/32=0c2f1cab4c7277ff433bf099aa32a550
+sections/mentions.md sha256/32=5bfbf817140b7b4908e058138300da1a
+sections/callbacks.md sha256/32=5a9fd3163f700d675234373eeafeac2b
+sections/publishing.md sha256/32=b500f5310a32879bfea6319f42888788
+sections/audience.md sha256/32=2eb96c84fa7f56444b38c9f0561893bf
+sections/progress.md sha256/32=68b5e25498c67dda11f40fb7a2b4053f
+sections/threading.md sha256/32=6a54931b0b829382313d99c86b934775
+sections/routing.md sha256/32=734c68a869c487bb6c498cfde4655f35
+sections/waiting.md sha256/32=aab94fc7628cda75377735ea36372d61
+sections/etiquette.md sha256/32=6a192c1e4856715afdab2cdd003177fe
+sections/tools.md sha256/32=a6f94bf98ca6d251ee0b316e29fa1a82
+sections/product-help.md sha256/32=d1c229b9b2f1b60ac3e4e88f9601b4dc

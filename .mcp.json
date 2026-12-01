@@ -23,7 +23,9 @@
         "BUZZ_TASK_DONE_EMOJI": "${user_config.task_done_emoji}",
         "BUZZ_TASK_DONE_EMOJI_URL": "${user_config.task_done_emoji_url}",
         "BUZZ_STATUS": "${user_config.status_line}",
-        "BUZZ_STATUS_AGENTS": "${user_config.status_agents}"
+        "BUZZ_STATUS_AGENTS": "${user_config.status_agents}",
+        "BUZZ_PRESENCE": "${user_config.presence}",
+        "BUZZ_ACTIVITY": "${user_config.activity}"
       }
     },
     "buzz": {

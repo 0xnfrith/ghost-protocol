@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# buzz-rules: a Claude Code SessionStart hook. At each start of a session (a new
+# one, a resume, a clear, and after a compaction) it puts persona/buzz-rules.md
+# into the session's context: how to behave on Buzz (when to mention, when to
+# publish, which audience, how to thread), adapted from the base instructions
+# of Buzz's own agents. Buzz's app gives its own agents these; a GHOST Protocol
+# agent has the tools but not the instructions, and this is how it gets them
+# wherever the plugin runs. It needs no Buzz tool and no relay, only the file.
+#
+# Only when Buzz is set up: the plugin option buzz_relay_url is not empty. The
+# plugin option buzz_rules switches it off (on is the default).
+#
+# The output is Claude Code's SessionStart JSON, the file's text as
+# additionalContext. Needs jq; without it, the file or a relay setting, it
+# prints nothing, and always exits 0. persona/buzz-rules.source says where the
+# text comes from, and adapters/buzz/test/buzz-rules.test.mjs holds it.
+set -uo pipefail
+case "$(printf '%s' "${CLAUDE_PLUGIN_OPTION_BUZZ_RULES:-on}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')" in
+  off | false | no | 0) exit 0 ;;
+esac
+# shellcheck disable=SC2016  # '${' is the text of a placeholder nobody filled in
+case "${CLAUDE_PLUGIN_OPTION_BUZZ_RELAY_URL:-}" in '' | '${'*) exit 0 ;; esac
+file="$(dirname "${BASH_SOURCE[0]}")/../persona/buzz-rules.md"
+[ -r "$file" ] || exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}' <"$file" 2>/dev/null
+exit 0

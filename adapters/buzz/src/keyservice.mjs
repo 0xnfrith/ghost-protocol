@@ -50,8 +50,14 @@ const PERMANENT = new Set(["EACCES", "EPERM", "EINVAL", "ENAMETOOLONG", "ENOTDIR
  * the first byte. Before it, a full socket that is then dropped would never
  * drain, and `input` would stay paused on the next connection; the cap on
  * what is kept bounds the memory instead.
+ *
+ * With `session` ({ watch(onLine) -> stop }, src/session.mjs makes the lines), the pipe also
+ * writes the session's advice into the stream to the key service: its newest
+ * line, only after the key service's first byte and only between two lines the
+ * session sent, so it never lands inside one. Nothing else is ever added to
+ * what the session sent.
  */
-export function pipe({ path, input, output, say, waitMs = PIPE_WAIT_MS }) {
+export function pipe({ path, input, output, say, waitMs = PIPE_WAIT_MS, session = null }) {
   return new Promise((done) => {
     const started = Date.now();
     let buffered = []; // what the session sent before the first byte; null after it
@@ -62,12 +68,23 @@ export function pipe({ path, input, output, say, waitMs = PIPE_WAIT_MS }) {
     let finished = false;
     let graceTimer = null;
     let retryDelay = RETRY_FIRST_MS;
+    let advice = null; // the session's newest advice, not yet written
+    let atLineStart = true; // what the session sent ends a line (or it sent nothing): advice may go in
+    let stopSession = null;
+
+    const flushAdvice = () => {
+      if (!advice || !socket || buffered || !atLineStart || finished) return;
+      const line = advice;
+      advice = null;
+      socket.write(line);
+    };
 
     const finish = (code, message) => {
       if (finished) return;
       finished = true;
       if (message) say(message);
       clearTimeout(graceTimer);
+      stopSession?.();
       input.off("data", onInput);
       input.off("end", onInputEnd);
       input.destroy();
@@ -81,10 +98,12 @@ export function pipe({ path, input, output, say, waitMs = PIPE_WAIT_MS }) {
         bufferedBytes += chunk.length;
         if (bufferedBytes > MAX_BUFFERED) return finish(1, "the key service has not answered, and the session sent too much meanwhile");
       }
+      if (chunk.length) atLineStart = typeof chunk === "string" ? chunk.endsWith("\n") : chunk[chunk.length - 1] === 0x0a;
       if (socket && !socket.write(chunk) && !buffered) {
         input.pause();
         socket.once("drain", () => input.resume());
       }
+      flushAdvice();
     };
 
     const onInputEnd = () => {
@@ -109,6 +128,7 @@ export function pipe({ path, input, output, say, waitMs = PIPE_WAIT_MS }) {
           s.pause();
           output.once("drain", () => s.resume());
         }
+        flushAdvice();
       });
       s.on("error", (err) => {
         lastError = err.code;
@@ -136,6 +156,12 @@ export function pipe({ path, input, output, say, waitMs = PIPE_WAIT_MS }) {
     output.on("error", () => finish(1)); // the session is gone
     input.on("data", onInput);
     input.on("end", onInputEnd);
+    if (session) {
+      stopSession = session.watch((line) => {
+        advice = line;
+        flushAdvice();
+      });
+    }
     connect();
   });
 }

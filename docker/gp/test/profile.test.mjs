@@ -11,7 +11,7 @@ process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { writeJson, readJson } = await import("../files.mjs");
 const { relayCheck } = await import("../relaycheck.mjs");
-const { publishOnce, profile, profileContent } = await import("../profile.mjs");
+const { publishOnce, profile, profileContent, ownerTag } = await import("../profile.mjs");
 const { makeOut } = await import("../out.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
 
@@ -77,6 +77,45 @@ test("the owner's tag goes in the login", async () => {
   rmSync(L.tag);
   const auth = r.seen.find((m) => m[0] === "AUTH")[1];
   assert.deepEqual(auth.tags.find((t) => t[0] === "auth"), tag);
+  assert.deepEqual(events(r)[0].tags, [tag], "and on the profile, as the owner's proof that the agent is theirs");
+  assert.ok(verifyEvent(events(r)[0]));
+});
+
+test("the profile has no tags without the owner's tag; a tag that arrives later, or changes, is published as a new profile", async () => {
+  rmSync(L.profile, { force: true });
+  rmSync(L.tag, { force: true });
+  const r = await startFakeRelay("accept");
+  setUp("Ada", r.url);
+  assert.equal(await publishOnce({ check: quick, now: 1_000_000_000_000 }), "published");
+  assert.equal(await publishOnce({ check: quick, now: 1_000_000_000_000 }), "unchanged");
+  const tag = ["auth", "ab".repeat(32), "", "cd".repeat(64)];
+  writeFileSync(L.tag, JSON.stringify(tag) + "\n");
+  assert.equal(await publishOnce({ check: quick, now: 1_000_000_000_000 }), "published", "the tag came after the first profile");
+  assert.equal(await publishOnce({ check: quick, now: 1_000_000_000_000 }), "unchanged");
+  const other = ["auth", "ab".repeat(32), "created_at<4294967295", "ef".repeat(64)];
+  writeFileSync(L.tag, JSON.stringify(other) + "\n");
+  assert.equal(await publishOnce({ check: quick, now: 1_000_000_000_000 }), "published", "a new attestation");
+  await r.close();
+  rmSync(L.tag);
+  const evs = events(r);
+  assert.deepEqual(evs.map((e) => e.tags), [[], [tag], [other]]);
+  assert.ok(evs[1].created_at > evs[0].created_at && evs[2].created_at > evs[1].created_at, "each replaces the one before");
+});
+
+test("ownerTag: only an auth tag of four strings is one; anything else is no tag, and the profile goes out with none", async () => {
+  const good = ["auth", "ab".repeat(32), "", "cd".repeat(64)];
+  assert.deepEqual(ownerTag(JSON.stringify(good)), good);
+  for (const text of ["", "not json", "{}", "[]", '["auth"]', JSON.stringify(["p", "ab", "", "cd"]), JSON.stringify([...good, "extra"]), JSON.stringify(["auth", "ab", 1, "cd"]), "null"]) {
+    assert.equal(ownerTag(text), null, text);
+  }
+  rmSync(L.profile, { force: true });
+  const r = await startFakeRelay("accept");
+  setUp("Ada", r.url);
+  writeFileSync(L.tag, "[\"auth\", 1]\n");
+  assert.equal(await publishOnce({ check: quick }), "published");
+  await r.close();
+  rmSync(L.tag);
+  assert.deepEqual(events(r)[0].tags, []);
 });
 
 test("a relay that wants the login only after the event gets it, and the event again", async () => {
