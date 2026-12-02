@@ -12,6 +12,7 @@ docker run -d --name gp-agent -v gp-agent-data:/data \
 - `GP_ORDER_URL` is the order service's address alone: `https://`, with no path, query, user or password. `http://` is taken only for this machine's own loopback (`localhost`, `127.x.x.x`, `[::1]`), for tests.
 - `GP_BOOT_TOKEN` is 32 lower-case hex characters. The order service gives a token once, and it ends after fifteen minutes whether it was used or not.
 - With neither value, and on a volume never booted, `gp hosted start` prints `GP_HOSTED=none` and does nothing. A token on a volume that already has an agent key of its own is ignored. The entrypoint unsets both values after it reads them; the address stays in `/data/.gp/hosted.json`.
+- An order service that can not put values in the container's environment, because an environment value stays in what `docker inspect` shows, gives the same two values as a file instead: see "The boot file" below.
 
 ## What it does
 
@@ -19,9 +20,33 @@ docker run -d --name gp-agent -v gp-agent-data:/data \
 | --- | --- |
 | Boot, once | `POST /v1/machine/boot` with the token. The service answers the agent's secret key and config to this one request. The key is written to `/data/.gp/agent.key` (mode 0600) **before** anything else is checked, because a lost answer has no second one. |
 | Every start | `GET /v1/machine/config`, a NIP-98 event signed by the agent's own key, then the checks below, then the same setup as any agent. A volume that was booted starts even when the order service does not answer or answers 5xx (`GP_PACK=unchecked`), with what it has; any other failure, a 401 included, stops it, so an ended order stops the agent. |
-| While it runs | The same pull every few minutes, so a new sender or pack arrives without a restart. The entrypoint reports `online` at the agent's start, then after each good pull once the agent runs, `error` after a failed one, and `stopping` when it is stopped (`gp hosted heartbeat`, `POST /v1/machine/status`). |
+| While it runs | The same pull every few minutes, so a new sender or pack arrives without a restart. The entrypoint reports `online` at the agent's start, then after each good pull once the agent runs, `error` after a failed one, and `stopping` when it is stopped (`gp hosted heartbeat`, `POST /v1/machine/status`). It also reports `busy` and `idle` (below). |
 
 The token is read from the environment, sent once and never written. The key is in the agent's volume and nowhere else: not in an env file, a log, the image or a command's output. A boot that fails after the token was spent has no second answer: its order must be ended and made again.
+
+## The boot file
+
+`GP_BOOT_FILE` names a file that holds the two values, one to a line, in either order:
+
+```
+GP_BOOT_TOKEN=<the boot token>
+GP_ORDER_URL=<the order service's address>
+```
+
+- It stands in for the environment only on a volume with nothing yet, and a value in the environment wins. A volume with a key of its own ignores it.
+- It is read as a plain file of at most 4 KiB: a link at the name is never followed, and a file with any other line, or a line twice, is refused with `GP_ERROR=bad-boot-file`. A refusal says which line, never what it held.
+- It is removed once the token is spent (`GP_BOOTFILE=wiped`): the order service answered 200, which put the key in the volume, or 401, which says the token was spent already. It stays at every other end: nothing was sent (`bad-order-url`, `bad-boot-token`), nothing answered (`order-unreachable`), or any other answer, a 5xx that the service gave before it spent the token among them (`boot-failed`). So a start that comes before the network, or while the service is down, asks again within the token's fifteen minutes. `GP_BOOTFILE=kept` says it could not be removed, and the side that made it has to remove it. On a volume that was booted already, a file that is still there is removed at the next start.
+- An agent started before its file is there, or while it is empty, waits for it (`waiting-for-boot`), three seconds at a time. A file with no line of the two, blank lines alone, is refused like any other that is not one (`bad-boot-file`).
+
+## Busy and idle
+
+The agent tells its order service when it has work, so that an order service that stops a quiet machine never stops one that is working. `gp hosted pulse` looks every fifteen seconds and reports `busy` when the agent is:
+
+- in a turn, from the marker that the turn-state hook keeps (a marker hours old is a turn that never ended, and counts for nothing: `GP_BUSY_MAX_MINUTES`, 480);
+- waiting for its owner's Claude sign-in (`needs-claude`);
+- running a job a turn left behind: a process whose name matches the pattern in `GP_BUSY_PROGRAMS`, or whose first three words match `GP_BUSY_SCRIPTS`. The image's maker sets both patterns (a render, a transcription, a browser); with neither set no job counts.
+
+A `busy` report is repeated every minute while it holds, and one `idle` follows it when it ends. While the agent has work, `online` and `error` are sent as `busy` too, whoever asks (the heartbeat, the report at the agent's start, `gp hosted report`): the service keeps one value, and stops a quiet machine by it, so a beat that came in the middle of a job must not hide the job. `stopping` and `idle` are sent as they are. A report the service did not take is sent again at the next look. `GP_PULSE=busy|idle|quiet` and `GP_BUSY=<why>` say what a look did.
 
 ## What it refuses
 
@@ -49,15 +74,26 @@ A pack is plain files and folders. A link, a device, an extended header, a path 
 
 Each folder is put at `/data/.claude/skills/<name>` as real files. A skill that is already there, a link included, and is not from the pack's earlier version is the owner's own: the pack is refused rather than replace it. The skills of the earlier version that the new one lacks are removed. `/data/.gp/pack.json` records what is installed, so the same pack is not fetched again.
 
+## Calling the order service
+
+```
+gp order call POST /v1/machine/media --body '<json>'
+gp order call POST /v1/machine/usage --body-file <file> --json
+```
+
+One call, signed with the agent's own key as the config pull is, for a skill that moves media in and out and counts what it delivered. Only those two routes can be called; any other path, method or a query string is refused (`route-refused`) before anything is sent. The body is a JSON object of at most 64 KiB. The answer is printed as `GP_STATUS` and `GP_BODY`, or with `--json` as the body alone; a status that is not 2xx is `GP_ERROR=order-refused` (with `--json`, exit 1 and the body). The key is never printed, and the config route, which carries the machine's other keys, is not one of the two.
+
 ## Commands
 
 ```
 gp hosted start            what the entrypoint runs first
 gp hosted sync             one pull of the config, applied
-gp hosted report <status>  online, error or stopping
+gp hosted pulse            one look at the agent's work, and the busy or idle report that is due
+gp hosted report <status>  online, error, stopping, busy or idle
+gp order call POST <path>  one signed call to the media or usage route
 ```
 
-Output: `GP_HOSTED=none|ready|booted`, `GP_PACK=none|current|installed`, and on a failure `GP_ERROR=<code>`:  `bad-order-url`, `bad-boot-token`, `boot-refused`, `boot-failed`, `order-unreachable`, `bad-config`, `relay-private`, `relay-not-tls`, `config-failed`, `pack-refused`, `pack-checksum`, `pack-unreachable`, `not-booted` and `report-failed`.
+Output: `GP_HOSTED=none|ready|booted`, `GP_PACK=none|current|installed`, and on a failure `GP_ERROR=<code>`:  `bad-order-url`, `bad-boot-token`, `bad-boot-file`, `boot-refused`, `boot-failed`, `order-unreachable`, `bad-config`, `relay-private`, `relay-not-tls`, `config-failed`, `pack-refused`, `pack-checksum`, `pack-unreachable`, `not-booted` and `report-failed`; `gp order` adds `route-refused`, `bad-body` and `order-refused`.
 
 ## What was and was not run
 

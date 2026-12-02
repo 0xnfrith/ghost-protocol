@@ -2,9 +2,10 @@
 //   gp hosted start            what the entrypoint runs first: spends the token once (POST /v1/machine/boot) on a volume never booted, then pulls the config as on every start
 //   gp hosted sync             one pull of the config (GET /v1/machine/config, a NIP-98 event of the agent's key), applied
 //   gp hosted heartbeat        what the entrypoint repeats: a pull, then `error` if it failed, or `online` if the agent runs
-//   gp hosted report <status>  online, error or stopping (POST /v1/machine/status)
-// The agent's key is kept in the volume the moment it arrives, before anything is checked, because it is given once. The token is read from the environment, sent once and never
-// written. Nothing here prints the key, the token, a body the service sent or the pack's address.
+//   gp hosted pulse           what the entrypoint repeats every few seconds: `busy` while the agent has work, `idle` after it (POST /v1/machine/status), when one is due
+//   gp hosted report <status>  online, error, stopping, busy or idle (POST /v1/machine/status)
+// The agent's key is kept in the volume the moment it arrives, before anything is checked, because it is given once. The token is read from the environment or from the boot
+// file (bootfile.mjs), sent once and never written; the file is removed once the service has answered. Nothing here prints the key, the token, a body the service sent or the pack's address.
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { GpError } from "./out.mjs";
@@ -16,10 +17,12 @@ import { adapter } from "./paths.mjs";
 import { ensureAllowlist, setOrderSenders } from "./allow.mjs";
 import { refusePrivateRelay } from "./relayaddr.mjs";
 import { installPack } from "./pack.mjs";
+import { readBootFile, wipeBootFile } from "./bootfile.mjs";
+import { busyReasons, due } from "./pulse.mjs";
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const TOKEN = /^[0-9a-f]{32}$/;
-const STATUSES = ["online", "error", "stopping"];
+const STATUSES = ["online", "error", "stopping", "busy", "idle"];
 const LOOPBACK = /^(localhost|127(\.\d+){3}|\[::1\])$/;
 const MAX_ANSWER = 64 * 1024;
 const bad = (m) => new GpError("bad-config", `the order service's config is refused: ${m}`);
@@ -38,7 +41,7 @@ export function orderOrigin(raw) {
 }
 
 // One request to the order service. Returns { status, body } where body is the parsed JSON or null; the answer is read under a cap, and a redirect is an error.
-async function request(origin, method, path, { body, authorization, fetchImpl }) {
+export async function request(origin, method, path, { body, authorization, fetchImpl }) {
   const headers = { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(authorization ? { authorization } : {}) };
   let res;
   try {
@@ -61,7 +64,7 @@ async function request(origin, method, path, { body, authorization, fetchImpl })
 }
 
 // The NIP-98 `Authorization` of a request: kind 27235, the request's own URL and method, and the sha256 of the body when there is one.
-async function nip98(secretHex, origin, method, path, body) {
+export async function nip98(secretHex, origin, method, path, body) {
   const { finalizeEvent } = await import("nostr-tools/pure");
   // The nonce keeps two requests of one second from being one event, which the service takes once only.
   const tags = [["u", new URL(path, origin).href], ["method", method], ["nonce", randomBytes(8).toString("hex")], ...(body === undefined ? [] : [["payload", createHash("sha256").update(body).digest("hex")]])];
@@ -108,11 +111,11 @@ async function apply(cfg, { lookup }) {
   setOrderSenders(cfg.ownerPubkey, cfg.senders);
 }
 
-function booted() {
+export function booted() {
   const h = readJson(L.hosted);
   return HEX64.test(h.agent_pubkey ?? "") && typeof h.order_url === "string" ? h : null;
 }
-const agentSecret = () => readFileSync(L.key, "utf8").trim();
+export const agentSecret = () => readFileSync(L.key, "utf8").trim();
 
 async function boot(env, { fetchImpl, lookup }) {
   const token = (env.GP_BOOT_TOKEN ?? "").trim();
@@ -147,23 +150,47 @@ export async function sync({ fetchImpl = fetch, lookup } = {}) {
   return { pack };
 }
 
-/** Tells the order service how the agent is. */
-export async function reportStatus(status, { fetchImpl = fetch } = {}) {
+/**
+ * Tells the order service how the agent is, and returns what it was told. The service keeps one value, and what it stops a quiet machine by is `busy`: so while the agent has
+ * work (pulse.mjs), `online` and `error` say `busy`, and a beat of the heartbeat or a report at the agent's start can not hide the work it was sent in the middle of.
+ * What was sent is kept in pulse.json, so that the next look at the work knows what the service holds.
+ */
+export async function reportStatus(status, { fetchImpl = fetch, env = process.env, now = Date.now(), proc } = {}) {
   if (!STATUSES.includes(status)) throw new GpError("usage", `usage: gp hosted report <${STATUSES.join("|")}>`, 2);
   const h = booted();
   if (!h || !existsSync(L.key)) throw new GpError("not-booted", "this volume was not booted from an order service");
-  const body = JSON.stringify({ status });
+  const sent = (status === "online" || status === "error") && busyReasons({ env, now, proc }).length > 0 ? "busy" : status;
+  const body = JSON.stringify({ status: sent });
   const res = await request(h.order_url, "POST", "/v1/machine/status", { body, authorization: await nip98(agentSecret(), h.order_url, "POST", "/v1/machine/status", body), fetchImpl });
   if (res.status !== 200) throw new GpError("report-failed", `the order service did not take the status (it answered ${res.status})`);
+  writeJson(L.pulse, { status: sent, at: now });
+  return sent;
+}
+
+/** One look at the agent's work, and the report that is due, if any: `busy` while it has work (repeated every minute), `idle` once after it. Returns what was sent, or `quiet`. */
+export async function pulse({ env = process.env, fetchImpl = fetch, now = Date.now(), proc } = {}) {
+  const h = booted();
+  if (!h || !existsSync(L.key)) throw new GpError("not-booted", "this volume was not booted from an order service");
+  const reasons = busyReasons({ env, now, proc });
+  const last = readJson(L.pulse);
+  const send = due(typeof last.status === "string" && Number.isFinite(last.at) ? last : null, reasons.length > 0, now);
+  // What was sent is kept only after the service took it (reportStatus), so a report it did not take is due again at the next look.
+  if (send) await reportStatus(send, { fetchImpl, env, now, proc });
+  return { sent: send ?? "quiet", reasons };
 }
 
 export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, lookup } = {}) {
   const [sub, arg, ...rest] = argv;
-  if (!["start", "sync", "heartbeat", "report"].includes(sub) || rest.length || (sub === "report") !== (arg !== undefined)) throw new GpError("usage", "usage: gp hosted start | gp hosted sync | gp hosted heartbeat | gp hosted report <online|error|stopping>", 2);
+  if (!["start", "sync", "heartbeat", "pulse", "report"].includes(sub) || rest.length || (sub === "report") !== (arg !== undefined)) throw new GpError("usage", `usage: gp hosted start | gp hosted sync | gp hosted heartbeat | gp hosted pulse | gp hosted report <${STATUSES.join("|")}>`, 2);
   out.header();
+  if (sub === "pulse") {
+    const r = await pulse({ env, fetchImpl });
+    out.kv("PULSE", r.sent);
+    out.kv("BUSY", r.reasons.join(",") || "none");
+    return 0;
+  }
   if (sub === "report") {
-    await reportStatus(arg, { fetchImpl });
-    out.kv("REPORTED", arg);
+    out.kv("REPORTED", await reportStatus(arg, { fetchImpl, env }));
     return 0;
   }
   if (sub === "sync") {
@@ -176,17 +203,22 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     try {
       await sync({ fetchImpl, lookup });
     } catch (err) {
-      await reportStatus("error", { fetchImpl }).catch(() => {});
+      await reportStatus("error", { fetchImpl, env }).catch(() => {});
       throw err;
     }
     const running = /^running\b/.test(existsSync(L.agentState) ? readFileSync(L.agentState, "utf8") : "");
-    if (running) await reportStatus("online", { fetchImpl });
-    out.kv("REPORTED", running ? "online" : "none");
+    out.kv("REPORTED", running ? await reportStatus("online", { fetchImpl, env }) : "none");
     return 0;
   }
-  const token = (env.GP_BOOT_TOKEN ?? "").trim();
-  const asked = token !== "" || (env.GP_ORDER_URL ?? "").trim() !== "";
   const before = booted();
+  // The boot file (GP_BOOT_FILE) gives the two values where the environment does not, and only to a volume with nothing yet: a value in the environment is the explicit one, and
+  // a volume that has a key, its own or the one a boot made, is not read. On a volume that was booted the file is a leftover, and goes.
+  const bootFile = (env.GP_BOOT_FILE ?? "").trim();
+  const fromFile = bootFile && !existsSync(L.key) && !env.GP_BOOT_TOKEN && !env.GP_ORDER_URL ? readBootFile(bootFile) : null;
+  if (bootFile && before) out.kv("BOOTFILE", wipeBootFile(bootFile));
+  const values = fromFile ?? env;
+  const token = (values.GP_BOOT_TOKEN ?? "").trim();
+  const asked = token !== "" || (values.GP_ORDER_URL ?? "").trim() !== "";
   if (before) {
     out.kv("HOSTED", "ready");
   } else if (!asked) {
@@ -197,7 +229,15 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     out.kv("HOSTED", "none");
     return 0;
   } else {
-    await boot(env, { fetchImpl, lookup });
+    try {
+      await boot(values, { fetchImpl, lookup });
+    } catch (err) {
+      // The token is spent when the service answered 200, which left the key in the volume, or 401, which says it was spent already. Any other end (nothing sent, no answer, a 5xx
+      // the service gave before it spent the token) leaves the file, so the next start can ask again within the token's fifteen minutes.
+      if (fromFile && (err?.code === "boot-refused" || existsSync(L.key))) out.kv("BOOTFILE", wipeBootFile(bootFile));
+      throw err;
+    }
+    if (fromFile) out.kv("BOOTFILE", wipeBootFile(bootFile));
     out.kv("HOSTED", "booted");
   }
   try {

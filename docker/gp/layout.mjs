@@ -21,6 +21,7 @@
 //   .gp/allowlist.json     the senders besides the owner, which the adapter reads again when it changes (gp allow, allow.mjs)
 //   .gp/hosted.json        {order_url, agent_pubkey, booted_at}: the agent was made by an order service (gp hosted, hosted.mjs)
 //   .gp/pack.json          {name, sha256, skills, installed_at}: the skills pack that is installed (pack.mjs)
+//   .gp/pulse.json         {status, at}: the last busy or idle the order service took (gp hosted pulse, pulse.mjs)
 //   work/                  the workspace root, in GHOST Protocol's layout (docs/layout.md):
 //   work/agent/            the instance's home, a git checkout with its manifest and a CLAUDE.md
 //   work/repos/, worktrees/, media/, desk/, scratch/   the layout's shared folders
@@ -57,6 +58,7 @@ export const L = {
   allowlist: join(GPDIR, "allowlist.json"),
   hosted: join(GPDIR, "hosted.json"),
   pack: join(GPDIR, "pack.json"),
+  pulse: join(GPDIR, "pulse.json"),
   skills: join(DATA, ".claude", "skills"),
   home: join(ROOT, NAME),
   claudeMd: join(ROOT, NAME, "CLAUDE.md"),

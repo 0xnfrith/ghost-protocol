@@ -384,6 +384,27 @@ docker run -d --name "$h" -v "$v:/data" -e GP_BOOT_TOKEN="$(printf '%032d' 0 | t
 for _ in $(seq 1 30); do docker exec "$h" grep -q '^error ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
 check "a hosted container whose order service does not answer ends in error and says why" grep -q "hosted: order-unreachable" <<<"$(docker logs "$h" 2>&1)"
 check "and made no agent key" docker exec "$h" test ! -e /data/.gp/agent.key
+# The same with the two values in a boot file (GP_BOOT_FILE) instead of the environment: a file that is not there yet is waited for, and the container's environment never holds the
+# token. A file whose order service does not answer is kept, so a start that came before the network can ask again.
+volume hostedfile
+hf="$run_id-hostedfile"
+containers+=("$hf")
+bootdir="$(mktemp -d)"
+chmod 0755 "$bootdir" # the container's own user reads it
+trap 'rm -rf "$bootdir"; cleanup' EXIT
+printf 'GP_BOOT_TOKEN=%s\nGP_ORDER_URL=http://127.0.0.1:9\n' "$(printf '%032d' 0 | tr 0 a)" >"$bootdir/later.env"
+chmod 0644 "$bootdir/later.env"
+docker run -d --name "$hf" -v "$v:/data" -v "$bootdir:/boot" -e GP_BOOT_FILE=/boot/boot.env "$IMAGE" >/dev/null
+for _ in $(seq 1 30); do docker exec "$hf" grep -q '^waiting-for-boot ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
+check "a hosted container whose boot file is not there yet waits for it" docker exec "$hf" grep -q '^waiting-for-boot ' /data/.gp/agent-state
+: >"$bootdir/boot.env"
+sleep 6
+check "and a file that is still empty is waited for as well" docker exec "$hf" grep -q '^waiting-for-boot ' /data/.gp/agent-state
+mv "$bootdir/later.env" "$bootdir/boot.env"
+for _ in $(seq 1 30); do docker exec "$hf" grep -q '^error ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
+check "and then asks, and an order service that does not answer ends in error and says why" grep -q "hosted: order-unreachable" <<<"$(docker logs "$hf" 2>&1)"
+check "the file stays where nothing answered" test -e "$bootdir/boot.env"
+check "and the container's environment never held the token" test -z "$(docker inspect --format '{{json .Config.Env}}' "$hf" | grep -o 'GP_BOOT_TOKEN')"
 volume plain
 check "gp hosted start does nothing where no order service made the agent" grep -qx 'GP_HOSTED=none' <<<"$(run_in "$v" gp hosted start)"
 check "gp allow list says there is no owner yet" grep -qx 'GP_OWNER=none' <<<"$(run_in "$v" gp allow list)"

@@ -1,4 +1,4 @@
-// A stand-in for an order service on 127.0.0.1, for the tests of hosted.mjs: the three routes the agent asks (boot, config, status) and the pack's address. As the real one does,
+// A stand-in for an order service on 127.0.0.1, for the tests of hosted.mjs: the routes the agent asks (boot, config, status, media and usage) and the pack's address. As the real one does,
 // boot gives the key once and answers 401 to every later token; config and status take a NIP-98 event only if it is the agent's, fresh, for this URL and method, carries the
 // body's sha256 where there is a body, and was not used before. Every field of the returned `s` can be changed by a test, and `calls` says what was asked.
 import { createServer } from "node:http";
@@ -25,6 +25,7 @@ export async function fakeOrder({ pack = null } = {}) {
     pack: pack && { name: "test-pack-v1.tar.gz", bytes: pack, sha256: sha256(pack), headerSha256: undefined, query: "n=test-pack-v1.tar.gz&s=signature-of-the-test" },
     calls: [],
     statuses: [],
+    posted: [],
     seen: new Set(),
     origin: "",
   };
@@ -65,6 +66,7 @@ export async function fakeOrder({ pack = null } = {}) {
     };
     const refused = () => send(401, { ok: false, error: "unauthorized" });
     if (req.method === "POST" && req.url === "/v1/machine/boot") {
+      if (s.bootStatus) return send(s.bootStatus, { ok: false, error: "unavailable" });
       let token;
       try {
         token = JSON.parse(body.toString("utf8")).token;
@@ -84,8 +86,16 @@ export async function fakeOrder({ pack = null } = {}) {
     }
     if (req.method === "POST" && req.url === "/v1/machine/status") {
       if (!agentEvent(req, body)) return refused();
+      if (s.statusRefused) return send(503, { ok: false, error: "unavailable" });
       s.statuses.push(JSON.parse(body.toString("utf8")).status);
       return send(200, { ok: true });
+    }
+    // The agent's media and usage routes: what a test posts is kept in `posted`, and `postAnswer` and `postStatus` say what comes back.
+    if (req.method === "POST" && (req.url === "/v1/machine/media" || req.url === "/v1/machine/usage")) {
+      if (!agentEvent(req, body)) return refused();
+      s.posted.push([req.url, body.toString("utf8")]);
+      if (s.postRedirect) return send(302, "", { location: "/v1/machine/other" });
+      return send(s.postStatus ?? 200, s.postAnswer ?? { ok: true, url: "https://media.test/signed" });
     }
     if (req.method === "GET" && req.url.startsWith("/v1/machine/pack?") && s.pack !== null) {
       if (s.packRedirect && !req.url.includes("elsewhere")) return send(302, "", { location: s.packRedirect });

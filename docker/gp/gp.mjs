@@ -11,7 +11,8 @@
 //   gp updater --target <container> the update helper, in a container of its own (updater.mjs)
 //   gp profile publish [--retry]   the agent's own Buzz profile, its name (profile.mjs)
 //   gp allow list|add|remove       the senders besides the owner, in a file the adapter reads again (allow.mjs)
-//   gp hosted start|sync|report    an agent made by an order service: its boot, config, skills pack and status (hosted.mjs)
+//   gp hosted start|sync|pulse|report  an agent made by an order service: its boot, config, skills pack, busy or idle and status (hosted.mjs)
+//   gp order call POST <path> ...  one signed call of a hosted agent to its order service: media links and reel counts (order.mjs)
 import { GpError, makeOut } from "./out.mjs";
 
 const COMMANDS = {
@@ -26,6 +27,7 @@ const COMMANDS = {
   profile: async (argv, out) => (await import("./profile.mjs")).profile(argv, out),
   allow: async (argv, out) => (await import("./allow.mjs")).allow(argv, out),
   hosted: async (argv, out) => (await import("./hosted.mjs")).hosted(argv, out),
+  order: async (argv, out) => (await import("./order.mjs")).order(argv, out),
 };
 
 export async function main(argv, out = makeOut()) {

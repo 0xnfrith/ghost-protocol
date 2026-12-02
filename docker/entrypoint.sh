@@ -53,6 +53,12 @@ log "starting (claude $(claude --version 2>/dev/null | head -1))"
 state starting
 # A container an order service made (docker/gp/hosted.mjs) starts with GP_BOOT_TOKEN and GP_ORDER_URL and nothing else. The first start spends the token and keeps the
 # agent's key in the volume; every start pulls the config and the skills pack. With neither set and no earlier boot it prints GP_HOSTED=none and changes nothing.
+# An order service that puts its two values in a file (GP_BOOT_FILE) may start the container before the file is there, or while it is still empty: wait for it, on a volume
+# that has not booted.
+while [ -n "${GP_BOOT_FILE:-}" ] && [ ! -e "$GPDIR/hosted.json" ] && [ ! -e "$GPDIR/agent.key" ] && [ ! -s "$GP_BOOT_FILE" ]; do
+    state waiting-for-boot
+    sleep 3
+done
 if ! h=$(gp hosted start); then
     state error
     log "hosted: $(printf '%s\n' "$h" | sed -n 's/^GP_ERROR=//p' | head -1): $(printf '%s\n' "$h" | sed -n 's/^GP_ERROR_MESSAGE=//p' | head -1)"
@@ -63,6 +69,13 @@ fi
 unset GP_BOOT_TOKEN GP_ORDER_URL # hosted.json keeps the address
 hosted=0
 [ -e "$GPDIR/hosted.json" ] && hosted=1
+
+# A hosted agent says when it is busy and when it is idle (gp hosted pulse), from here on, so a sign-in that waits for its owner counts as work too.
+pulse_pid=""
+if [ "$hosted" = 1 ]; then
+    ( while :; do gp hosted pulse >/dev/null 2>&1 || true; sleep 15; done ) &
+    pulse_pid=$!
+fi
 r=$(node /opt/gp/setup.mjs) || true
 if [ "$r" != ok ]; then
     state "error"
@@ -123,7 +136,7 @@ stop() {
     log "stopping"
     [ "$hosted" = 0 ] || timeout 5 gp hosted report stopping >/dev/null 2>&1 || true
     [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
-    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} 2>/dev/null || true
+    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} ${pulse_pid:+"$pulse_pid"} 2>/dev/null || true
     tmux -L "$NAME" kill-server 2>/dev/null || true
 }
 trap stop TERM INT

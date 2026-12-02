@@ -200,11 +200,19 @@ check "docs/hosted.md is there" test -f "$HOSTED"
 for c in $(grep -oE '(docker exec gp-agent gp|^gp) [a-z-]+' "$HOSTED" | awk '{print $NF}' | sort -u); do
   check "hosted.md: gp has the command '$c'" grep -qx "$c" <<<"$cmds"
 done
-for w in start sync report; do check "hosted.md: gp hosted $w exists" grep -qF "\"$w\"" "$ROOT/docker/gp/hosted.mjs"; done
+for w in start sync heartbeat pulse report; do check "hosted.md: gp hosted $w exists" grep -qF "\"$w\"" "$ROOT/docker/gp/hosted.mjs"; done
+check "hosted.md: gp order call exists" grep -qF '"call"' "$ROOT/docker/gp/order.mjs"
+for r in /v1/machine/media /v1/machine/usage; do check "hosted.md: gp order calls $r" bash -c 'grep -qF "POST $1" "$2" && grep -qF "$1" "$3"' _ "$r" "$ROOT/docker/gp/order.mjs" "$HOSTED"; done
+check "hosted.md: the boot file's size limit is the code's" bash -c 'grep -qF "MAX_BYTES = 4096" "$1" && grep -qF "at most 4 KiB" "$2"' _ "$ROOT/docker/gp/bootfile.mjs" "$HOSTED"
+check "hosted.md: the turn marker's age limit is the code's" bash -c 'grep -qF "GP_BUSY_MAX_MINUTES) || 480" "$1" && grep -qF "GP_BUSY_MAX_MINUTES\`, 480" "$2"' _ "$ROOT/docker/gp/pulse.mjs" "$HOSTED"
 for w in list add remove; do check "hosted.md: gp allow $w exists" grep -qF "\"$w\"" "$ROOT/docker/gp/allow.mjs"; done
-for v in GP_BOOT_TOKEN GP_ORDER_URL; do check "hosted.md: $v is read by gp hosted" grep -qF "env.$v" "$ROOT/docker/gp/hosted.mjs"; done
+for v in GP_BOOT_TOKEN GP_ORDER_URL GP_BOOT_FILE; do check "hosted.md: $v is read by gp hosted" grep -qF "env.$v" "$ROOT/docker/gp/hosted.mjs"; done
+for v in GP_BUSY_PROGRAMS GP_BUSY_SCRIPTS; do check "hosted.md: $v is read by gp hosted pulse" bash -c 'grep -qF "env.$1" "$2" && grep -qF "$1" "$3"' _ "$v" "$ROOT/docker/gp/pulse.mjs" "$HOSTED"; done
 check "hosted.md: the pack's limits are the code's" bash -c 'grep -qF "64 * 2 ** 20, unpacked: 128 * 2 ** 20, file: 16 * 2 ** 20, files: 2000, depth: 8" "$1" && grep -qF "64 MiB downloaded, 128 MiB unpacked, 2,000 files, 16 MiB in a file or 8 folders deep" "$2"' _ "$ROOT/docker/gp/pack.mjs" "$HOSTED"
 check "hosted.md: the entrypoint runs gp hosted start" grep -qF 'gp hosted start' "$ROOT/docker/entrypoint.sh"
+check "hosted.md: the entrypoint looks at the agent's work every fifteen seconds" bash -c 'grep -qF "gp hosted pulse" "$1" && grep -qF "sleep 15" "$1" && grep -qF "every fifteen seconds" "$2"' _ "$ROOT/docker/entrypoint.sh" "$HOSTED"
+check "hosted.md: the entrypoint waits for a boot file that is not there or is empty, three seconds at a time" bash -c 'grep -qF "waiting-for-boot" "$1" && grep -qF "[ ! -s \"\$GP_BOOT_FILE\" ]" "$1" && grep -qF "sleep 3" "$1" && grep -qF "or while it is empty, waits for it" "$2" && grep -qF "three seconds at a time" "$2"' _ "$ROOT/docker/entrypoint.sh" "$HOSTED"
+check "hosted.md: online and error are sent as busy while the agent has work" bash -c 'grep -qF "busyReasons({ env, now, proc }).length > 0 ? \"busy\"" "$1" && grep -qF "\`online\` and \`error\` are sent as \`busy\` too" "$2"' _ "$ROOT/docker/gp/hosted.mjs" "$HOSTED"
 check "hosted.md: the entrypoint unsets both values, as the doc says" bash -c 'grep -qF "unset GP_BOOT_TOKEN GP_ORDER_URL" "$1" && grep -qF "unsets both values" "$2"' _ "$ROOT/docker/entrypoint.sh" "$HOSTED"
 
 # The public words: scan the file in a temporary repository.

@@ -1,0 +1,77 @@
+// What a hosted agent tells its order service about its work: `busy` while it is working and `idle` once it stopped (docs/hosted.md). An order service that stops an agent's machine
+// when it has been quiet reads these, so a machine is never stopped under a turn, a long job or a sign-in that waits for its owner. This file decides what the agent is doing and
+// when a report is due; `gp hosted pulse` (hosted.mjs) keeps the last report and sends it. Nothing here reads a message or a prompt: only whether there is work.
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { L } from "./layout.mjs";
+
+/** A `busy` report is repeated this often, because the order service stops a machine whose last `busy` is older than its quiet spell. */
+export const REPEAT_MS = 60_000;
+/** A turn marker older than this is a turn that never ended (Claude Code ended without its Stop hook), not work. The order service's own cap is eight hours. */
+const TURN_MAX_MS = (Number(process.env.GP_BUSY_MAX_MINUTES) || 480) * 60_000;
+
+const read = (p) => {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return "";
+  }
+};
+const regex = (source) => {
+  if (!source) return null;
+  try {
+    return new RegExp(source);
+  } catch {
+    return null;
+  }
+};
+
+/** Whether the agent's conversation is in a turn: the marker that the turn-state hook keeps, `busy <prompt id>` from a prompt until its Stop. */
+function inTurn(now) {
+  const marker = join(L.startState, "turn");
+  if (!/^busy\b/.test(read(marker))) return false;
+  try {
+    return now - statSync(marker).mtimeMs < TURN_MAX_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A program of the work a turn leaves running (a render, a transcription, a browser): a process whose name matches GP_BUSY_PROGRAMS, or whose first three words match
+ * GP_BUSY_SCRIPTS. Both are regular expressions the image's maker sets; with neither set nothing counts. `proc` is /proc, a test's own tree otherwise.
+ */
+function heavyWork(env, proc, self) {
+  const programs = regex(env.GP_BUSY_PROGRAMS);
+  const scripts = regex(env.GP_BUSY_SCRIPTS);
+  if (!programs && !scripts) return false;
+  let pids;
+  try {
+    pids = readdirSync(proc).filter((d) => /^\d+$/.test(d) && Number(d) !== self);
+  } catch {
+    return false;
+  }
+  for (const pid of pids) {
+    if (programs && programs.test(read(join(proc, pid, "comm")).trim())) return true;
+    if (scripts && scripts.test(read(join(proc, pid, "cmdline")).split("\0").slice(0, 3).join(" "))) return true;
+  }
+  return false;
+}
+
+/** Why the agent is busy, as words: `signin` (waiting for its owner's Claude sign-in), `turn`, `work`. An empty list is idle. */
+export function busyReasons({ env = process.env, now = Date.now(), proc = "/proc", self = process.pid } = {}) {
+  const reasons = [];
+  if (/^needs-claude\b/.test(read(L.agentState))) reasons.push("signin");
+  if (inTurn(now)) reasons.push("turn");
+  if (heavyWork(env, proc, self)) reasons.push("work");
+  return reasons;
+}
+
+/**
+ * The report that is due, or null. `last` is the last report the order service took, `{ status, at }`. `busy` is sent when it is new and again every REPEAT_MS; `idle` is sent
+ * once, after a `busy`, because an idle agent's order service has nothing to wait for.
+ */
+export function due(last, busy, now) {
+  if (busy) return last?.status === "busy" && now - last.at < REPEAT_MS ? null : "busy";
+  return last?.status === "busy" ? "idle" : null;
+}
