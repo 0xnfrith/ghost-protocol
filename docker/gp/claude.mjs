@@ -13,6 +13,8 @@
 //                      is tried once (one short claude -p) before it is kept
 //                      in the volume (0600); GP_CLAUDE=active, or
 //                      GP_ERROR=claude-token-invalid. Never printed.
+//   gp claude signin-buzz  the owner's sign-in over Buzz, for a hosted agent: it opens the owner's DM, posts the sign-in link there and gives Claude's sign-in the code the owner pastes back
+//                      (signin.mjs). It ends when the agent is signed in, in any way.
 //   gp claude model    the model and effort the agent's claude runs at:
 //                      GP_CLAUDE_MODEL=<model> and GP_CLAUDE_EFFORT=<level>
 //                      ("default" for Claude Code's own default). The image
@@ -251,7 +253,8 @@ export async function claude(argv, out) {
     out.header();
     return model(rest, out);
   }
-  if (!["status", "login", "token"].includes(sub) || rest.length) throw new GpError("usage", "usage: gp claude status | login | token | model [<model>] [--effort <level>]", 2);
+  if (!["status", "login", "token", "signin-buzz"].includes(sub) || rest.length) throw new GpError("usage", "usage: gp claude status | login | token | signin-buzz | model [<model>] [--effort <level>]", 2);
+  if (sub === "signin-buzz") return await (await import("./signin.mjs")).signinBuzz(out);
   out.header();
   if (sub === "status") {
     out.kv("CLAUDE", claudeActive() ? "active" : "not-active");

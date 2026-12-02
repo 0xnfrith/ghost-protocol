@@ -74,6 +74,15 @@ A pack is plain files and folders. A link, a device, an extended header, a path 
 
 Each folder is put at `/data/.claude/skills/<name>` as real files. A skill that is already there, a link included, and is not from the pack's earlier version is the owner's own: the pack is refused rather than replace it. The skills of the earlier version that the new one lacks are removed. `/data/.gp/pack.json` records what is installed, so the same pack is not fetched again.
 
+## The owner's Claude sign-in
+
+A hosted agent that has no Claude sign-in waits for one (`needs-claude`), and its owner is not at a terminal, so it asks them on Buzz: the entrypoint starts `gp claude signin-buzz` beside the wait.
+
+- It opens the owner's DM with the agent (with buzz-mcp's own `dm` tool, as the agent), posts the sign-in link there and reads the code the owner pastes back. The code goes to the sign-in that made the link, which alone can use it. A code of an older link is answered with the current link. A code that Claude does not take, or a message of the owner's that asks to "sign in to Claude" or says `/login`, gets a fresh link.
+- Only the owner's messages in that DM count, and the sign-in reads them for a code and for that request, and for nothing else. A message counts only when its signature checks under the owner's key: what a relay answers is not believed until it does. An owner who writes other words meanwhile gets the link again, at most every five minutes.
+- What the owner wrote while the agent waited stays on the relay, and the agent reads it when it starts: the wait makes the channel's cursor as it begins, so that the first catch-up goes back to there. The messages that were the sign-in's (the codes and the requests for a link) are marked as delivered, so that the agent never reads a spent code as its owner's words.
+- It ends when the agent is signed in, by this or by any other way, and says so in the DM. What it handled is kept in `/data/.gp/signin.json`, so that a restart answers nothing twice. A relay that does not answer is tried again, and said once in `/data/.gp/signin.log`. Waiting for the owner counts as work (above), so a machine is not stopped while the owner takes their time.
+
 ## Calling the order service
 
 ```
@@ -91,6 +100,7 @@ gp hosted sync             one pull of the config, applied
 gp hosted pulse            one look at the agent's work, and the busy or idle report that is due
 gp hosted report <status>  online, error, stopping, busy or idle
 gp order call POST <path>  one signed call to the media or usage route
+gp claude signin-buzz      the owner's Claude sign-in over Buzz, until the agent is signed in
 ```
 
 Output: `GP_HOSTED=none|ready|booted`, `GP_PACK=none|current|installed`, and on a failure `GP_ERROR=<code>`:  `bad-order-url`, `bad-boot-token`, `bad-boot-file`, `boot-refused`, `boot-failed`, `order-unreachable`, `bad-config`, `relay-private`, `relay-not-tls`, `config-failed`, `pack-refused`, `pack-checksum`, `pack-unreachable`, `not-booted` and `report-failed`; `gp order` adds `route-refused`, `bad-body` and `order-refused`.

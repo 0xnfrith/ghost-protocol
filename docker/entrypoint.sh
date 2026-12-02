@@ -112,8 +112,19 @@ signed_in() {
 }
 if ! signed_in; then
     state needs-claude
-    log "waiting for a Claude sign-in (gp claude login, or gp claude token)"
+    log "waiting for a Claude sign-in (gp claude login, or gp claude token; a hosted agent also asks its owner on Buzz)"
+    # A hosted agent's owner is not at a terminal: gp claude signin-buzz posts the sign-in link in their DM and takes the code they paste back (docker/gp/signin.mjs).
+    signin_pid=""
+    if [ "$hosted" = 1 ]; then
+        gp claude signin-buzz >/dev/null 2>>"$GPDIR/signin.log" &
+        signin_pid=$!
+    fi
     until signed_in; do sleep 3; done
+    if [ -n "$signin_pid" ]; then
+        # It says it is done and marks the code messages as delivered once the sign-in is there: give it a few seconds for that.
+        for _ in $(seq 1 20); do kill -0 "$signin_pid" 2>/dev/null || break; sleep 1; done
+        kill "$signin_pid" 2>/dev/null || true
+    fi
 fi
 
 # The release check and the agent's notes (docker/gp/watch.mjs): a newer
