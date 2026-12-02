@@ -52,6 +52,7 @@ import { L, NAME } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
 import { agentIdle, updaterSeen } from "./update.mjs";
 import { DIGEST_RE, pinned, offer, isReleaseRepo, RELEASE_REPOS } from "./releases.mjs";
+import { onboardingNote } from "./onboarding.mjs";
 
 export const CHECK_EVERY_MS = 60 * 60 * 1000;
 export const NOTE_EVERY_MS = 15 * 1000;
@@ -164,6 +165,16 @@ export function nextNote({ current = currentVersion(), helper = updaterSeen() } 
     else text = `[GHOST Protocol] The ${h.action === "rollback" ? "way back" : "update"} to version ${h.to} did not work (${h.reason || "see the helper's docker logs"}); you still run ${current}. Tell your operator on Buzz, in the thread where they asked for it.`;
     return { key: `handoff ${h.action} ${h.from} ${h.to} ${h.result}`, text, mark: () => writeJson(L.handoff, { ...h, told: true }, 0o644) };
   }
+  // The owner's onboarding comes before an offer of an update: it is the first thing the agent does, and once at each of its starts until it is done.
+  const since = (() => {
+    try {
+      return readFileSync(L.agentState, "utf8").split(/\s+/)[1] ?? "";
+    } catch {
+      return "";
+    }
+  })();
+  const ob = onboardingNote({ since });
+  if (ob) return ob;
   const avail = readJson(L.updateAvailable, null)?.version;
   const asked = readJson(L.updateAsked, { versions: [] });
   if (avail && avail !== current && !asked.versions.includes(avail)) {

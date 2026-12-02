@@ -22,6 +22,10 @@
 //   .gp/hosted.json        {order_url, agent_pubkey, booted_at}: the agent was made by an order service (gp hosted, hosted.mjs)
 //   .gp/pack.json          {name, sha256, skills, installed_at}: the skills pack that is installed (pack.mjs)
 //   .gp/pulse.json         {status, at}: the last busy or idle the order service took (gp hosted pulse, pulse.mjs)
+//   .gp/onboarding.json    the owner's onboarding questions as the order service's config gave them (gp onboarding, onboarding.mjs)
+//   .gp/onboarding-state.json  the onboarding that was begun: its questions, the owner's answers, and when it was done
+//   .gp/zernio-key         the key of the machine's own Zernio profile, when the order service gave one (0600; hosted.mjs, never printed)
+//   .gp/stop.json          {since, handled}: what gp stop watch has stopped for, so that a restart answers nothing twice (stop.mjs)
 //   .gp/signin.json        {since, handled}: what the owner's Claude sign-in over Buzz has handled (gp claude signin-buzz, signin.mjs)
 //   work/                  the workspace root, in GHOST Protocol's layout (docs/layout.md):
 //   work/agent/            the instance's home, a git checkout with its manifest and a CLAUDE.md
@@ -61,6 +65,10 @@ export const L = {
   pack: join(GPDIR, "pack.json"),
   pulse: join(GPDIR, "pulse.json"),
   signin: join(GPDIR, "signin.json"),
+  stop: join(GPDIR, "stop.json"),
+  zernioKey: join(GPDIR, "zernio-key"),
+  onboarding: join(GPDIR, "onboarding.json"),
+  onboardingState: join(GPDIR, "onboarding-state.json"),
   skills: join(DATA, ".claude", "skills"),
   home: join(ROOT, NAME),
   claudeMd: join(ROOT, NAME, "CLAUDE.md"),

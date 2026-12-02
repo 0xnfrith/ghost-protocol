@@ -139,6 +139,13 @@ if [ "$hosted" = 1 ]; then
     sync_pid=$!
 fi
 
+# A hosted agent's owner can stop it from Buzz: `!cancel` or `/stop` ends the turn under way and the jobs it left running (gp stop watch, docker/gp/stop.mjs).
+stop_pid=""
+if [ "$hosted" = 1 ]; then
+    ( while :; do gp stop watch >/dev/null 2>>"$GPDIR/stop.log" || true; sleep 5; done ) &
+    stop_pid=$!
+fi
+
 stopping=0
 pid=""
 # shellcheck disable=SC2317,SC2329 # run by the trap
@@ -147,7 +154,7 @@ stop() {
     log "stopping"
     [ "$hosted" = 0 ] || timeout 5 gp hosted report stopping >/dev/null 2>&1 || true
     [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
-    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} ${pulse_pid:+"$pulse_pid"} 2>/dev/null || true
+    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} ${pulse_pid:+"$pulse_pid"} ${stop_pid:+"$stop_pid"} 2>/dev/null || true
     tmux -L "$NAME" kill-server 2>/dev/null || true
 }
 trap stop TERM INT

@@ -42,20 +42,23 @@ function inTurn(now) {
  * GP_BUSY_SCRIPTS. Both are regular expressions the image's maker sets; with neither set nothing counts. `proc` is /proc, a test's own tree otherwise.
  */
 function heavyWork(env, proc, self) {
+  return workPids(env, proc, self).length > 0;
+}
+
+/** The pids of those jobs (the same test), which a stop ends. */
+export function workPids(env = process.env, proc = "/proc", self = process.pid) {
   const programs = regex(env.GP_BUSY_PROGRAMS);
   const scripts = regex(env.GP_BUSY_SCRIPTS);
-  if (!programs && !scripts) return false;
+  if (!programs && !scripts) return [];
   let pids;
   try {
     pids = readdirSync(proc).filter((d) => /^\d+$/.test(d) && Number(d) !== self);
   } catch {
-    return false;
+    return [];
   }
-  for (const pid of pids) {
-    if (programs && programs.test(read(join(proc, pid, "comm")).trim())) return true;
-    if (scripts && scripts.test(read(join(proc, pid, "cmdline")).split("\0").slice(0, 3).join(" "))) return true;
-  }
-  return false;
+  return pids.filter(
+    (pid) => (programs && programs.test(read(join(proc, pid, "comm")).trim())) || (scripts && scripts.test(read(join(proc, pid, "cmdline")).split("\0").slice(0, 3).join(" "))),
+  ).map(Number);
 }
 
 /** Why the agent is busy, as words: `signin` (waiting for its owner's Claude sign-in), `turn`, `work`. An empty list is idle. */

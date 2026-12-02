@@ -38,6 +38,8 @@ export async function fakeOrder({ pack = null } = {}) {
     attestation: s.attestation,
     senders: s.senders,
     claudeToken: null,
+    ...(s.onboarding === undefined ? {} : { onboarding: s.onboarding }),
+    ...(s.zernioKey === undefined ? {} : { zernioKey: s.zernioKey }),
     ...(s.pack === null ? { pack: null } : { pack: { name: s.pack.name, sha256: s.pack.sha256, url: s.packUrl ?? `${s.origin}/v1/machine/pack?${s.pack.query}`, expiresAt: Date.now() + 300_000 } }),
   });
   // Whether the request carries the agent's own fresh, unused event for this URL and method (and this body).

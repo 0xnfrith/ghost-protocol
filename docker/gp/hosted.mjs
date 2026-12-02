@@ -7,7 +7,7 @@
 // The agent's key is kept in the volume the moment it arrives, before anything is checked, because it is given once. The token is read from the environment or from the boot
 // file (bootfile.mjs), sent once and never written; the file is removed once the service has answered. Nothing here prints the key, the token, a body the service sent or the pack's address.
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
@@ -19,8 +19,11 @@ import { refusePrivateRelay } from "./relayaddr.mjs";
 import { installPack } from "./pack.mjs";
 import { readBootFile, wipeBootFile } from "./bootfile.mjs";
 import { busyReasons, due } from "./pulse.mjs";
+import { keepQuestions, onboardingFrom } from "./onboarding.mjs";
+import { setZernioTools } from "./zernio.mjs";
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const ZERNIO_KEY = /^[A-Za-z0-9_.\-]{16,400}$/;
 const TOKEN = /^[0-9a-f]{32}$/;
 const STATUSES = ["online", "error", "stopping", "busy", "idle"];
 const LOOPBACK = /^(localhost|127(\.\d+){3}|\[::1\])$/;
@@ -75,7 +78,7 @@ export async function nip98(secretHex, origin, method, path, body) {
 /** The config's own checks. `owner` is the owner the first boot set, or null at the first boot. Returns the config as it is used. */
 export function checkConfig(c, { owner = null } = {}) {
   if (!c || typeof c !== "object") throw bad("it is not an object");
-  const { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken, pack } = c;
+  const { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken, pack, zernioKey } = c;
   if (!HEX64.test(agentPubkey ?? "") || !HEX64.test(ownerPubkey ?? "")) throw bad("a key is not 64 lower-case hex characters");
   if (owner !== null && ownerPubkey !== owner) throw bad("the owner is not the one this agent was made for, and an owner never changes");
   if (!Array.isArray(senders) || senders.length < 1 || senders.length > 8 || !senders.every((k) => HEX64.test(k ?? "")) || new Set(senders).size !== senders.length) throw bad("the senders are not one to eight different keys");
@@ -85,10 +88,12 @@ export function checkConfig(c, { owner = null } = {}) {
   if (typeof relayUrl !== "string" || relayUrl.length > 200) throw bad("the relay is not an address");
   if (claudeToken !== undefined && claudeToken !== null && (typeof claudeToken !== "string" || !claudeToken.trim())) throw bad("the Claude token is not a token or null");
   if (pack !== undefined && pack !== null && (typeof pack !== "object" || typeof pack.name !== "string" || !HEX64.test(pack.sha256 ?? "") || typeof pack.url !== "string")) throw bad("the pack is not described");
-  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
+  if (zernioKey !== undefined && zernioKey !== null && (typeof zernioKey !== "string" || !ZERNIO_KEY.test(zernioKey))) throw bad("the Zernio key is not a key or null");
+  // Questions that are not of the shape are none: they never stop the agent from starting.
+  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
 }
 
-// What a checked config puts in the volume. The relay is checked first, and a refused one is not written. Nothing here writes the key.
+// What a checked config puts in the volume. The relay is checked first, and a refused one is not written. Nothing here writes the agent's own key.
 async function apply(cfg, { lookup }) {
   const { relaySocketUrl } = await import(adapter("src/config.mjs"));
   let socket;
@@ -109,6 +114,13 @@ async function apply(cfg, { lookup }) {
   if (cfg.claudeToken) writeFileAtomic(L.token, cfg.claudeToken + "\n");
   ensureAllowlist();
   setOrderSenders(cfg.ownerPubkey, cfg.senders);
+  keepQuestions(cfg.onboarding);
+  // The key of the machine's own Zernio profile, for the skill that posts (the order service gives it in this answer alone): kept readable by the agent's user only, and gone when the service says none.
+  if (cfg.zernioKey) {
+    if (!existsSync(L.zernioKey) || readFileSync(L.zernioKey, "utf8").trim() !== cfg.zernioKey) writeFileAtomic(L.zernioKey, cfg.zernioKey + "\n", 0o600);
+  } else rmSync(L.zernioKey, { force: true });
+  // Zernio's own tools for the agent's claude, with that key: an entry of its user-level MCP servers, which it reads at its start.
+  setZernioTools(cfg.zernioKey);
 }
 
 export function booted() {

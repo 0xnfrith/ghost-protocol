@@ -83,6 +83,28 @@ A hosted agent that has no Claude sign-in waits for one (`needs-claude`), and it
 - What the owner wrote while the agent waited stays on the relay, and the agent reads it when it starts: the wait makes the channel's cursor as it begins, so that the first catch-up goes back to there. The messages that were the sign-in's (the codes and the requests for a link) are marked as delivered, so that the agent never reads a spent code as its owner's words.
 - It ends when the agent is signed in, by this or by any other way, and says so in the DM. What it handled is kept in `/data/.gp/signin.json`, so that a restart answers nothing twice. A relay that does not answer is tried again, and said once in `/data/.gp/signin.log`. Waiting for the owner counts as work (above), so a machine is not stopped while the owner takes their time.
 
+## The machine's Zernio key
+
+The config's `zernioKey` is the key of the machine's own Zernio profile, for the skill that posts to its owner's accounts once the owner says to publish. It is a string of 16 to 400 letters, digits, `_`, `.` and `-`, or null (a config with a key that is not one is refused). It is kept in `/data/.gp/zernio-key`, readable by the agent's user alone, and replaced when the service gives a new one; it is gone when the service says none. It is never printed.
+
+It is also Zernio's own tools for the agent's claude: an entry `zernio` among the user-level MCP servers of Claude Code's file (`/data/.claude.json`), `https://mcp.zernio.com/mcp` with the key as its bearer. The tools post only to the machine's own profile, because the key is that profile's alone. The entry is put in while the service gives a key, replaced when the key changes, and taken out when it gives none; the rest of the file is left as it is, and a file that is not a JSON object is left alone. Claude reads it at its start.
+
+## The owner's onboarding
+
+The config's `onboarding` is the questions a hosted agent asks its owner once, right after its first Claude sign-in, before any work: `{ version, intro, questions: [{ id, text }], done }`, 1 to 20 questions, every text 1 to 2000 characters, an id of letters, digits, `_` and `-`. They are kept in the volume (`/data/.gp/onboarding.json`); questions that are not of that shape are taken as none and never stop the agent from starting.
+
+```
+gp onboarding status           GP_ONBOARDING=none|pending|done, and how many are answered
+gp onboarding next [--json]    the next question (the intro too, before the first); when all are answered, the closing text
+gp onboarding answer <id>      the owner's answer, on stdin
+```
+
+The agent does the asking, in its own words. At each start of the agent, until the onboarding is done, a note typed into its claude tells it to begin or go on with `gp onboarding next` (the note comes before an offer of an update). The answers are kept as the owner's words in `/data/.gp/onboarding-state.json`, and as plain text in the agent's home (`owner-answers.md`), where its claude reads them later. A restart in the middle goes on with the next question. An onboarding that was begun goes on with the questions it began with, and new questions are for one that was not; one that is done stays done.
+
+## Stopping from Buzz
+
+A message of the owner's, or of a sender they allowed, that is `!cancel` or `/stop` and nothing else, in any channel the agent reads (a direct message or a room it is in), stops the agent, when the message's signature checks under that key (what a relay answers is not believed until it does): `gp stop watch` ends the turn under way with one Escape typed into its claude, and the jobs the turn left running (the same programs `GP_BUSY_PROGRAMS` and `GP_BUSY_SCRIPTS` name) with SIGTERM, and SIGKILL three seconds later where one stays. It answers with a reaction on that message, in the channel it was written in: 🛑 when something was stopped, 👌 when nothing was running. The watch never looks from a time later than its own clock, so a signed message dated ahead (an allowed sender's, say) cannot hide the owner's words. The agent reads the message as it reads any other and answers it in words. `gp stop now` does the same stop at once, for a person with the container. Buzz's own Stop button is not what this reads: it needs the agent type to offer an interrupt, which is the plugin's.
+
 ## Calling the order service
 
 ```
@@ -101,6 +123,8 @@ gp hosted pulse            one look at the agent's work, and the busy or idle re
 gp hosted report <status>  online, error, stopping, busy or idle
 gp order call POST <path>  one signed call to the media or usage route
 gp claude signin-buzz      the owner's Claude sign-in over Buzz, until the agent is signed in
+gp onboarding next         what to ask the owner first, and gp onboarding answer <id> for what they said
+gp stop watch              the owner's !cancel or /stop from Buzz ends the turn and its jobs; gp stop now does it at once
 ```
 
 Output: `GP_HOSTED=none|ready|booted`, `GP_PACK=none|current|installed`, and on a failure `GP_ERROR=<code>`:  `bad-order-url`, `bad-boot-token`, `bad-boot-file`, `boot-refused`, `boot-failed`, `order-unreachable`, `bad-config`, `relay-private`, `relay-not-tls`, `config-failed`, `pack-refused`, `pack-checksum`, `pack-unreachable`, `not-booted` and `report-failed`; `gp order` adds `route-refused`, `bad-body` and `order-refused`.
