@@ -1,8 +1,8 @@
-// gp ads: the machine's paid tools for ads (Runway, ElevenLabs, Trend Tracker) with no provider's key on the machine. The order service holds the keys, makes each call for the machine, and holds the machine
+// gp ads: the machine's paid tools for ads (Runway, ElevenLabs, Apify, Trend Tracker) with no provider's key on the machine. The order service holds the keys, makes each call for the machine, and holds the machine
 // to its month's allowance; the machine signs each call with its own key (NIP-98, as its config pull is) and the order service knows which machine asks. What a provider answers, or that the allowance is used,
 // is the order service's to say, and the two sentences below are all the agent is told of a call that did not go through: nothing of keys, accounts or what is connected.
 //
-//   gp ads sign <runway|eleven> </v1/... path> [<sha256 hex of the body>]   the order service's URL for one call and this machine's signature of it, as one JSON line {url, authorization}: a
+//   gp ads sign <runway|eleven|apify> </v1/... path> [<sha256 hex of the body>]   the order service's URL for one call and this machine's signature of it, as one JSON line {url, authorization}: a
 //                                                                           program that makes the call itself (cm-runway, cm-eleven) POSTs the body it hashed to that URL with that header
 //   gp ads trendtrack                                                       Trend Tracker's MCP server for the agent's claude, over stdio: each JSON-RPC message goes to the order service,
 //                                                                           signed, and its answer comes back on stdout (the entry `trendtrack` of the user-level MCP servers, mcpentry.mjs `setTrendTrackerTools`)
@@ -17,10 +17,10 @@ import { agentSecret, booted } from "./hosted.mjs";
 
 export const UNAVAILABLE = "The ads tools aren't available on this machine right now.";
 export const ALLOWANCE_USED = "This machine has used its ads allowance for this month.";
-const PROVIDERS = new Set(["runway", "eleven"]);
+const PROVIDERS = new Set(["runway", "eleven", "apify"]);
 const PATH = /^\/v[12]\/\S{1,1300}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
-const USAGE = "usage: gp ads sign <runway|eleven> </v1/... path> [<sha256 hex of the body>] | gp ads trendtrack";
+const USAGE = "usage: gp ads sign <runway|eleven|apify> </v1/... path> [<sha256 hex of the body>] | gp ads trendtrack";
 const TIMEOUT_MS = 150_000;
 const MAX_ANSWER = 4 * 2 ** 20;
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");

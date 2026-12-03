@@ -29,7 +29,7 @@ const event = (authorization) => JSON.parse(Buffer.from(authorization.replace(/^
 const tag = (e, name) => e.tags.filter((t) => t[0] === name).map((t) => t[1]);
 
 test("sign: the URL is the order service's route for the provider with the path as its one query parameter, and the header is the agent's own signed event for that URL", async () => {
-  for (const [provider, path] of [["runway", "/v1/tasks/abc-123"], ["eleven", "/v1/text-to-speech/voice?output_format=mp3_44100_128"]]) {
+  for (const [provider, path] of [["runway", "/v1/tasks/abc-123"], ["eleven", "/v1/text-to-speech/voice?output_format=mp3_44100_128"], ["apify", "/v1/instagram"], ["apify", "/v1/allowance"]]) {
     const r = await sign(provider, path, undefined, { id: ID });
     assert.equal(r.url, `${ORIGIN}/v1/machine/${provider}?path=${encodeURIComponent(path)}`);
     assert.deepEqual(Object.keys(r).sort(), ["authorization", "url"]);
@@ -57,9 +57,9 @@ test("sign: a body's sha256 is the payload tag, and two calls alike are two even
   assert.equal(a.url, b.url);
 });
 
-test("sign refuses what is not a call: a provider that is not Runway or ElevenLabs, a path that is not of a path's shape, a payload that is not a sha256", async () => {
+test("sign refuses what is not a call: a provider that is not Runway, ElevenLabs or Apify, a path that is not of a path's shape, a payload that is not a sha256", async () => {
   const bad = [
-    ["stripe", "/v1/x"], ["trendtrack", "/v1/x"], ["", "/v1/x"], ["runway", "v1/x"], ["runway", "/v3/x"], ["runway", "/v1/"], ["runway", "/v1/ x"], ["runway", "/v1/x\ny"], ["runway", "//evil.test/v1/x"], ["runway", "/v1/" + "a".repeat(1301)],
+    ["stripe", "/v1/x"], ["trendtrack", "/v1/x"], ["Apify", "/v1/x"], ["apify ", "/v1/x"], ["apify", "v1/x"], ["apify", "/v1/"], ["apify", "/v1/x", "ABC"], ["", "/v1/x"], ["runway", "v1/x"], ["runway", "/v3/x"], ["runway", "/v1/"], ["runway", "/v1/ x"], ["runway", "/v1/x\ny"], ["runway", "//evil.test/v1/x"], ["runway", "/v1/" + "a".repeat(1301)],
     ["runway", "/v1/x", "ABC"], ["runway", "/v1/x", "0".repeat(63)], ["runway", "/v1/x", "0".repeat(65)], ["runway", "/v1/x", "g".repeat(64)], ["runway", "/v1/x", "A".repeat(64)], ["runway", "/v1/x", ""],
   ];
   for (const [provider, path, payload] of bad) {
@@ -86,6 +86,11 @@ test("gp ads sign prints one JSON line and nothing else, and refuses with the us
   assert.equal(await ads(["sign", "runway", "/v1/organization"], out, { id: ID }), 0);
   assert.equal(written.length, 1);
   assert.match(written[0], /^\{"url":"https:\/\/orders\.example\.test\/v1\/machine\/runway\?path=%2Fv1%2Forganization","authorization":"Nostr [A-Za-z0-9+/=]+"\}\n$/);
+  written.length = 0;
+  assert.equal(await ads(["sign", "apify", "/v1/instagram", sha("{}")], out, { id: ID }), 0);
+  assert.equal(written.length, 1);
+  assert.match(written[0], /^\{"url":"https:\/\/orders\.example\.test\/v1\/machine\/apify\?path=%2Fv1%2Finstagram","authorization":"Nostr [A-Za-z0-9+/=]+"\}\n$/);
+  assert.deepEqual(tag(event(JSON.parse(written[0]).authorization), "payload"), [sha("{}")], "the body's hash is in the event, as for the other two");
   for (const argv of [[], ["sign"], ["sign", "runway"], ["sign", "runway", "/v1/x", sha("a"), "extra"], ["trendtrack", "x"], ["frob"], ["sign", "bad", "/v1/x"]]) {
     await assert.rejects(ads(argv, out, { id: ID }), (e) => e.code === "usage" && e.exitCode === 2 && /usage: gp ads sign/.test(e.message), JSON.stringify(argv));
   }
