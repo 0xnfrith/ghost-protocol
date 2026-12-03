@@ -2,17 +2,17 @@
 // how it was started) and for the desktop (a socket file) run for real, as processes; the browser tools server is a script that writes down its arguments. No Chrome, no X and no claude.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fakeOrder } from "./fake-order.mjs";
 
 const data = mkdtempSync(join(tmpdir(), "gp-chrome-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { start, mcp, chrome, up } = await import("../chrome.mjs");
+const { start, mcp, chrome, up, running, clearStaleProfileLock } = await import("../chrome.mjs");
 const { setChromeTools } = await import("../mcpentry.mjs");
 const { hosted } = await import("../hosted.mjs");
 const { adapter } = await import("../paths.mjs");
@@ -39,15 +39,28 @@ const freePort = () =>
     });
   });
 
-// A stand-in for Chrome: writes its arguments and its DISPLAY on a line of `log`, then answers /json/version on the port it was given.
+// A stand-in for Chrome: writes its arguments, its DISPLAY and whether its profile's lock was there on a line of `log`, then answers /json/version on the port it was given.
 const FAKE_CHROME = `#!${process.execPath}
-const { appendFileSync } = require("node:fs");
+const { appendFileSync, lstatSync } = require("node:fs");
 const { createServer } = require("node:http");
 const port = Number(process.argv.find((a) => a.startsWith("--remote-debugging-port="))?.split("=")[1]);
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), display: process.env.DISPLAY }) + "\\n");
+const profile = process.argv.find((a) => a.startsWith("--user-data-dir="))?.split("=")[1];
+const lock = (() => { try { lstatSync(profile + "/SingletonLock"); return true; } catch { return false; } })();
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), display: process.env.DISPLAY, lock }) + "\\n");
 createServer((req, res) => (req.url === "/json/version" ? res.end('{"Browser":"fake"}') : (res.statusCode = 404, res.end()))).listen(port, "127.0.0.1");
 `;
-const FAKE_MCP = `process.stdout.write(JSON.stringify({ argv: process.argv.slice(2) }) + "\\n"); process.exit(Number(process.env.FAKE_MCP_EXIT ?? 7));\n`;
+// A stand-in for the browser tools server: prints its arguments at once, waits for the Chrome on FAKE_MCP_PORT to answer (as the first use of a tool would), stays at least FAKE_MCP_HOLD_MS, and ends with FAKE_MCP_EXIT.
+const FAKE_MCP = `process.stdout.write(JSON.stringify({ argv: process.argv.slice(2) }) + "\\n");
+const t0 = Date.now();
+(async () => {
+  while (process.env.FAKE_MCP_PORT && Date.now() - t0 < 15000) {
+    try { if ((await fetch("http://127.0.0.1:" + process.env.FAKE_MCP_PORT + "/json/version")).ok) break; } catch {}
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  await new Promise((r) => setTimeout(r, Math.max(0, Number(process.env.FAKE_MCP_HOLD_MS ?? 0) - (Date.now() - t0))));
+  process.exit(Number(process.env.FAKE_MCP_EXIT ?? 7));
+})();
+`;
 
 async function world(over = {}) {
   const dir = mkdtempSync(join(data, "w-"));
@@ -144,6 +157,79 @@ test("a start that finds another start still running says so, and does not start
   }
 });
 
+// Chrome's own lock on a profile: a link to `<machine name>-<pid>`, with a socket and a cookie beside it.
+const SINGLETONS = ["SingletonLock", "SingletonSocket", "SingletonCookie"];
+function plantLock(profile, target) {
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  for (const f of SINGLETONS) rmSync(join(profile, f), { force: true });
+  symlinkSync(target, join(profile, "SingletonLock"));
+  symlinkSync("/tmp/a-socket-that-is-gone", join(profile, "SingletonSocket"));
+  symlinkSync("1234567", join(profile, "SingletonCookie"));
+}
+const left = (profile) => SINGLETONS.filter((f) => { try { return lstatSync(join(profile, f)).isSymbolicLink(); } catch { return false; } });
+const goneProcess = () => new Promise((resolve) => { const c = spawn(process.execPath, ["-e", ""]); c.on("exit", () => resolve(c.pid)); });
+
+test("a profile lock left under another machine name, or by a process that is gone, is taken off before the Chrome starts; the lock of a process that runs here, or one that is no lock of Chrome's, never is", async () => {
+  const gone = await goneProcess();
+  const cases = [
+    ["another machine name, whose pid runs here", `elsewhere-${process.pid}`, true],
+    ["another machine name with a dash in it", `a-box-with-dashes-4242`, true],
+    ["this machine, and a process that is gone", `${hostname()}-${gone}`, true],
+    ["this machine, and a process that runs", `${hostname()}-${process.pid}`, false],
+    ["a target that is not a name and a pid", "something-else", false],
+  ];
+  for (const [what, target, removed] of cases) {
+    const w = await world();
+    const profile = join(w.dir, "profile");
+    plantLock(profile, target);
+    const said = [];
+    await start({ env: w.env, ...w.fast, log: (l) => said.push(l) });
+    await settle(w);
+    const [one] = w.spawns();
+    assert.equal(one.lock, !removed, `${what}: the Chrome found its profile's lock ${one.lock ? "there" : "gone"}`);
+    assert.deepEqual(left(profile), removed ? [] : SINGLETONS, `${what}: what is left of the three`);
+    assert.equal(said.filter((l) => /^the profile's lock was left/.test(l)).length, removed ? 1 : 0, `${what}: ${said}`);
+  }
+});
+
+test("the profile's lock is left alone when a Chrome answers, and when another start holds the lock, so a running Chrome is never robbed of it", async () => {
+  const w = await world();
+  const profile = join(w.dir, "profile");
+  await start({ env: w.env, ...w.fast });
+  await settle(w);
+  plantLock(profile, `elsewhere-${process.pid}`);
+  await start({ env: w.env, ...w.fast });
+  assert.deepEqual(left(profile), SINGLETONS, "a Chrome answers: nothing is done");
+  assert.equal(w.spawns().length, 1);
+  const busy = await world();
+  plantLock(join(busy.dir, "profile"), `elsewhere-${process.pid}`);
+  const release = await acquireLock(L.chromeLock);
+  try {
+    await assert.rejects(start({ env: busy.env, ...busy.fast, lockWaitMs: 300 }), (e) => e.code === "chrome-busy");
+  } finally {
+    release();
+  }
+  assert.deepEqual(left(join(busy.dir, "profile")), SINGLETONS, "another start holds the lock: nothing is done");
+  assert.equal(busy.spawns().length, 0);
+});
+
+test("clearStaleProfileLock says which of the two it found, and touches nothing where there is no link of Chrome's", () => {
+  const dir = mkdtempSync(join(data, "p-"));
+  const said = [];
+  assert.equal(clearStaleProfileLock(dir, { host: "me", alive: () => false, log: (l) => said.push(l) }), false, "no lock at all");
+  writeFileSync(join(dir, "SingletonLock"), "a file, not a link");
+  assert.equal(clearStaleProfileLock(dir, { host: "me", alive: () => false, log: (l) => said.push(l) }), false, "a file is not Chrome's link");
+  assert.equal(readFileSync(join(dir, "SingletonLock"), "utf8"), "a file, not a link");
+  rmSync(join(dir, "SingletonLock"));
+  plantLock(dir, "other-7");
+  assert.equal(clearStaleProfileLock(dir, { host: "me", alive: () => true, log: (l) => said.push(l) }), true);
+  plantLock(dir, "me-8");
+  assert.equal(clearStaleProfileLock(dir, { host: "me", alive: (pid) => pid === 9, log: (l) => said.push(l) }), true, "this machine's name, and pid 8 is not running");
+  plantLock(dir, "me-9");
+  assert.equal(clearStaleProfileLock(dir, { host: "me", alive: (pid) => pid === 9, log: (l) => said.push(l) }), false, "this machine's name, and pid 9 runs");
+  assert.deepEqual(said, ["the profile's lock was left under another machine name (other): taken off", "the profile's lock was left by a browser that is not running (process 8): taken off"]);
+});
+
 test("the wait for the desktop is GP_CHROME_DISPLAY_WAIT_S seconds, and a value that is not a number of seconds is refused", async () => {
   const w = await world({ DISPLAY: ":9", GP_CHROME_DISPLAY_WAIT_S: "1" });
   const t0 = Date.now();
@@ -162,8 +248,9 @@ test("a port that is not a port is refused before anything starts", async () => 
   assert.equal(w.spawns().length, 0);
 });
 
-test("mcp starts the Chrome, then runs the browser tools server against it with its own arguments, and gives its exit code", async () => {
+test("mcp runs the browser tools server against the Chrome with its own arguments and gives its exit code, and the Chrome starts beside it", async () => {
   const w = await world();
+  w.env.FAKE_MCP_PORT = String(w.port); // the stand-in server ends once the Chrome answers, as a first use of a tool would wait for it
   const r = spawnSync(process.execPath, [GP, "chrome", "mcp"], { env: w.env, encoding: "utf8" });
   await settle(w);
   assert.equal(r.status, 7, r.stderr);
@@ -173,8 +260,131 @@ test("mcp starts the Chrome, then runs the browser tools server against it with 
   assert.equal(w.spawns().length, 1);
 });
 
+test("mcp starts the browser tools server at once, before a desktop that comes late is there, and the Chrome starts when it comes", async () => {
+  const w = await world({ DISPLAY: ":9", GP_CHROME_DISPLAY_WAIT_S: "20", FAKE_MCP_EXIT: "0" });
+  w.env.FAKE_MCP_PORT = String(w.port);
+  const t0 = Date.now();
+  const child = spawn(process.execPath, [GP, "chrome", "mcp"], { env: w.env, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (b) => (stdout += b));
+  child.stderr.on("data", (b) => (stderr += b));
+  const first = await new Promise((resolve) => {
+    const poll = setInterval(() => {
+      if (stdout.includes("\n")) (clearInterval(poll), resolve(Date.now() - t0));
+    }, 20);
+  });
+  assert.ok(first < 4000, `the server's first line came after ${first} ms: it is behind the wait for the desktop, which lasts 20 s`);
+  assert.equal(w.spawns().length, 0, "no desktop yet, so no Chrome yet");
+  assert.equal(child.exitCode, null, "the server is still waiting for the Chrome");
+  writeFileSync(join(w.dir, "x11", "X9"), ""); // the desktop comes up
+  const code = await new Promise((resolve) => child.on("exit", resolve));
+  await settle(w);
+  assert.equal(code, 0, stderr);
+  assert.equal(w.spawns().length, 1, "the Chrome started when the desktop came");
+  assert.match(stderr, /gp-chrome: starting /);
+});
+
+test("when the browser tools server ends while the Chrome's start is still waiting for the desktop, gp ends with it, in less than a second, says nothing of the start, and starts no Chrome", async () => {
+  const w = await world({ DISPLAY: ":9", GP_CHROME_DISPLAY_WAIT_S: "60", FAKE_MCP_EXIT: "5" });
+  const t0 = Date.now();
+  const r = spawnSync(process.execPath, [GP, "chrome", "mcp"], { env: w.env, encoding: "utf8", timeout: 30_000 });
+  const took = Date.now() - t0;
+  assert.equal(r.status, 5, r.stderr);
+  assert.ok(took < 3000, `gp ended ${took} ms after the server, with a wait of 60 s still to run`);
+  assert.doesNotMatch(r.stderr, /did not start/, "a start that was ended with the server is not a failure to report");
+  assert.equal(w.spawns().length, 0);
+  assert.equal(existsSync(L.chromeLock), false, "the lock is let go");
+});
+
+test("a signal ends a start that waits for the desktop, for another start's lock or for the Chrome's answer, in a moment, and lets the lock go", async () => {
+  const w = await world({ DISPLAY: ":9" });
+  const wait = new AbortController();
+  setTimeout(() => wait.abort(), 300);
+  const t0 = Date.now();
+  await assert.rejects(start({ env: w.env, ...w.fast, displayWaitMs: 60_000, signal: wait.signal }), (e) => e.code === "cancelled");
+  assert.ok(Date.now() - t0 < 2000, "the wait for the desktop ended with the signal");
+  assert.equal(existsSync(L.chromeLock), false);
+  const release = await acquireLock(L.chromeLock);
+  try {
+    const wait2 = new AbortController();
+    setTimeout(() => wait2.abort(), 300);
+    const t1 = Date.now();
+    await assert.rejects(start({ env: w.env, ...w.fast, lockWaitMs: 60_000, signal: wait2.signal }), (e) => e.code === "cancelled");
+    assert.ok(Date.now() - t1 < 2000, "the wait for the lock ended with the signal");
+    assert.equal(w.spawns().length, 0);
+  } finally {
+    release();
+  }
+  // A Chrome that was started and does not answer: the wait for its answer ends with the signal too (the Chrome itself is detached and stays).
+  const silent = await world({ GP_CHROME_BIN: "/bin/true" });
+  const wait3 = new AbortController();
+  setTimeout(() => wait3.abort(), 300);
+  const t2 = Date.now();
+  await assert.rejects(start({ env: silent.env, ...silent.fast, answerWaitMs: 20_000, signal: wait3.signal }), (e) => e.code === "cancelled");
+  assert.ok(Date.now() - t2 < 3000, "the wait for the Chrome's answer ended with the signal");
+  assert.equal(existsSync(L.chromeLock), false);
+  const done = new AbortController();
+  done.abort();
+  await assert.rejects(start({ env: w.env, ...w.fast, signal: done.signal }), (e) => e.code === "cancelled", "a signal that is already there starts nothing");
+  assert.equal(w.spawns().length, 0);
+  assert.equal(existsSync(L.chromeLock), false);
+});
+
+test("a signal that fires during the second look at the Chrome's port starts no Chrome", async () => {
+  const w = await world();
+  const stop = new AbortController();
+  let looks = 0;
+  let spawned = 0;
+  // The first look finds no Chrome; the second hangs until the signal, as a port that accepts and does not answer would, and then fails.
+  const fetchImpl = async (_url, { signal }) => {
+    looks += 1;
+    if (looks === 1) throw new Error("nothing there");
+    stop.abort();
+    await new Promise((_, reject) => (signal.aborted ? reject(new Error("ended")) : signal.addEventListener("abort", () => reject(new Error("ended")), { once: true })));
+  };
+  const spawnImpl = () => {
+    spawned += 1;
+    return { on() {}, unref() {} };
+  };
+  await assert.rejects(start({ env: w.env, ...w.fast, fetchImpl, spawnImpl, signal: stop.signal }), (e) => e.code === "cancelled");
+  assert.equal(looks, 2, "the second look was made");
+  assert.equal(spawned, 0, "no Chrome was started after the signal");
+  assert.equal(existsSync(L.chromeLock), false);
+  assert.equal(existsSync(join(w.dir, "profile")), false, "the profile was not touched either");
+});
+
+test("mcp does not return before the start it ended has finished unwinding, and the start lock is free when it does", async () => {
+  const w = await world({ DISPLAY: ":9", GP_CHROME_DISPLAY_WAIT_S: "60", FAKE_MCP_EXIT: "0", FAKE_MCP_HOLD_MS: "600" });
+  let settled = false;
+  let heldWhileWaiting = false;
+  const startImpl = async (opts) => {
+    try {
+      await start({ ...opts, ...w.fast, displayWaitMs: 60_000, lockWaitMs: 1000 });
+    } finally {
+      await new Promise((r) => setTimeout(r, 150)); // the unwinding takes a moment, as a start that is in the middle of a wait does
+      settled = true;
+    }
+  };
+  const poll = setInterval(() => (heldWhileWaiting ||= existsSync(L.chromeLock)), 20);
+  const code = await mcp({ env: w.env, startImpl });
+  clearInterval(poll);
+  assert.equal(code, 0);
+  assert.equal(heldWhileWaiting, true, "the start held its lock while it waited for the desktop");
+  assert.equal(settled, true, "mcp returned while the ended start was still running");
+  assert.equal(existsSync(L.chromeLock), false, "the lock is free by the time mcp resolves");
+});
+
+test("a pid counts as running when it can be signalled and when it belongs to another user, and as gone when no process has it", () => {
+  assert.equal(running(process.pid), true, "this process");
+  assert.equal(running(4242, () => {}), true, "a process that answers");
+  assert.equal(running(4242, () => { throw Object.assign(new Error("not yours"), { code: "EPERM" }); }), true, "another user's process: left to Chrome");
+  assert.equal(running(4242, () => { throw Object.assign(new Error("no such process"), { code: "ESRCH" }); }), false, "no process has the pid");
+  assert.equal(running(4242, () => { throw new Error("something else"); }), false, "any other answer is not a process that runs");
+});
+
 test("mcp still runs the tools when the Chrome did not start, and says why on stderr", async () => {
-  const w = await world({ DISPLAY: ":9", GP_CHROME_DISPLAY_WAIT_S: "1", FAKE_MCP_EXIT: "0" });
+  const w = await world({ DISPLAY: ":9", GP_CHROME_DISPLAY_WAIT_S: "1", FAKE_MCP_EXIT: "0", FAKE_MCP_HOLD_MS: "2500" });
   const r = spawnSync(process.execPath, [GP, "chrome", "mcp"], { env: w.env, encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /the browser did not start: the machine's desktop is not there/);

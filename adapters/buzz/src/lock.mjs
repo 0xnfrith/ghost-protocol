@@ -24,10 +24,11 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Takes the lock at `file`. Resolves with a release function, or with null
- * when another live process still holds it after `waitMs`. `onLost` runs if
- * the lock is later found to belong to someone else.
+ * when another live process still holds it after `waitMs`, or when `signal`
+ * fires first. `onLost` runs if the lock is later found to belong to someone
+ * else.
  */
-export async function acquireLock(file, { onLost, log = () => {}, waitMs = WAIT_MS, staleMs = STALE_MS } = {}) {
+export async function acquireLock(file, { onLost, log = () => {}, waitMs = WAIT_MS, staleMs = STALE_MS, signal } = {}) {
   const token = `${randomBytes(16).toString("hex")} ${process.pid}\n`;
   const deadline = Date.now() + waitMs;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -53,7 +54,7 @@ export async function acquireLock(file, { onLost, log = () => {}, waitMs = WAIT_
       }
       continue;
     }
-    if (Date.now() > deadline) return null;
+    if (Date.now() > deadline || signal?.aborted) return null;
     await pause(POLL_MS);
   }
 

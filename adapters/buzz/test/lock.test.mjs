@@ -43,6 +43,21 @@ test("a second taker waits, then gets nothing while the first holds the lock; af
   again();
 });
 
+test("a signal ends the wait for a lock held by another, at once, and the lock stays with its holder", async () => {
+  const file = join(tempDir("lock-signal"), "cursor.json.lock");
+  const release = await acquireLock(file);
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 200);
+  const started = Date.now();
+  assert.equal(await acquireLock(file, { waitMs: 30_000, signal: stop.signal }), null);
+  assert.ok(Date.now() - started < 2000, "it did not wait out its 30 s");
+  assert.equal(readFileSync(file, "utf8").length > 0, true, "the holder's lock is untouched");
+  release();
+  const taken = await acquireLock(file, { waitMs: 300, signal: stop.signal });
+  assert.equal(typeof taken, "function", "a free lock is still taken when the signal has fired: the caller looks at the signal and lets it go");
+  taken();
+});
+
 test("a live holder keeps its lock fresh, so it is never taken as stale", async () => {
   const file = join(tempDir("lock-fresh"), "cursor.json.lock");
   const release = await acquireLock(file);
