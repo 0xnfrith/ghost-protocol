@@ -120,6 +120,17 @@ gp order call POST /v1/machine/usage --body-file <file> --json
 
 One call, signed with the agent's own key as the config pull is, for a skill that moves media in and out and counts what it delivered. Only those two routes can be called; any other path, method or a query string is refused (`route-refused`) before anything is sent. The body is a JSON object of at most 64 KiB. The answer is printed as `GP_STATUS` and `GP_BODY`, or with `--json` as the body alone; a status that is not 2xx is `GP_ERROR=order-refused` (with `--json`, exit 1 and the body). The key is never printed, and the config route, which carries the machine's other keys, is not one of the two.
 
+## The paid tools for ads
+
+A hosted agent holds no key of the services that charge for what it makes: the order service holds them, makes each call for the machine, and holds the machine to an allowance for the month. The machine signs each call with its own key (NIP-98, as the config pull is: kind 27235, the URL of the call, the method, a random `nonce` so that two calls alike in one second are two events, and the body's sha256) and the order service knows which machine asks. Two commands:
+
+```
+gp ads sign <runway|eleven> </v1/... path> [<sha256 of the body>]
+gp ads trendtrack
+```
+
+`sign` prints one JSON line, `{"url", "authorization"}`: the order service's address for a call of that provider (`/v1/machine/runway` or `/v1/machine/eleven`, with the provider's own path as its one query parameter) and the header that goes with it. A program that makes the call itself, such as a skill's, POSTs the body it hashed to that address with that header (a call with no body gives no hash). It exits 0 when it signed, 2 for a provider that is neither, a path that is not `/v1/` or `/v2/` and a word, or a hash that is not a sha256, and 3 when this volume was not made by an order service. `trendtrack` is Trend Tracker's MCP server for the agent's claude over stdio: each JSON-RPC message goes to `/v1/machine/trendtrack`, signed, and its answer comes back as it is; a message with no id is passed on and never answered. The boot puts it among the user-level MCP servers of Claude Code's own file as `trendtrack`, beside Zernio's, and every other entry stays. A call the order service did not make is one of two sentences and nothing more: `The ads tools aren't available on this machine right now.` (the order service refused, did not answer, or answered with something that is not JSON) or `This machine has used its ads allowance for this month.` (it answered 402). What the order service said, a provider's name or a key is never passed on, and the machine's own key is read for the signature and never printed.
+
 ## Commands
 
 ```
@@ -128,6 +139,7 @@ gp hosted sync             one pull of the config, applied
 gp hosted pulse            one look at the agent's work, and the busy or idle report that is due
 gp hosted report <status>  online, error, stopping, busy or idle
 gp order call POST <path>  one signed call to the media or usage route
+gp ads sign <runway|eleven> <path> [<sha256>]   the order service's address for one paid call, and its signature; gp ads trendtrack is Trend Tracker's tools for claude
 gp claude signin-buzz      the owner's Claude sign-in over Buzz, until the agent is signed in
 gp onboarding next         what to ask the owner first, and gp onboarding answer <id> for what they said
 gp stop watch              the owner's !cancel or /stop from Buzz ends the turn and its jobs; gp stop now does it at once

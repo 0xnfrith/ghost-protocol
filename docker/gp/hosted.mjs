@@ -21,6 +21,7 @@ import { readBootFile, wipeBootFile } from "./bootfile.mjs";
 import { busyReasons, due } from "./pulse.mjs";
 import { keepQuestions, onboardingFrom } from "./onboarding.mjs";
 import { setZernioTools } from "./zernio.mjs";
+import { setTrendTrackerTools } from "./mcpentry.mjs";
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const ZERNIO_KEY = /^[A-Za-z0-9_.\-]{16,400}$/;
@@ -121,6 +122,8 @@ async function apply(cfg, { lookup }) {
   } else rmSync(L.zernioKey, { force: true });
   // Zernio's own tools for the agent's claude, with that key: an entry of its user-level MCP servers, which it reads at its start.
   setZernioTools(cfg.zernioKey);
+  // And Trend Tracker's, through the order service, which holds the key and the machine's allowance: the machine holds no provider's key (gp ads).
+  setTrendTrackerTools(true);
 }
 
 export function booted() {

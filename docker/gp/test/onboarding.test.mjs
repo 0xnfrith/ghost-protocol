@@ -236,6 +236,7 @@ test("a boot with a Zernio key puts the tools in Claude's file, and a sync with 
   assert.equal(JSON.parse(readFileSync(L.claudeJson, "utf8")).mcpServers.zernio.headers.Authorization, `Bearer ${s.zernioKey}`);
   s.zernioKey = null;
   await hosted(["sync"], out, { env: {}, lookup: publicHost });
-  assert.equal(JSON.parse(readFileSync(L.claudeJson, "utf8")).mcpServers, undefined);
+  // Trend Tracker's tools (the order service's, no key of the machine's) stay: only Zernio's entry goes with its key.
+  assert.deepEqual(JSON.parse(readFileSync(L.claudeJson, "utf8")).mcpServers, { trendtrack: { type: "stdio", command: "gp", args: ["ads", "trendtrack"] } });
   await s.close();
 });
