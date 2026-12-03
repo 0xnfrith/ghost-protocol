@@ -27,6 +27,7 @@
 //   .gp/zernio-key         the key of the machine's own Zernio profile, when the order service gave one (0600; hosted.mjs, never printed)
 //   .gp/stop.json          {since, handled}: what gp stop watch has stopped for, so that a restart answers nothing twice (stop.mjs)
 //   .gp/signin.json        {since, handled}: what the owner's Claude sign-in over Buzz has handled (gp claude signin-buzz, signin.mjs)
+//   .gp/name-said.json    {ids}: the owner's messages that have changed the agent's name, so that a message changes it once (gp name, name.mjs)
 //   .gp/guard.json        {event}: the owner's newest signed `/allow`, which the hook that guards the Buzz tools checks on every call (gp guard, guard.mjs)
 //   .gp/guard-state.json  {since, handled}: what gp guard watch has handled, so that a restart answers nothing twice (guard.mjs)
 //   .gp/chrome-profile/   the agent's one shared Chrome's profile, which keeps the owner's sign-ins (gp chrome, chrome.mjs)
@@ -74,6 +75,7 @@ export const L = {
   pulse: join(GPDIR, "pulse.json"),
   signin: join(GPDIR, "signin.json"),
   stop: join(GPDIR, "stop.json"),
+  nameSaid: join(GPDIR, "name-said.json"),
   guard: join(GPDIR, "guard.json"),
   guardState: join(GPDIR, "guard-state.json"),
   chromeProfile: join(GPDIR, "chrome-profile"),

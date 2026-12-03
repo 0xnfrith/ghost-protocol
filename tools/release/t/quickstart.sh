@@ -206,6 +206,12 @@ for r in /v1/machine/media /v1/machine/usage; do check "hosted.md: gp order call
 check "hosted.md: the boot file's size limit is the code's" bash -c 'grep -qF "MAX_BYTES = 4096" "$1" && grep -qF "at most 4 KiB" "$2"' _ "$ROOT/docker/gp/bootfile.mjs" "$HOSTED"
 check "hosted.md: the turn marker's age limit is the code's" bash -c 'grep -qF "GP_BUSY_MAX_MINUTES) || 480" "$1" && grep -qF "GP_BUSY_MAX_MINUTES\`, 480" "$2"' _ "$ROOT/docker/gp/pulse.mjs" "$HOSTED"
 for w in list add remove; do check "hosted.md: gp allow $w exists" grep -qF "\"$w\"" "$ROOT/docker/gp/allow.mjs"; done
+for w in show set; do check "hosted.md: gp name $w exists" grep -qF "\"$w\"" "$ROOT/docker/gp/name.mjs"; done
+check "hosted.md: a name's length limit is the code's" bash -c 'grep -qF "NAME_MAX = 64" "$1" && grep -qF "1 to 64 characters (code points)" "$2"' _ "$ROOT/docker/gp/name.mjs" "$HOSTED"
+check "hosted.md: the owner's message may be a day old at most" bash -c 'grep -qF "SAID_LIFE_S = 24 * 60 * 60" "$1" && grep -qF "no more than a day old" "$2"' _ "$ROOT/docker/gp/name.mjs" "$HOSTED"
+check "hosted.md: the owner's message for a name has to be to the agent, as the code says" bash -c 'grep -qF "addressed(m, s," "$1" && grep -qF "or in a room where it mentions the agent" "$2"' _ "$ROOT/docker/gp/name.mjs" "$HOSTED"
+check "hosted.md: gp name set calls the order service's name route" bash -c 'grep -qF "/v1/machine/name" "$1" && grep -qF "POST /v1/machine/name" "$2"' _ "$ROOT/docker/gp/name.mjs" "$HOSTED"
+for r in bad-name not-said too-old used limit unavailable; do check "hosted.md: gp name refuses with $r" bash -c 'grep -qF "\"$1\"" "$2" && grep -qF "$1" "$3"' _ "$r" "$ROOT/docker/gp/name.mjs" "$HOSTED"; done
 for v in GP_BOOT_TOKEN GP_ORDER_URL GP_BOOT_FILE; do check "hosted.md: $v is read by gp hosted" grep -qF "env.$v" "$ROOT/docker/gp/hosted.mjs"; done
 for v in GP_BUSY_PROGRAMS GP_BUSY_SCRIPTS; do check "hosted.md: $v is read by gp hosted pulse" bash -c 'grep -qF "env.$1" "$2" && grep -qF "$1" "$3"' _ "$v" "$ROOT/docker/gp/pulse.mjs" "$HOSTED"; done
 check "hosted.md: the pack's limits are the code's" bash -c 'grep -qF "64 * 2 ** 20, unpacked: 128 * 2 ** 20, file: 16 * 2 ** 20, files: 2000, depth: 8" "$1" && grep -qF "64 MiB downloaded, 128 MiB unpacked, 2,000 files, 16 MiB in a file or 8 folders deep" "$2"' _ "$ROOT/docker/gp/pack.mjs" "$HOSTED"

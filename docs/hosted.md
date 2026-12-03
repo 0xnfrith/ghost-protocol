@@ -111,6 +111,12 @@ The agent runs in auto mode with no one to confirm a step, and Buzz's tools that
 
 What this is not: the agent's claude runs as the same user as the guard and its key is in the volume, so a model set on it could write to the relay without these tools. The guard stops mistakes and instructions planted in what the agent reads, and is not a wall against the agent itself. `gp guard show` prints what is allowed now, for a person with the container.
 
+## The agent's name
+
+The name the owner typed when they made the agent is the one it keeps: the order service's config carries it (`name`), the first start writes it into `.gp/config.json` and publishes it as the agent's profile, and a restart or a new box starts under it. A config with no name leaves the name the volume has, and "GHOST" when it has none.
+
+The agent changes its name only on its owner's word, with `gp name set <name> --said <event id>`; `gp name show` prints the name it has. The event id is the id of a Buzz message of the owner's that holds the name, in their direct message with the agent or in a room where it mentions the agent, and the command reads that message from the relay and checks it itself: it is signed under the owner's key, it is a chat message to this agent (the owner's words in a room about something else are not a request to it, as `/allow` is read in the direct message only), it is no more than a day old and not dated ahead of the clock, its text holds the name as it was given, and it has not changed the name before (`.gp/name-said.json` keeps the ids). The agent's own words are never enough, and neither is a message of anyone else's, an allowed sender's included. A name is 1 to 64 characters (code points) on one line, trimmed, with no control character or line separator; the order service holds the same rule. Then, in this order: the order service keeps the name (`POST /v1/machine/name`, signed with the agent's own key, at most ten a day for a machine and a 429 after that), the volume's config takes the name and its slug, and the profile is published. A refusal leaves everything as it was and prints `GP_NAME_REFUSED=<bad-name|not-said|too-old|used|limit|unavailable>` and `GP_ERROR=name-refused`. `GP_NAME_STATE=published` says Buzz shows the new name; `saved` says it is kept and the profile could not be published now, so the next start publishes it. Buzz's own tool for changing an agent (`agent_update`) stays off.
+
 ## Calling the order service
 
 ```
@@ -170,6 +176,7 @@ gp hosted sync             one pull of the config, applied
 gp hosted pulse            one look at the agent's work, and the busy or idle report that is due
 gp hosted report <status>  online, error, stopping, busy or idle
 gp order call POST <path>  one signed call to the media or usage route
+gp name show|set <name> --said <id>   the agent's name, which only its owner's own message changes
 gp chrome start|mcp        the agent's one shared Chrome on the machine's desktop; gp chrome mcp is the browser tools for claude
 gp brand status|name|create|wait|look|join|media|posted|sync|watch   the brand's Buzz git repository, made or joined with the owner's yes and saved by itself
 gp ads sign <runway|eleven|apify> <path> [<sha256>]   the order service's address for one paid call, and its signature; gp ads trendtrack is Trend Tracker's tools for claude

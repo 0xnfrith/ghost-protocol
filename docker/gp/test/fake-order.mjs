@@ -26,6 +26,7 @@ export async function fakeOrder({ pack = null } = {}) {
     calls: [],
     statuses: [],
     posted: [],
+    names: [],
     seen: new Set(),
     origin: "",
   };
@@ -38,6 +39,7 @@ export async function fakeOrder({ pack = null } = {}) {
     attestation: s.attestation,
     senders: s.senders,
     claudeToken: null,
+    ...(s.name === undefined ? {} : { name: s.name }),
     ...(s.onboarding === undefined ? {} : { onboarding: s.onboarding }),
     ...(s.zernioKey === undefined ? {} : { zernioKey: s.zernioKey }),
     ...(s.pack === null ? { pack: null } : { pack: { name: s.pack.name, sha256: s.pack.sha256, url: s.packUrl ?? `${s.origin}/v1/machine/pack?${s.pack.query}`, expiresAt: Date.now() + 300_000 } }),
@@ -98,6 +100,15 @@ export async function fakeOrder({ pack = null } = {}) {
       s.posted.push([req.url, body.toString("utf8")]);
       if (s.postRedirect) return send(302, "", { location: "/v1/machine/other" });
       return send(s.postStatus ?? 200, s.postAnswer ?? { ok: true, url: "https://media.test/signed" });
+    }
+    // The agent's name route: `nameStatus` and `nameAnswer` say what comes back, `names` is what was asked, and a name that was kept is the config's from then on, as the real service has it.
+    if (req.method === "POST" && req.url === "/v1/machine/name") {
+      if (!agentEvent(req, body)) return refused();
+      const name = JSON.parse(body.toString("utf8")).name;
+      s.names.push(name);
+      if (s.nameStatus && s.nameStatus !== 200) return send(s.nameStatus, s.nameAnswer ?? { ok: false, error: "unavailable" });
+      s.name = name;
+      return send(200, s.nameAnswer ?? { ok: true, name });
     }
     if (req.method === "GET" && req.url.startsWith("/v1/machine/pack?") && s.pack !== null) {
       if (s.packRedirect && !req.url.includes("elsewhere")) return send(302, "", { location: s.packRedirect });
