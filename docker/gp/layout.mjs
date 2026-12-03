@@ -29,6 +29,12 @@
 //   .gp/signin.json        {since, handled}: what the owner's Claude sign-in over Buzz has handled (gp claude signin-buzz, signin.mjs)
 //   .gp/guard.json        {event}: the owner's newest signed `/allow`, which the hook that guards the Buzz tools checks on every call (gp guard, guard.mjs)
 //   .gp/guard-state.json  {since, handled}: what gp guard watch has handled, so that a restart answers nothing twice (guard.mjs)
+//   .gp/chrome-profile/   the agent's one shared Chrome's profile, which keeps the owner's sign-ins (gp chrome, chrome.mjs)
+//   .gp/chrome.lock       held by the start of that Chrome, so that two starts make one
+//   .gp/brand.json        the brand repository this machine uses: none, waiting to be added to one, being set up, or connected (gp brand, brand.mjs)
+//   .gp/brand-sync.json   what the last round of the brand's saving did: {result, at, unsavedSince, error?} (gp brand watch)
+//   .gp/brand.lock/       held while one conversation makes or joins the brand repository
+//   work/brand/           the brand: the working tree of its Buzz git repository (profile.md, config.json, notes/, setup/, media/<machine>/)
 //   work/                  the workspace root, in GHOST Protocol's layout (docs/layout.md):
 //   work/agent/            the instance's home, a git checkout with its manifest and a CLAUDE.md
 //   work/repos/, worktrees/, media/, desk/, scratch/   the layout's shared folders
@@ -70,6 +76,12 @@ export const L = {
   stop: join(GPDIR, "stop.json"),
   guard: join(GPDIR, "guard.json"),
   guardState: join(GPDIR, "guard-state.json"),
+  chromeProfile: join(GPDIR, "chrome-profile"),
+  chromeLock: join(GPDIR, "chrome.lock"),
+  brand: join(ROOT, "brand"),
+  brandState: join(GPDIR, "brand.json"),
+  brandSync: join(GPDIR, "brand-sync.json"),
+  brandLock: join(GPDIR, "brand.lock"),
   zernioKey: join(GPDIR, "zernio-key"),
   onboarding: join(GPDIR, "onboarding.json"),
   onboardingState: join(GPDIR, "onboarding-state.json"),

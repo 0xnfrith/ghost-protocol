@@ -9,6 +9,8 @@ import { fakeOrder } from "./fake-order.mjs";
 
 const data = mkdtempSync(join(tmpdir(), "gp-onboarding-"));
 process.env.GP_DATA = data;
+// These tests are of an image with no browser tools: an image that has them (Ripper's, which names the script in its environment) would add the `chrome` entry to Claude's file.
+delete process.env.GP_CHROME_MCP_JS;
 const { L } = await import("../layout.mjs");
 const { hosted } = await import("../hosted.mjs");
 const { onboarding, onboardingFrom, onboardingNote, ANSWERS_FILE } = await import("../onboarding.mjs");

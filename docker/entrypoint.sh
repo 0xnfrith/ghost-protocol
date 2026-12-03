@@ -154,6 +154,14 @@ if [ "$hosted" = 1 ]; then
     guard_pid=$!
 fi
 
+# A hosted agent's brand is one Buzz git repository that its machines share: the first round sets the working tree up, then a round every minute saves what changed and brings the others' changes in
+# while the agent is not working (gp brand watch, docker/gp/brand.mjs). With no brand repository chosen yet it does nothing.
+brand_pid=""
+if [ "$hosted" = 1 ]; then
+    ( while :; do gp brand watch >/dev/null 2>>"$GPDIR/brand.log" || true; sleep 5; done ) &
+    brand_pid=$!
+fi
+
 stopping=0
 pid=""
 # shellcheck disable=SC2317,SC2329 # run by the trap
@@ -162,7 +170,7 @@ stop() {
     log "stopping"
     [ "$hosted" = 0 ] || timeout 5 gp hosted report stopping >/dev/null 2>&1 || true
     [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
-    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} ${pulse_pid:+"$pulse_pid"} ${stop_pid:+"$stop_pid"} ${guard_pid:+"$guard_pid"} 2>/dev/null || true
+    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} ${pulse_pid:+"$pulse_pid"} ${stop_pid:+"$stop_pid"} ${guard_pid:+"$guard_pid"} ${brand_pid:+"$brand_pid"} 2>/dev/null || true
     tmux -L "$NAME" kill-server 2>/dev/null || true
 }
 trap stop TERM INT

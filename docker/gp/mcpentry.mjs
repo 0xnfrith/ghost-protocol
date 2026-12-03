@@ -28,3 +28,6 @@ export function setMcpEntry(name, want, { file = L.claudeJson } = {}) {
 
 /** The entry that makes Trend Tracker's tools (gp ads trendtrack, ads.mjs) the agent's claude's: put in (`on`) or taken out; returns whether the file was written. */
 export const setTrendTrackerTools = (on, opts) => setMcpEntry("trendtrack", on ? { type: "stdio", command: "gp", args: ["ads", "trendtrack"] } : undefined, opts);
+
+/** The entry that makes the browser tools (gp chrome mcp, chrome.mjs) the agent's claude's: put in (`on`) or taken out; returns whether the file was written. */
+export const setChromeTools = (on, opts) => setMcpEntry("chrome", on ? { type: "stdio", command: "gp", args: ["chrome", "mcp"] } : undefined, opts);

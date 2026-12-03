@@ -61,12 +61,26 @@ export function workPids(env = process.env, proc = "/proc", self = process.pid) 
   ).map(Number);
 }
 
-/** Why the agent is busy, as words: `signin` (waiting for its owner's Claude sign-in), `turn`, `work`. An empty list is idle. */
+/** How long a brand change that could not be saved yet holds the machine awake, so that a push is not left for days on a machine that sleeps. */
+const BRAND_AWAKE_MS = 5 * 60_000;
+
+/** Whether the brand has a change that is not on the relay yet and has waited less than BRAND_AWAKE_MS (brand-sync.json, kept by `gp brand watch`). */
+function brandUnsaved(now) {
+  try {
+    const since = JSON.parse(read(L.brandSync)).unsavedSince;
+    return Number.isFinite(since) && since > 0 && now - since < BRAND_AWAKE_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** Why the agent is busy, as words: `signin` (waiting for its owner's Claude sign-in), `turn`, `work`, `brand` (a brand change not saved yet). An empty list is idle. */
 export function busyReasons({ env = process.env, now = Date.now(), proc = "/proc", self = process.pid } = {}) {
   const reasons = [];
   if (/^needs-claude\b/.test(read(L.agentState))) reasons.push("signin");
   if (inTurn(now)) reasons.push("turn");
   if (heavyWork(env, proc, self)) reasons.push("work");
+  if (brandUnsaved(now)) reasons.push("brand");
   return reasons;
 }
 

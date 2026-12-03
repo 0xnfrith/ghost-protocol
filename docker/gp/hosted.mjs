@@ -21,7 +21,7 @@ import { readBootFile, wipeBootFile } from "./bootfile.mjs";
 import { busyReasons, due } from "./pulse.mjs";
 import { keepQuestions, onboardingFrom } from "./onboarding.mjs";
 import { setZernioTools } from "./zernio.mjs";
-import { setTrendTrackerTools } from "./mcpentry.mjs";
+import { setTrendTrackerTools, setChromeTools } from "./mcpentry.mjs";
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const ZERNIO_KEY = /^[A-Za-z0-9_.\-]{16,400}$/;
@@ -124,6 +124,8 @@ async function apply(cfg, { lookup }) {
   setZernioTools(cfg.zernioKey);
   // And Trend Tracker's, through the order service, which holds the key and the machine's allowance: the machine holds no provider's key (gp ads).
   setTrendTrackerTools(true);
+  // The browser tools, when the image has them (GP_CHROME_MCP_JS names the server's script): the agent's claude drives the machine's one shared Chrome (gp chrome).
+  setChromeTools(existsSync(process.env.GP_CHROME_MCP_JS ?? ""));
 }
 
 export function booted() {

@@ -131,6 +131,37 @@ gp ads trendtrack
 
 `sign` prints one JSON line, `{"url", "authorization"}`: the order service's address for a call of that provider (`/v1/machine/runway` or `/v1/machine/eleven`, with the provider's own path as its one query parameter) and the header that goes with it. A program that makes the call itself, such as a skill's, POSTs the body it hashed to that address with that header (a call with no body gives no hash). It exits 0 when it signed, 2 for a provider that is neither, a path that is not `/v1/` or `/v2/` and a word, or a hash that is not a sha256, and 3 when this volume was not made by an order service. `trendtrack` is Trend Tracker's MCP server for the agent's claude over stdio: each JSON-RPC message goes to `/v1/machine/trendtrack`, signed, and its answer comes back as it is; a message with no id is passed on and never answered. The boot puts it among the user-level MCP servers of Claude Code's own file as `trendtrack`, beside Zernio's, and every other entry stays. A call the order service did not make is one of two sentences and nothing more: `The ads tools aren't available on this machine right now.` (the order service refused, did not answer, or answered with something that is not JSON) or `This machine has used its ads allowance for this month.` (it answered 402). What the order service said, a provider's name or a key is never passed on, and the machine's own key is read for the signature and never printed.
 
+## The browser
+
+The agent's claude can drive a real Chrome on the machine's own desktop, the window its owner can watch and sign in to a site in once (Instagram, say, which a page fetch cannot read): `gp chrome mcp` runs a browser tools server (chrome-devtools-mcp) against it, over stdio, and the boot puts it among the user-level MCP servers as `chrome`, beside Zernio's, when the image has the server (`GP_CHROME_MCP_JS` names its script). `gp chrome start` starts the Chrome if none answers: one, shared by every conversation, because its profile (`/data/.gp/chrome-profile`, mode 0700, so the sign-ins stay when the machine is stopped and started) would make a second one fail on Chrome's own profile lock, and one start at a time (`/data/.gp/chrome.lock`). It waits for the desktop (90 seconds, or the `GP_CHROME_DISPLAY_WAIT_S` the image sets), which a resumed machine brings up a few seconds after its services, then for the Chrome to answer on `127.0.0.1:9333` of the container's own loopback. The desktop is the one the image's `DISPLAY` and `XAUTHORITY` name, which the machine hands the container. Chrome keeps its own sandbox: it is never started with `--no-sandbox`, because it holds the owner's sign-ins, and the container is given the seccomp profile that sandbox needs. A browser the agent left open is not work, so it does not hold the machine awake. A start that fails says why in one line on stderr, the tools server runs anyway (its tools then say the browser is not reachable, and the agent can run `gp chrome start`), and with no server installed `gp chrome mcp` exits 3.
+
+## The brand repository
+
+A brand (its profile and settings, the owner's notes, each machine's setup answers, and a record of every media file) is kept in one Buzz git repository, in a private channel that every machine of that brand belongs to. `/data/work/brand` is its working tree, with `profile.md`, `config.json`, `notes/`, `setup/<machine>.md` and `media/<machine>/<raw|edited>/<file>.json` in it. The agent's claude asks its owner, and `gp brand` does the Buzz and git work, so that the agent never holds a git pass and its owner never sees git.
+
+```
+gp brand status                                      where the brand stands: none, waiting, connecting or connected, and what was last saved
+gp brand name --organization <name>                  a free repository name, ending in a short random part (names are unique on a whole relay)
+gp brand name --name <repo>                          a check of a name the owner chose
+gp brand create --name <repo> --organization <name>  the first machine of a brand: the private channel, the owner in it as admin, the repository in it
+gp brand wait --other <machine>                      a later machine: wait to be added to the first machine's channel
+gp brand look [<channel>] [--repo <owner/name>]      the channels with a repository this machine is in, or whose brand one holds
+gp brand join <channel> [--repo <owner/name>]        use the brand in that channel
+gp brand media <raw|edited> <file> [key=value ...]   the brand's record of one media file
+gp brand posted <file> <app> [<link>]                add a post to an edited file's record
+gp brand sync                                        one round of saving now
+gp brand watch                                       what the entrypoint runs
+```
+
+- **The owner decides.** The agent asks for the name and starts `create` only after the owner says yes to that exact name, and `join` only after the owner says the brand in that channel is the same organization's. `create`, `join` and `look <channel>` do what Buzz's `repo` tool does (start a channel's repository, find it, and hold a push credential for it; the tool itself, run by a box's own Buzz tools, answers "Git access needs Buzz Desktop."), so they are held to the same word of the owner's: they refuse (`repo-not-allowed`) before anything is made, unless the owner has sent the agent `/allow repo` in their direct message with it (the previous section).
+- **The pass.** Every git command that talks to the relay gets a fresh 60-second pass (NIP-98, kind 27235, the repository's URL and GET, with the owner's NIP-OA tag when there is one) in git's environment: never in an argument, a file, a log or an answer, and no inherited git setting or trace comes along. An error that could carry one is scrubbed. No git setting that comes with a repository is believed: every git command is told `core.symlinks=false`, so a link in a repository that other members write to is checked out as a plain file, and `gp brand look` reads plain files only.
+- **Whose repository.** A channel's repository is the one its owners or admins bound to it with a `buzz-channel` tag, or their agents (an announcement that carries its owner's NIP-OA tag, with no condition but its own kind): the tag may be set by anyone, so an announcement by a plain member of the channel binds nothing. `create` announces the repository, protected (no force push, no delete), once the agent or its owner leads the channel and the channel has none, and `join` and `look` take the repository the channel has, or the one `--repo <owner/name>` names when it has several. `gp brand watch` makes a round every minute, and every 15 seconds while a change is unsaved or a repository is being set up. A round commits what changed (with this machine's setup answers, `owner-answers.md`, written to `setup/<machine>.md` first), fetches, merges and pushes. Files over 2 MiB, video and sound, `.env` files and keys stay out of the repository. The other machines' changes are merged in only while the agent is not working (no turn, no job, no sign-in that waits), because a job reads the brand's files as they were when it began; its own changes are saved at once.
+- **A clash keeps both versions.** The other machine's version stays in place and this machine's is saved beside it as `<name>.from-<machine>-<time>.<ext>`: no conflict markers in a file the agent reads. A push the relay refuses because another machine pushed first waits for the next round, and nothing is lost, because every save is a commit on this machine first.
+- **After a crash.** A stale git lock, a half-done merge or rebase is cleared before anything else, and a brand folder that went missing is set up again from the relay.
+- **Joining.** The shared brand replaces this machine's own folder, which stays beside it as `brand.before-repo-<time>` and is never pushed; the machine's own media records go in with it. A machine that is waiting looks every 2 minutes for a channel with a repository that it was added to since it began to wait, and the next note tells the agent once, to look at it and ask its owner.
+- **Stuck.** Unsaved changes hold the machine awake for five minutes (the busy report's `brand`), so that a push is not left for days on a machine that sleeps. When changes could not be saved for an hour, the owner is told once, in their direct message, that nothing is lost.
+- **Where it keeps its state.** `/data/.gp/brand.json` (which repository, and what this machine waits for), `/data/.gp/brand-sync.json` (what the last round did) and `/data/.gp/brand.lock` (one create or join at a time). The entrypoint starts the watch for a hosted agent alone.
+
 ## Commands
 
 ```
@@ -139,6 +170,8 @@ gp hosted sync             one pull of the config, applied
 gp hosted pulse            one look at the agent's work, and the busy or idle report that is due
 gp hosted report <status>  online, error, stopping, busy or idle
 gp order call POST <path>  one signed call to the media or usage route
+gp chrome start|mcp        the agent's one shared Chrome on the machine's desktop; gp chrome mcp is the browser tools for claude
+gp brand status|name|create|wait|look|join|media|posted|sync|watch   the brand's Buzz git repository, made or joined with the owner's yes and saved by itself
 gp ads sign <runway|eleven> <path> [<sha256>]   the order service's address for one paid call, and its signature; gp ads trendtrack is Trend Tracker's tools for claude
 gp claude signin-buzz      the owner's Claude sign-in over Buzz, until the agent is signed in
 gp onboarding next         what to ask the owner first, and gp onboarding answer <id> for what they said
@@ -146,7 +179,7 @@ gp stop watch              the owner's !cancel or /stop from Buzz ends the turn 
 gp guard watch             the owner's /allow from Buzz decides which Buzz tools that delete something the agent may use; gp guard show prints the list
 ```
 
-Output: `GP_HOSTED=none|ready|booted`, `GP_PACK=none|current|installed`, and on a failure `GP_ERROR=<code>`:  `bad-order-url`, `bad-boot-token`, `bad-boot-file`, `boot-refused`, `boot-failed`, `order-unreachable`, `bad-config`, `relay-private`, `relay-not-tls`, `config-failed`, `pack-refused`, `pack-checksum`, `pack-unreachable`, `not-booted` and `report-failed`; `gp order` adds `route-refused`, `bad-body` and `order-refused`.
+Output: `GP_HOSTED=none|ready|booted`, `GP_PACK=none|current|installed`, and on a failure `GP_ERROR=<code>`:  `bad-order-url`, `bad-boot-token`, `bad-boot-file`, `boot-refused`, `boot-failed`, `order-unreachable`, `bad-config`, `relay-private`, `relay-not-tls`, `config-failed`, `pack-refused`, `pack-checksum`, `pack-unreachable`, `not-booted` and `report-failed`; `gp order` adds `route-refused`, `bad-body` and `order-refused`, and `gp brand` adds `repo-not-allowed`, `bad-name`, `name-taken`, `no-free-name`, `brand-exists`, `brand-busy`, `channel-failed`, `owner-not-added`, `repo-failed`, `repo-silent`, `repo-unreadable` and `bad-media`.
 
 ## What was and was not run
 

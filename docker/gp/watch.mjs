@@ -53,6 +53,7 @@ import { readJson, writeJson } from "./files.mjs";
 import { agentIdle, updaterSeen } from "./update.mjs";
 import { DIGEST_RE, pinned, offer, isReleaseRepo, RELEASE_REPOS } from "./releases.mjs";
 import { onboardingNote } from "./onboarding.mjs";
+import { brandNote } from "./brand.mjs";
 
 export const CHECK_EVERY_MS = 60 * 60 * 1000;
 export const NOTE_EVERY_MS = 15 * 1000;
@@ -175,6 +176,9 @@ export function nextNote({ current = currentVersion(), helper = updaterSeen() } 
   })();
   const ob = onboardingNote({ since });
   if (ob) return ob;
+  // A machine that waits to join a brand, and was added to a channel with a repository, is told once.
+  const brand = brandNote();
+  if (brand) return brand;
   const avail = readJson(L.updateAvailable, null)?.version;
   const asked = readJson(L.updateAsked, { versions: [] });
   if (avail && avail !== current && !asked.versions.includes(avail)) {

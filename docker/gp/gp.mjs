@@ -16,7 +16,9 @@
 //   gp guard watch|show            the owner's `/allow` from Buzz decides which Buzz tools that delete something a hosted agent may use (guard.mjs)
 //   gp onboarding status|next|answer  what a hosted agent asks its owner first, and the answers (onboarding.mjs)
 //   gp ads sign|trendtrack         the paid tools for ads through the order service, which holds the keys: a signed call's URL, and Trend Tracker's tools for claude (ads.mjs)
+//   gp chrome start|mcp            the agent's one shared Chrome on the machine's desktop, and the browser tools for claude (chrome.mjs)
 //   gp order call POST <path> ...  one signed call of a hosted agent to its order service: media links and reel counts (order.mjs)
+//   gp brand status|name|create|wait|look|join|media|posted|sync|watch  the brand's Buzz git repository: made or joined with the owner's yes, and saved by itself (brand.mjs)
 import { GpError, makeOut } from "./out.mjs";
 
 const COMMANDS = {
@@ -32,7 +34,9 @@ const COMMANDS = {
   allow: async (argv, out) => (await import("./allow.mjs")).allow(argv, out),
   hosted: async (argv, out) => (await import("./hosted.mjs")).hosted(argv, out),
   ads: async (argv, out) => (await import("./ads.mjs")).ads(argv, out),
+  chrome: async (argv, out) => (await import("./chrome.mjs")).chrome(argv, out),
   order: async (argv, out) => (await import("./order.mjs")).order(argv, out),
+  brand: async (argv, out) => (await import("./brand.mjs")).brand(argv, out),
   stop: async (argv, out) => (await import("./stop.mjs")).stop(argv, out),
   guard: async (argv, out) => (await import("./guard.mjs")).guard(argv, out),
   onboarding: async (argv, out) => (await import("./onboarding.mjs")).onboarding(argv, out),
