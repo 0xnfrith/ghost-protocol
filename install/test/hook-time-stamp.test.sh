@@ -83,7 +83,7 @@ if t_tool jq; then
 $(t_env jq -r '.hooks[][].hooks[].command' "$SRC/hooks/hooks.json")
 EOF
     check "every hook command is an executable file in the plugin" [ -z "$missing" ]
-    check "hooks.json wires the eighteen hook commands" [ "$n" = 18 ]
+    check "hooks.json wires the nineteen hook commands" [ "$n" = 19 ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "turn-state runs at UserPromptSubmit, Stop and StopFailure (a turn an API error ended)" \
         [ "$(t_env jq -r '[.hooks | to_entries[] | select(any(.value[].hooks[]; .command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/turn-state\"")) | .key] | sort | join(",")' "$SRC/hooks/hooks.json")" = "Stop,StopFailure,UserPromptSubmit" ]
@@ -99,6 +99,9 @@ EOF
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "the destructive deny runs before the ten Buzz tools that delete, archive, leave or stop something, alone" \
         [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__(delete|channel_delete|channel_archive|channel_leave|channel_move|member_remove|mem_rm|notes_rm|solo_worker_archive|solo_worker_stop)$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/destructive-deny" 5' ]
+    # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
+    check "the hosted guard runs before every Buzz tool, alone, and the plugin's own hooks still name the ten" \
+        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__.+$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/hosted-guard" 5' ]
     check "plugin.json: no Buzz tool that deletes is allowed by default" \
         [ "$(t_env jq -r '.userConfig.buzz_allow_destructive.default' "$SRC/.claude-plugin/plugin.json")" = "" ]
     v="$(t_env jq -r '[.userConfig | (.root_limit_lines, .root_limit_chars, .root_limit_exempt, .root_limit_channels) | .default] | join(",")' "$SRC/.claude-plugin/plugin.json")"

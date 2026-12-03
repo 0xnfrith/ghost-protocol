@@ -146,6 +146,14 @@ if [ "$hosted" = 1 ]; then
     stop_pid=$!
 fi
 
+# A hosted agent's owner decides which Buzz tools that delete something it may use: their signed `/allow <tool>` is kept and answered (gp guard watch, docker/gp/guard.mjs), and the plugin's
+# hosted-guard hook checks it on every call. The hook acts only where GP_GUARD_FILE is set, which is below, for a hosted agent alone.
+guard_pid=""
+if [ "$hosted" = 1 ]; then
+    ( while :; do gp guard watch >/dev/null 2>>"$GPDIR/guard.log" || true; sleep 5; done ) &
+    guard_pid=$!
+fi
+
 stopping=0
 pid=""
 # shellcheck disable=SC2317,SC2329 # run by the trap
@@ -154,7 +162,7 @@ stop() {
     log "stopping"
     [ "$hosted" = 0 ] || timeout 5 gp hosted report stopping >/dev/null 2>&1 || true
     [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
-    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} ${pulse_pid:+"$pulse_pid"} ${stop_pid:+"$stop_pid"} 2>/dev/null || true
+    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} ${pulse_pid:+"$pulse_pid"} ${stop_pid:+"$stop_pid"} ${guard_pid:+"$guard_pid"} 2>/dev/null || true
     tmux -L "$NAME" kill-server 2>/dev/null || true
 }
 trap stop TERM INT
@@ -162,7 +170,12 @@ trap stop TERM INT
 quick=0
 while [ "$stopping" = 0 ]; do
     # Read at each start, so a new tag or sign-in reaches the next claude.
-    unset CLAUDE_CODE_OAUTH_TOKEN BUZZ_AUTH_TAG
+    unset CLAUDE_CODE_OAUTH_TOKEN BUZZ_AUTH_TAG GP_GUARD_FILE GP_GUARD_OWNER
+    if [ "$hosted" = 1 ]; then
+        GP_GUARD_FILE="$GPDIR/guard.json"
+        GP_GUARD_OWNER=$(jq -r '.owner // empty' "$GPDIR/config.json" 2>/dev/null || true)
+        export GP_GUARD_FILE GP_GUARD_OWNER
+    fi
     if [ -s "$GPDIR/claude-token" ]; then CLAUDE_CODE_OAUTH_TOKEN=$(cat "$GPDIR/claude-token"); export CLAUDE_CODE_OAUTH_TOKEN; fi
     if [ -s "$GPDIR/auth-tag" ]; then BUZZ_AUTH_TAG=$(cat "$GPDIR/auth-tag"); export BUZZ_AUTH_TAG; fi
     state running

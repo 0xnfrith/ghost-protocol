@@ -1,5 +1,5 @@
 {
-  "description": "Ghost Protocol's hooks: the time stamp, auto-pull, the Chrome guard, the Buzz reply guard (and its record of Buzz calls and task states), the Buzz root limit (top-level posts kept short), the Buzz outbox attach (a file the agent attaches put through a key service's outbox), the Buzz destructive-deny (the tools that delete or take away refused unless the owner names them), the auto-mode drift check, the memory backup's trigger, the session-id and turn-state hooks for install/service/start (turn-state also at StopFailure, which ends a turn an API error cut short), the load proof (which rule files a start found, in a file and on Buzz), the Buzz rules (how to behave on Buzz, put into each session's context), the memory-size note (the agent tells its operator once when its auto memory passes a limit; no limit is set by default), and unattended mode's permission hook. See hooks/README.md.",
+  "description": "Ghost Protocol's hooks: the time stamp, auto-pull, the Chrome guard, the Buzz reply guard (and its record of Buzz calls and task states), the Buzz root limit (top-level posts kept short), the Buzz outbox attach (a file the agent attaches put through a key service's outbox), the Buzz destructive-deny (the tools that delete or take away refused unless the owner names them), the Buzz hosted-guard (for an agent an order service made: those tools, and every Buzz tool not yet checked, refused unless its owner allowed them with a signed message), the auto-mode drift check, the memory backup's trigger, the session-id and turn-state hooks for install/service/start (turn-state also at StopFailure, which ends a turn an API error cut short), the load proof (which rule files a start found, in a file and on Buzz), the Buzz rules (how to behave on Buzz, put into each session's context), the memory-size note (the agent tells its operator once when its auto memory passes a limit; no limit is set by default), and unattended mode's permission hook. See hooks/README.md.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -34,6 +34,16 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/destructive-deny\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__.*buzz__.+$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/hosted-guard\"",
             "timeout": 5
           }
         ]

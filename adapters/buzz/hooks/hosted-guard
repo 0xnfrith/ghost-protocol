@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# hosted-guard: a Claude Code PreToolUse hook on the Buzz MCP tools of a hosted agent (an agent an order service made). An agent runs in auto mode with no one to confirm,
+# and Block's buzz-mcp registers tools that delete, archive, leave or remove something with no gate of their own, so those tools (and `repo`, a push credential for a channel's
+# repository) are refused here unless the agent's owner allowed them with a signed `/allow <tool>` message, which `gp guard watch` keeps in the file GP_GUARD_FILE names. A Buzz
+# tool that is on no list is refused too, until someone has read what it does. The wiring is hooks/hooks.json; the lists are in src/owner-guard.mjs.
+#
+# WHAT IT READS: the hook input's tool_name and session_id, GP_GUARD_FILE and GP_GUARD_OWNER. It acts only when GP_GUARD_FILE is set, which the entrypoint does for a hosted agent
+# alone: every other agent gets nothing from it (destructive-deny, with the plugin option, is theirs). Log: one line per decision, the tool's name only, at
+# <plugin data>/hooks/hosted-guard.log (without the plugin: ~/.local/state/ghost-protocol/hooks/). Logic: hosted-guard.mjs next to this file, node.
+# Tests: test/hosted-guard.test.mjs and test/owner-guard.test.mjs.
+#
+# This wrapper always exits 0 and fails closed (the logic refuses a call it cannot read, too): when node or the logic file is missing, or the logic does not exit 0, it refuses every Buzz tool but the five that let the agent
+# say so (send, reply_in_subthread, react, read, dm). The refusal travels as JSON on stdout (exit 2 would block as well, but with no reason).
+set -u
+if [ -z "${GP_GUARD_FILE:-}" ]; then
+    cat >/dev/null 2>&1 || true
+    exit 0
+fi
+input=$(cat)
+mjs="$(dirname "$0")/hosted-guard.mjs"
+if [ -r "$mjs" ] && command -v node >/dev/null 2>&1; then
+    out=$(printf '%s' "$input" | node "$mjs") && { [ -z "$out" ] || printf '%s\n' "$out"; exit 0; }
+fi
+case "$(printf '%s' "$input" | sed -n 's/.*"tool_name" *: *"mcp__[^"]*buzz__\([a-z_]*\)".*/\1/p' | head -n 1)" in
+    send | reply_in_subthread | react | read | dm) exit 0 ;;
+esac
+printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Buzz tools are refused on this machine (the owner guard could not run to check them), except the ones that let you say so. Nothing was changed; tell your owner in the thread."}}'
+exit 0

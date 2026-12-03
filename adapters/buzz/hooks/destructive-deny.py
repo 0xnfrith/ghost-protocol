@@ -68,6 +68,9 @@ def main():
         return 0
     if not isinstance(data, dict):
         return 0
+    if os.environ.get("GP_GUARD_FILE"):
+        # A hosted agent has no operator to set the plugin option: its owner decides, with a signed `/allow`, and hosted-guard (next to this file) checks it.
+        return 0
     name = data.get("tool_name")
     m = TOOL_RE.match(name) if isinstance(name, str) else None
     tool = m.group(1) if m else ""

@@ -27,6 +27,8 @@
 //   .gp/zernio-key         the key of the machine's own Zernio profile, when the order service gave one (0600; hosted.mjs, never printed)
 //   .gp/stop.json          {since, handled}: what gp stop watch has stopped for, so that a restart answers nothing twice (stop.mjs)
 //   .gp/signin.json        {since, handled}: what the owner's Claude sign-in over Buzz has handled (gp claude signin-buzz, signin.mjs)
+//   .gp/guard.json        {event}: the owner's newest signed `/allow`, which the hook that guards the Buzz tools checks on every call (gp guard, guard.mjs)
+//   .gp/guard-state.json  {since, handled}: what gp guard watch has handled, so that a restart answers nothing twice (guard.mjs)
 //   work/                  the workspace root, in GHOST Protocol's layout (docs/layout.md):
 //   work/agent/            the instance's home, a git checkout with its manifest and a CLAUDE.md
 //   work/repos/, worktrees/, media/, desk/, scratch/   the layout's shared folders
@@ -66,6 +68,8 @@ export const L = {
   pulse: join(GPDIR, "pulse.json"),
   signin: join(GPDIR, "signin.json"),
   stop: join(GPDIR, "stop.json"),
+  guard: join(GPDIR, "guard.json"),
+  guardState: join(GPDIR, "guard-state.json"),
   zernioKey: join(GPDIR, "zernio-key"),
   onboarding: join(GPDIR, "onboarding.json"),
   onboardingState: join(GPDIR, "onboarding-state.json"),

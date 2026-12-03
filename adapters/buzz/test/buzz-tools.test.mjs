@@ -117,6 +117,19 @@ test("every tool of the pinned build is denied by destructive-deny or named as o
   assert.deepEqual([...denied, ...safe].filter((n) => !listed.includes(n)), [], "a tool named here that the pinned build does not have");
 });
 
+// The hosted guard's three lists (src/owner-guard.mjs) hold every tool of the pinned build once. A tool a new pin adds is on none, so the pin fails this test until someone has read what it does and put it on one.
+test("every tool of the pinned build is on one of the hosted guard's lists, and no tool is on two", async () => {
+  const { DESTRUCTIVE, SAFE, OFF } = await import("../src/owner-guard.mjs");
+  const all = [...DESTRUCTIVE, ...SAFE, ...OFF];
+  assert.deepEqual(all, [...new Set(all)], "no tool on two lists");
+  assert.deepEqual(listed.filter((n) => !all.includes(n)), [], "a tool of the pinned build that is on none: say what it does in src/owner-guard.mjs");
+  assert.deepEqual(all.filter((n) => !listed.includes(n)), [], "a tool named there that the pinned build does not have");
+  const denied = read(ADAPTER, "hooks", "destructive-deny.py").match(/^DESTRUCTIVE = \(([^)]*)\)/m)?.[1].match(/"([a-z_]+)"/g)?.map((q) => q.slice(1, -1));
+  assert.deepEqual([...DESTRUCTIVE].sort(), [...denied, "repo"].sort(), "the hosted guard refuses what destructive-deny refuses, and `repo`");
+  const harmless = Object.values(NOT_DESTRUCTIVE).flat().filter((n) => n !== "repo");
+  assert.deepEqual([...SAFE, ...OFF].sort(), harmless.sort(), "the tools that delete nothing are the same set, split into the ones a hosted agent uses and the ones it does not");
+});
+
 const BUILD = process.env.GP_TEST_BUZZ_MCP;
 test(
   "the tool list is what the pinned build lists",

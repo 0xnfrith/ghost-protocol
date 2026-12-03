@@ -373,6 +373,17 @@ Block's buzz-mcp registers tools that delete, archive, leave or stop something, 
 - **A tool added by a new pin must be classified.** `test/buzz-tools.test.mjs` fails unless every tool in `buzz-mcp.tools` is one of the ten or is on its named list of tools that delete nothing (reads; posts and edits of the agent's own words; additions that keep what was there; drafts the owner reviews), so a bump forces the choice.
 - Tests: `test/destructive-deny.test.mjs` and `test/buzz-tools.test.mjs`.
 
+## A hosted agent's destructive tools
+
+An agent an order service made has no operator to set `buzz_allow_destructive`: its owner decides, from Buzz. The PreToolUse hook [`hooks/hosted-guard`](hooks/hosted-guard) (logic in `hooks/hosted-guard.mjs`, lists and checks in [`src/owner-guard.mjs`](src/owner-guard.mjs), matcher in [`hooks/hooks.json`](../../hooks/hooks.json)) refuses the ten tools above and `repo` (a short-lived git push credential for a channel's repository) unless the owner's newest `/allow` names them. The owner sends the agent `/allow <tool> ...`, `/allow all`, `/allow none` or `/allow` alone (the list), in their direct message with it, and nothing but tool names, `all` alone or `none` alone is taken (any other word changes nothing, and the answer names it); `gp guard watch` keeps the newest one that the owner signed, as it came, and the hook checks its signature, its kind and its author on every call. [docs/hosted.md](../../docs/hosted.md#which-buzz-tools-it-may-use) says the rest.
+
+- The hook acts only where `GP_GUARD_FILE` is set, which the image's entrypoint does for a hosted agent alone; with it set, `destructive-deny` stands aside. Every other agent keeps the option above.
+- A tool on none of the three lists (`DESTRUCTIVE`, `SAFE`, `OFF` in `src/owner-guard.mjs`) is refused, and the hook is wired for every name after `buzz__`, so a tool a newer build adds, whatever it is called, is off until it is classified.
+- It fails closed: a call it cannot read is refused, and when node or the logic file is missing, or the logic does not exit 0, every Buzz tool is refused but `send`, `reply_in_subthread`, `react`, `read` and `dm`, which let the agent say so.
+- The log (`hooks/hosted-guard.log` in the plugin's data folder) holds the session, the decision and the tool's name, never an argument.
+- **A tool added by a new pin must be classified here too.** `test/buzz-tools.test.mjs` fails unless every tool in `buzz-mcp.tools` is on exactly one of the three lists.
+- Tests: `test/hosted-guard.test.mjs`, `test/owner-guard.test.mjs` and `test/buzz-tools.test.mjs`; the watch's, `docker/gp/test/guard.test.mjs`.
+
 ## One-shot send
 
 ```sh
