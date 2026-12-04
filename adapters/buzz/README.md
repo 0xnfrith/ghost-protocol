@@ -494,7 +494,7 @@ Nothing else goes in. The line is built from fixed words, event ids, and the age
 ### Where it runs
 
 - Only in the instance's own session: `GP_INSTANCE_NAME` set by [`install/service/start`](../../install/service/start), and the first claude above the channel the one whose pid start wrote to `pane-pid` (as for the session-id and turn-state hooks). A `claude -p` that the agent runs loads its own channel, which publishes nothing. Without `GP_INSTANCE_NAME` the setting has no effect, and the log says so.
-- Not with a [key service](#key-service): there the channel runs as the key's user, which cannot read the session's turn marker. The setting has no effect, and the pipe and the log say so.
+- With a [key service](#key-service): the channel runs as the key's user, which cannot read the session's turn marker, so its turns are the pipe's advice: `busy` and `idle`, taken only while the pipe says the session is the instance's own claude. What the advice does not carry is a permission denial, which the unattended-deny hook leaves in the instance's state folder, so there the line never reads `waiting | waits on: a person to allow a step`; every other line is as without a key service. The key service's settings file takes `BUZZ_STATUS` like any other setting.
 
 ### Reading lines
 

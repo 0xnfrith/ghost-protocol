@@ -375,7 +375,7 @@ test("the unattended-deny hook's refusal: waiting for a person, until the next t
   assert.equal(noInstance.stderr, "");
 });
 
-test("a key service: the pipe says the setting has no effect; the served channel keeps it off and says why", async () => {
+test("a key service: the pipe no longer says the setting has no effect, and a served channel with no advice yet publishes nothing (the line itself is in test/session.test.mjs)", async () => {
   const relay = await relayWith();
   const pipe = spawnSync(process.execPath, [LAUNCH, "channel"], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, BUZZ_KEY_SOCKET: tempDir("sock"), BUZZ_KEY_SOCKET_WAIT_MS: "100", BUZZ_STATUS: "on" },
@@ -383,7 +383,7 @@ test("a key service: the pipe says the setting has no effect; the served channel
     encoding: "utf8",
     timeout: 20_000,
   });
-  assert.match(pipe.stderr, /BUZZ_STATUS=on has no effect with a key service/);
+  assert.doesNotMatch(pipe.stderr, /no effect with a key service/);
 
   const dir = tempDir("served");
   const xdg = join(dir, "xdg");
@@ -401,7 +401,10 @@ test("a key service: the pipe says the setting has no effect; the served channel
   writeFileSync(join(xdg, "ghost-protocol", "t-agent", "pane-pid"), `${transport.pid}\n`);
   await waitFor(() => relay.stats.auths > 0, { what: "the login" });
   await pause(800);
+  // The pipe has said nothing of the session, so the channel does not know it is the instance's own: no line and no presence.
   assert.deepEqual([ofAgent(relay, 30315).length, ofAgent(relay, 20001).length], [0, 0]);
-  assert.match(readFileSync(join(dir, "channel.log"), "utf8"), /runs in a key service/);
+  const log = readFileSync(join(dir, "channel.log"), "utf8");
+  assert.match(log, /status line on, with its turns from the session's pipe/);
+  assert.doesNotMatch(log, /the status line is off here/);
   await client.close();
 });

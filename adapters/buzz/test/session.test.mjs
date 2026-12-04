@@ -390,3 +390,133 @@ test("not served, the advice is nothing: a channel in the session's own process 
   await pause(800);
   assert.deepEqual(frames(relay), [], "no turn from advice: the marker has not said busy");
 });
+
+// --- the status line under a key service: its turns are the advice's -----------------------------------------
+
+const STATUS_FAST = { BUZZ_STATUS: "on", BUZZ_STATUS_SETTLE_MS: "100", BUZZ_STATUS_GAP_MS: "300" };
+const lines = (relay) => ofAgent(relay, 30315).map((e) => e.content);
+const waitLine = (relay, want) => waitFor(() => lines(relay).at(-1) === want, { timeout: 8000, what: `the line ${want}` });
+
+test("served: with BUZZ_STATUS on, the status line goes out once the pipe says the session is the instance's own, and its turns are the advice's", async () => {
+  const { relay } = await relayWith();
+  const s = await served(relay, STATUS_FAST);
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  await pause(600);
+  assert.deepEqual(lines(relay), [], "no line until the session says what it is");
+  assert.equal(relay.presence().size, 0, "and no presence");
+  await s.advise(true, null);
+  await waitFor(() => relay.presence().get(agent.pubkey) === "online", { what: "online" });
+  await waitLine(relay, "idle");
+  await s.advise(true, "busy");
+  await waitLine(relay, "working");
+  await s.advise(true, "idle");
+  await waitLine(relay, "idle");
+  assert.match(s.log(), /status line on, with its turns from the session's pipe/);
+  assert.doesNotMatch(s.log(), /the status line is off here/);
+  // The status event is the plugin's one shape (README, "Status line"): kind 30315, a `d` tag general, no channel tag.
+  const event = ofAgent(relay, 30315).at(-1);
+  assert.deepEqual(event.tags.filter((t) => t[0] === "d"), [["d", "general"]]);
+  assert.ok(!event.tags.some((t) => t[0] === "h"));
+});
+
+test("served: a session that is not the instance's own claude publishes no status line, whatever its turns", async () => {
+  const { relay } = await relayWith();
+  const s = await served(relay, STATUS_FAST);
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  await s.advise(false, null);
+  await s.advise(false, "busy");
+  await pause(900);
+  await s.advise(false, "idle");
+  await pause(600);
+  assert.deepEqual(lines(relay), []);
+  assert.equal(relay.presence().size, 0);
+});
+
+test("served: without BUZZ_STATUS the key service's channel publishes no status line, as before, and a turn is only the dots", async () => {
+  const { relay } = await relayWith();
+  const s = await served(relay);
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  await s.advise(true, null);
+  await waitFor(() => relay.presence().get(agent.pubkey) === "online", { what: "online" });
+  await s.advise(true, "busy");
+  await pause(900);
+  await s.advise(true, "idle");
+  await pause(600);
+  assert.deepEqual(lines(relay), []);
+  assert.doesNotMatch(s.log(), /status line on/);
+});
+
+test("served: advice that is not exactly the advice does not move the status line", async () => {
+  const { relay } = await relayWith();
+  const s = await served(relay, STATUS_FAST);
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  await s.advise(true, null);
+  await waitLine(relay, "idle");
+  const before = lines(relay).length;
+  for (const params of [{ own: true, turn: "working" }, { own: true, turn: "busy", more: 1 }, { own: "true", turn: "busy" }, { own: true }]) {
+    await s.client.notification({ method: ADVICE_METHOD, params });
+  }
+  await s.client.notification({ method: "notifications/other", params: { own: true, turn: "busy" } });
+  await pause(900);
+  assert.equal(lines(relay).length, before, "no new line");
+  assert.equal(lines(relay).at(-1), "idle");
+});
+
+test("served: a turn marker and a denial file in a readable state folder move nothing: the channel never reads the state folder, only the pipe's advice", async () => {
+  const { relay } = await relayWith();
+  const xdg = tempDir("served-xdg");
+  const inst = join(xdg, "ghost-protocol", "t-agent");
+  mkdirSync(inst, { recursive: true });
+  // a marker that says busy is there before the channel starts, and a wait file appears after it: what a channel of the session's own tree would turn into "working" and "waiting"
+  writeFileSync(join(inst, "turn"), "busy 1\n");
+  const s = await served(relay, { ...STATUS_FAST, GP_INSTANCE_NAME: "t-agent", XDG_STATE_HOME: xdg, BUZZ_STATUS_POLL_MS: "50" });
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  await s.advise(true, null);
+  await waitLine(relay, "idle");
+  writeFileSync(join(inst, "turn"), "busy 2\n");
+  writeFileSync(join(inst, "status-wait"), "deny 5\n");
+  await pause(1200);
+  writeFileSync(join(inst, "turn"), "idle 2\n");
+  writeFileSync(join(inst, "status-wait"), "deny 6\n");
+  await pause(1200);
+  assert.deepEqual(lines(relay), ["idle"], "one line, from the advice alone: no working, no waiting");
+  // and the advice still moves it
+  await s.advise(true, "busy");
+  await waitLine(relay, "working");
+});
+
+test("served: a turn that arrives with advice that says the session is not the instance's own is not kept, so the first line, once it is, is idle and not busy", async () => {
+  const { relay } = await relayWith();
+  const s = await served(relay, STATUS_FAST);
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  await s.advise(false, "busy");
+  await pause(600);
+  assert.deepEqual(lines(relay), []);
+  await s.advise(true, null);
+  await waitLine(relay, "idle");
+  await pause(600);
+  assert.ok(!lines(relay).includes("working"), "never working: the busy that came while it was not the instance's own was dropped");
+});
+
+test("served: the turn the status line takes is the advice's, so a turn that ends while the channel is down is not reported busy after a restart", async () => {
+  const { relay } = await relayWith();
+  const first = await served(relay, STATUS_FAST);
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  await first.advise(true, "busy");
+  await waitLine(relay, "working");
+  await first.client.close();
+  const second = await served(relay, STATUS_FAST);
+  await second.advise(true, "idle");
+  await waitLine(relay, "idle");
+});
+
+test("served: the first status line goes out at once when the pipe says the session is the instance's own, not at the next retry of the beat", async () => {
+  const { relay } = await relayWith();
+  // The presence beat re-asks "is it own?" every 2 s while the answer is no; the pipe's advice must not wait for that.
+  const s = await served(relay, { ...STATUS_FAST, BUZZ_STATUS_PRESENCE_MS: "600000" });
+  await waitFor(() => relay.stats.auths > 0, { what: "the login" });
+  await pause(300);
+  assert.deepEqual(lines(relay), []);
+  await s.advise(true, null);
+  await waitFor(() => lines(relay).at(-1) === "idle", { timeout: 1000, what: "the first line, within a second of the advice" });
+});

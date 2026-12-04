@@ -232,9 +232,6 @@ async function pipeTo(target, folder) {
   }
   if (target === "thread") fail("BUZZ_KEY_SOCKET is set, but the one-shot thread read has no socket and no key service side");
   if (target === "status") fail("BUZZ_KEY_SOCKET is set, but the one-shot status read has no socket and no key service side");
-  if (target === "channel" && (setting("BUZZ_STATUS") ?? "").toLowerCase() === "on") {
-    say("BUZZ_STATUS=on has no effect with a key service: the channel runs as the key's user, which cannot read the session's turn state, so the status line is off (presence and activity go on: this side tells the channel which claude is the instance's own, and its turn)");
-  }
   if (setting("BUZZ_KEY_COMMAND") || "BUZZ_PRIVATE_KEY" in process.env) {
     fail(
       "BUZZ_KEY_SOCKET is set, so this side must hold no key: leave BUZZ_KEY_COMMAND (the plugin's key command) empty and BUZZ_PRIVATE_KEY unset",

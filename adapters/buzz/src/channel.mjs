@@ -264,8 +264,11 @@ if (taskRoots) {
 // (the first claude above it is the one start wrote to pane-pid) and reads the
 // turn marker. In a key service it runs as the key's user, who can do neither:
 // the pipe, the session's side, does both and says so in a notification line
-// (src/session.mjs), which is advice and nothing else. The status line needs
-// more of the session than that, and stays off there.
+// (src/session.mjs), which is advice and nothing else. The status line takes
+// its turns from that advice, and nothing else of the session: what the
+// advice does not carry, a permission denial the unattended-deny hook leaves
+// in the instance's state folder, never reaches it, so a line of "waiting for
+// a person to allow a step" is not published there; every other line is.
 const keyService = globalThis[Symbol.for("ghost-protocol.buzz.key-service")] === true;
 const signalsConf = activitySettings(process.env);
 for (const problem of [...statusConf.problems, ...signalsConf.problems]) log(problem);
@@ -286,12 +289,23 @@ function makeActivity(own) {
   return new Activity({ send: (template) => listener.publishEvent(sign(template)), secret, agent: config.ownPubkey, owner, own, log, ...signalsConf.timings });
 }
 if (wanted.length && keyService) {
-  if (statusConf.on) log("BUZZ_STATUS=on, but this channel runs in a key service, as the key's user, which cannot read the session's turn state: the status line is off here");
   const own = () => advice.own === true;
-  if (signalsConf.presence) {
+  if (statusConf.on) {
+    // The status line owns the presence beat, as it does in the session's own process tree; its turns arrive as the pipe's advice changes (below).
+    status = new StatusPublisher({
+      send: (template) => listener.publishEvent(sign(template)),
+      presence: signalsConf.presence ? sendPresence : null,
+      own,
+      log,
+      settleMs: statusConf.timings.settleMs,
+      gapMs: statusConf.timings.gapMs,
+      presenceMs: statusConf.timings.presenceMs,
+    });
+    log("status line on, with its turns from the session's pipe, when the pipe says it is the instance's own claude");
+  } else if (signalsConf.presence) {
     presence = new Presence({ send: sendPresence, own, log, presenceMs: statusConf.timings.presenceMs });
-    log("presence on, when the session's pipe says it is the instance's own claude");
   }
+  if (signalsConf.presence) log("presence on, when the session's pipe says it is the instance's own claude");
   if (signalsConf.activity) activity = makeActivity(own);
 } else if (wanted.length && !instanceDir) {
   log(`${wanted.join(", ")}: off, because this session is not an instance that install/service/start runs (no GP_INSTANCE_NAME)`);
@@ -383,8 +397,14 @@ if (keyService) {
     if (!next) return;
     const before = advice;
     advice = next;
-    if (next.own && !before.own) presence?.beat();
-    if (next.own && next.turn && next.turn !== before.turn) activity?.turnMarker(next.turn);
+    if (next.own && !before.own) {
+      presence?.beat();
+      status?.beating.beat();
+    }
+    if (next.own && next.turn && next.turn !== before.turn) {
+      activity?.turnMarker(next.turn);
+      status?.turn(next.turn);
+    }
   };
 }
 
