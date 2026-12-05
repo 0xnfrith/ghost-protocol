@@ -53,6 +53,28 @@
 #                          with --replace-github-app-key. The slot's unit runs
 #                          as a user of its own, gp-gh-<name> (made here),
 #                          never as the key's user that runs buzz-mcp
+#   --github-slot <name>   the GitHub App slot this run sets up, when the instance's
+#                          reviewer holds the Apps of more than one GitHub
+#                          organisation: one slot for each. <name> is the
+#                          organisation's name in lower case (letters, digits and
+#                          dashes, at most 39 characters; not empty, and not a
+#                          unit kind - channel, buzz-mcp, outbox, git, github -
+#                          nor github-*, nor app, sock, conf, pem, json, socket,
+#                          service or path). Without it the run is for the
+#                          first slot, which keeps the names it always had. A
+#                          named slot has the organisation's name, with a dash,
+#                          in each of its names: github-app-<name>.pem,
+#                          github-<name>.conf, public-text-<name>.json, the socket
+#                          github-<name>.sock and the units
+#                          gp-key-<instance>-github-<name>.*. Every slot's unit
+#                          runs as the same GitHub App key's user, gp-gh-<instance>,
+#                          and each is handed its own key only. One slot goes in
+#                          for each run, with its own key on stdin. gp-github-review
+#                          picks a slot from the owner of the repo it reviews: the
+#                          slot named like the owner when there is one, else the
+#                          first. Every run checks that each slot is whole (its
+#                          key, settings and rules all there), and asks each
+#                          slot's socket at its end, not only this run's
 #   --replace-github-app-key
 #                          with --github-app-key-from-stdin: swap the key that is
 #                          there for the one on stdin, in one step (rotation:
@@ -201,6 +223,33 @@ ks_github_report() {
     return 0
 }
 
+# Every other slot's last check (ks_github_answers), each with its own key's
+# fingerprint and settings: a run for one slot, or an update, asks every
+# slot's socket, not only its own. Status 1 on a FAIL.
+ks_github_report_others() {
+    local g s out rc=0 run_slot="$KS_GH_SLOT" run_lines="$KS_GH_LINES" run_fp="$KS_GH_FP" run_ans="$KS_GH_ANSWERED"
+    for ((g = 0; g < ${#KS_GH_SLOTS[@]}; g++)); do
+        s="${KS_GH_SLOTS[$g]}"
+        if [ "$KS_GH" = 1 ] && [ "$s" = "$run_slot" ]; then continue; fi
+        KS_GH_SLOT="$s"; ks_gh_names; KS_GH_LINES="${KS_GH_OTHER_LINES[$g]:-}"
+        heading "the GitHub socket of the slot ${s:-(the first)} answers (as $KS_AGENT)"
+        if ! out="$(ks_ghkey fingerprint </dev/null)"; then
+            record FAIL github "the slot ${s:-(the first)}: its GitHub App key $KS_GH_PEM could not be read (github-review.mjs said why, above)"; rc=1; continue
+        fi
+        KS_GH_FP="$(printf '%s\n' "$out" | sed -n 's/^fingerprint //p' | head -n 1)"
+        if ! [[ $KS_GH_FP =~ $KS_RE_FP ]]; then record FAIL github "the slot ${s:-(the first)}: its GitHub App key file gave no fingerprint"; rc=1; continue; fi
+        if ! ks_github_answers; then
+            record FAIL github "the slot ${s:-(the first)}: $KS_WHY. The listeners stay on, so a run of this again checks once more"; rc=1
+        elif [ "$KS_GH_ANSWERED" = skip ]; then
+            record OK github "the slot ${s:-(the first)}: its socket answered as $KS_AGENT with its key's fingerprint, $KS_GH_FP (GitHub not asked: --skip-github-check)"
+        else
+            record OK github "the slot ${s:-(the first)}: its socket answered as $KS_AGENT, and GitHub knows its key ($KS_GH_FP) as the configured App"
+        fi
+    done
+    KS_GH_SLOT="$run_slot"; ks_gh_names; KS_GH_LINES="$run_lines"; KS_GH_FP="$run_fp"; KS_GH_ANSWERED="$run_ans"
+    return "$rc"
+}
+
 APPLY=0 YES=0 MODE=install
 KS_KEY_MODE="" KS_SETTINGS_OPT="" KS_AGENT_SUDO=none KS_ACCEPT_ROOT=0 KS_NO_ALLOWLIST=0
 while [ $# -gt 0 ]; do
@@ -213,6 +262,7 @@ while [ $# -gt 0 ]; do
         --tag)            [ $# -ge 2 ] || usage_error "--tag needs a value"; KS_TAG_FILE="$2"; shift 2 ;;
         --github-app-key-from-stdin) KS_GH_KEY_MODE=stdin; shift ;;
         --replace-github-app-key) KS_GH_REPLACE=1; shift ;;
+        --github-slot)    [ $# -ge 2 ] || usage_error "--github-slot needs a value"; KS_GH_SLOT="$2"; KS_GH_SLOT_GIVEN=1; shift 2 ;;
         --github-settings) [ $# -ge 2 ] || usage_error "--github-settings needs a value"; KS_GH_SETTINGS_OPT="$2"; shift 2 ;;
         --github-public-text) [ $# -ge 2 ] || usage_error "--github-public-text needs a value"; KS_GH_RULES_OPT="$2"; shift 2 ;;
         --skip-github-check) KS_GH_SKIP_CHECK=1; shift ;;
@@ -242,6 +292,11 @@ KS_KEY_USER="gp-key-$KS_NAME"
 KS_GH_USER="gp-gh-$KS_NAME"
 KS_KEY_COMMENT="Ghost Protocol key service for $KS_NAME"
 KS_GH_COMMENT="Ghost Protocol GitHub App key for $KS_NAME"
+if [ "$KS_GH_SLOT_GIVEN" = 1 ]; then
+    [ -n "$KS_GH_SLOT" ] || usage_error "--github-slot needs an organisation's name; the first slot is the one a run without --github-slot sets up"
+    [[ $KS_GH_SLOT =~ $KS_RE_SLOT ]] || usage_error "--github-slot must be a GitHub organisation's name in lower case: letters, digits and dashes, at most 39 characters, not starting or ending with a dash"
+    ! ks_gh_slot_reserved "$KS_GH_SLOT" || usage_error "--github-slot cannot be $KS_GH_SLOT: no slot is named like a unit kind (channel, buzz-mcp, outbox, git, github), github-*, or a word its file and unit names are made of (app, sock, conf, pem, json, socket, service, path), so that no slot's units or files take another's names"
+fi
 [ "${#KS_KEY_USER}" -le 32 ] || usage_error "--name is too long: the key's user, $KS_KEY_USER, must be at most 32 characters"
 case "$KS_AGENT_SUDO" in none|password) ;; *) usage_error "--agent-sudo must be none or password" ;; esac
 if [ "$MODE" = rollback ] && [ -n "$KS_COMMIT" ]; then usage_error "--rollback goes back to the recorded commit; it takes no --commit"; fi
@@ -317,7 +372,9 @@ case "$MODE" in
 esac
 ks_check_source
 ks_git_state
+[ "${#KS_GH_SLOTS[@]}" = 0 ] || ks_check_github_code
 [ "$KS_GH" = 0 ] || ks_check_github
+ks_check_github_others
 # A rollback runs its old copy as it is, when that copy is intact.
 [ "$MODE" = rollback ] && [ -n "$KS_PIN" ] && ks_check_reuse
 if [ "$KS_REUSE" = 1 ] && [ -x "$KS_OPT/$KS_COMMIT/bin/node" ]; then
@@ -369,7 +426,7 @@ say "buzz-mcp: $KS_BUZZ_MCP_SRC (pin $KS_PIN)"
 [ "$KS_REUSE" = 0 ] || say "the copy at $KS_OPT/$KS_COMMIT is intact: it is run as it is"
 if [ "$KS_GIT" = 1 ]; then say "the git sign-in: on (git.sock; the agent user's git signs in to the relay through it)"
 else say "the git sign-in: off (commit $KS_COMMIT has no $KS_GIT_CODE)"; fi
-[ "$KS_GH" = 0 ] || say "the GitHub App slot: on ($(printf '%s' "$KS_GH_LINES" | sed -n 's/^GITHUB_REVIEW_REPOS=//p' | tr ',' '\n' | grep -c .) repo(s) on its allowlist)"
+[ "$KS_GH" = 0 ] || say "the GitHub App slot${KS_GH_SLOT:+ $KS_GH_SLOT}: on ($(printf '%s' "$KS_GH_LINES" | sed -n 's/^GITHUB_REVIEW_REPOS=//p' | tr ',' '\n' | grep -c .) repo(s) on its allowlist)"
 record OK checks "the machine, the agent user, the key's user, the code and the settings$([ "$KS_GH" = 1 ] && echo ', and the GitHub App slot')"
 
 # ---------------------------------------------------------------- the plan
@@ -417,17 +474,18 @@ if [ "$APPLY" = 0 ]; then
     else say "  auth-tag.json: none (a key that is a relay member itself needs none)"; fi
     say "  commit         0644 root: $KS_COMMIT$([ "$MODE" != install ] && echo "; previous-commit: $KS_CUR")"
     if [ "$KS_GH" = 1 ]; then
+        gh_line() { say "$(printf '  %-14s %s' "$1" "$2")"; }
         case "$KS_GH_KEY_MODE:$KS_GH_REPLACE" in
-            stdin:0) say "  github-app.pem 0400 root: the GitHub App key, read from stdin by the copy's github-review.mjs (never printed; its fingerprint is)" ;;
-            stdin:1) say "  github-app.pem 0400 root: swapped, in one step, for the GitHub App key on stdin (both fingerprints are printed)" ;;
-            *)       say "  github-app.pem 0400 root: already there, kept" ;;
+            stdin:0) gh_line "${KS_GH_PEM##*/}" "0400 root: the GitHub App key, read from stdin by the copy's github-review.mjs (never printed; its fingerprint is)" ;;
+            stdin:1) gh_line "${KS_GH_PEM##*/}" "0400 root: swapped, in one step, for the GitHub App key on stdin (both fingerprints are printed)" ;;
+            *)       gh_line "${KS_GH_PEM##*/}" "0400 root: already there, kept" ;;
         esac
-        if cmp -s "$GP_WORK/github.conf" "$KS_ETC/github.conf"; then say "  github.conf    0644 root: already this file"
-        else say "  github.conf    0644 root, this file in full:"; sed 's/^/      | /' "$GP_WORK/github.conf"; fi
+        if cmp -s "$GP_WORK/github.conf" "$KS_GH_CONF"; then gh_line "${KS_GH_CONF##*/}" "0644 root: already this file"
+        else gh_line "${KS_GH_CONF##*/}" "0644 root, this file in full:"; sed 's/^/      | /' "$GP_WORK/github.conf"; fi
         if [ -n "$KS_GH_RULES_COPY" ]; then
-            if cmp -s "$KS_GH_RULES_COPY" "$KS_ETC/public-text.json"; then say "  public-text.json 0644 root: already this file"
-            else say "  public-text.json 0644 root: from $KS_GH_RULES_OPT, checked by the root-owned copy's github-review.mjs before it is installed (the rules are not printed)"; fi
-        else say "  public-text.json 0644 root: already there, kept (checked again by this commit's code)"; fi
+            if cmp -s "$KS_GH_RULES_COPY" "$KS_GH_RULES_FILE"; then gh_line "${KS_GH_RULES_FILE##*/}" "0644 root: already this file"
+            else gh_line "${KS_GH_RULES_FILE##*/}" "0644 root: from $KS_GH_RULES_OPT, checked by the root-owned copy's github-review.mjs before it is installed (the rules are not printed)"; fi
+        else gh_line "${KS_GH_RULES_FILE##*/}" "0644 root: already there, kept (checked again by this commit's code)"; fi
     fi
     say "$KS_SRV/ (root, 0711):"
     say "  outbox/  $KS_AGENT:$KS_KEY_USER 2770  the session puts files to send here"
@@ -517,7 +575,7 @@ if [ "$KS_GH" = 1 ]; then
     if ! ks_write_github; then record FAIL github "$KS_WHY"; report_print; exit 1; fi
     say "the GitHub App key's fingerprint: $KS_GH_FP"
     st=OK; [ "$KS_GH_CHANGED" = 1 ] && st=DONE
-    record "$st" github "$KS_ETC/github-app.pem (0400 root), $KS_ETC/github.conf, $KS_ETC/public-text.json"
+    record "$st" github "$KS_GH_PEM (0400 root), $KS_GH_CONF, $KS_GH_RULES_FILE"
 fi
 
 heading "the units"
@@ -556,6 +614,7 @@ if [ "$MODE" = install ] && [ -z "$KS_CUR" ]; then
     fi
     record OK answers "each socket answered a real connection, made as $KS_AGENT"
     ks_github_report || { report_print; exit 1; }
+    ks_github_report_others || { report_print; exit 1; }
     git_settings || { report_print; exit 1; }
     record DONE keyservice "installed and listening at $KS_RUN"
     heading "next, on the instance's side (as $KS_AGENT)"
@@ -596,6 +655,7 @@ else
     fi
     record OK answers "each socket answered a real connection, made as $KS_AGENT"
     ks_github_report || { report_print; exit 1; }
+    ks_github_report_others || { report_print; exit 1; }
     git_settings || { report_print; exit 1; }
 
     if [ "$MODE" != install ] && [ "$MOVED" = 0 ]; then

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // gp-github-review: the session's side of a key service's GitHub review
 // action (README.md here). It holds no key: it sends one request to the key
-// service's socket (/run/ghost-protocol-key/<name>/github.sock) and prints
+// service's socket (/run/ghost-protocol-key/<name>/github.sock, or
+// github-<organisation>.sock for a slot of its own) and prints
 // the answer. The key's side checks everything again, and is the only side
 // that decides.
 //
-//   gp-github-review [--socket <folder>] [--json] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
-//   gp-github-review [--socket <folder>] [--json] fingerprint | app
+//   gp-github-review [--socket <folder>] [--slot <organisation>] [--json] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
+//   gp-github-review [--socket <folder>] [--slot <organisation>] [--json] fingerprint | app
 //
 // Exit codes: 0 done; 1 refused (the reason on stderr); 2 usage.
 //

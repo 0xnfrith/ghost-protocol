@@ -101,7 +101,10 @@ import {
   publicTextProblem,
   Refusal,
   review,
+  slotFor,
   SOCKET_NAME,
+  socketFolder,
+  socketName,
   tokenProblem,
 } from "../src/github-review.mjs";
 import { keyFdProblem, untrustedCode } from "../src/keyservice.mjs";
@@ -1178,6 +1181,112 @@ test("gp-github-review: a check name that is not a name is dropped from the line
     assert.equal(err, want);
   }
   assert.deepEqual(out, []);
+});
+
+/** A key service's socket folder with a stand-in on each named socket: it answers what was asked of it and says which socket it is. */
+async function slotsFolder(names) {
+  const dir = privateDir("fake-ks-slots");
+  const asked = [];
+  for (const name of names) {
+    const server = createServer((conn) => {
+      conn.on("data", (d) => {
+        const request = JSON.parse(String(d));
+        asked.push([name, request.action, request.repo]);
+        conn.end(`${JSON.stringify(request.action === "review" ? { ok: true, action: "review", review: { state: "APPROVED" } } : { ok: true, action: request.action, fingerprint: `SHA256:${name}` })}\n`);
+      });
+    });
+    await new Promise((r) => server.listen(join(dir, name), r));
+    cleanups.push(() => new Promise((r) => server.close(r)));
+  }
+  return { dir, asked };
+}
+
+test("socketName: the first slot keeps github.sock, and the slot of an organisation has its name", () => {
+  assert.equal(socketName(""), "github.sock");
+  assert.equal(socketName(undefined), "github.sock");
+  assert.equal(socketName("0xnfrith"), "github-0xnfrith.sock");
+  assert.equal(SOCKET_NAME, "github.sock");
+});
+
+test("slotFor: the slot named like the repo's owner, in lower case, when the folder has its socket; otherwise the first slot", async () => {
+  const { dir } = await slotsFolder(["github.sock", "github-example-org.sock", "github-0xfoo.sock"]);
+  assert.equal(slotFor(dir, "example-org/repo"), "example-org");
+  assert.equal(slotFor(dir, "Example-Org/repo"), "example-org");
+  assert.equal(slotFor(dir, "0xFOO/x"), "0xfoo");
+  assert.equal(slotFor(dir, "other/repo"), "");
+  // not a slot's name, so never looked up as a file: nothing reaches outside the folder
+  for (const repo of ["../x/y", "a_b/y", `${"a".repeat(40)}/y`, "-a/y", "a-/y", "/y", "", "x"]) assert.equal(slotFor(dir, repo), "", repo);
+  assert.equal(slotFor(join(dir, "none"), "example-org/repo"), "");
+});
+
+test("gp-github-review: a review goes to the owner's slot when there is one and to the first slot when there is not; --slot names one; the other requests go to the first", async () => {
+  const { dir, asked } = await slotsFolder(["github.sock", "github-example-org.sock", "github-0xfoo.sock"]);
+  const run = async (...argv) => {
+    const out = [];
+    let err = "";
+    const code = await main(["--socket", dir, ...argv], { out: (x) => out.push(x), err: (x) => (err += x) });
+    return { code, out: out.join(""), err };
+  };
+  let r = await run("review", "example-org/repo", "12", HEAD, "APPROVE");
+  assert.deepEqual([r.code, r.out.startsWith("posted: APPROVED on example-org/repo#12")], [0, true]);
+  assert.deepEqual(asked.splice(0), [["github-example-org.sock", "review", "example-org/repo"]]);
+  r = await run("review", "0xFoo/plugin", "7", HEAD, "APPROVE");
+  assert.equal(r.code, 0);
+  assert.deepEqual(asked.splice(0), [["github-0xfoo.sock", "review", "0xFoo/plugin"]]);
+  r = await run("review", "other/repo", "7", HEAD, "APPROVE");
+  assert.equal(r.code, 0);
+  assert.deepEqual(asked.splice(0), [["github.sock", "review", "other/repo"]]);
+  r = await run("--slot", "0xfoo", "review", "other/repo", "7", HEAD, "APPROVE");
+  assert.equal(r.code, 0);
+  assert.deepEqual(asked.splice(0), [["github-0xfoo.sock", "review", "other/repo"]], "a slot asked for wins over the owner's");
+  r = await run("fingerprint");
+  assert.deepEqual([r.code, r.out], [0, "fingerprint SHA256:github.sock\n"]);
+  r = await run("--slot", "example-org", "fingerprint");
+  assert.deepEqual([r.code, r.out], [0, "fingerprint SHA256:github-example-org.sock\n"]);
+  r = await run("--slot", "0xfoo", "app");
+  assert.equal(r.code, 0);
+  assert.deepEqual(asked.splice(0).map((a) => a[0]), ["github.sock", "github-example-org.sock", "github-0xfoo.sock"]);
+  for (const bad of ["Bad_Name", "UPPER", "-a", "a-", "", "a/b", "../x", "a".repeat(40)]) {
+    r = await run("--slot", bad, "fingerprint");
+    assert.equal(r.code, 2, JSON.stringify(bad));
+    assert.match(r.err, /--slot is an organisation's name in lower case/);
+  }
+  assert.deepEqual(asked, [], "a slot that is not a name asks nothing");
+  r = await run("--slot");
+  assert.equal(r.code, 2);
+});
+
+test("gp-github-review: a key service with a slot of an organisation and no first slot answers its own, and the first is asked for by name only when it is there", async () => {
+  const { dir, asked } = await slotsFolder(["github-0xfoo.sock"]);
+  let err = "";
+  let code = await main(["--socket", dir, "review", "0xfoo/plugin", "3", HEAD, "APPROVE"], { out: () => {}, err: (x) => (err += x) });
+  assert.equal(code, 0, err);
+  assert.deepEqual(asked.splice(0), [["github-0xfoo.sock", "review", "0xfoo/plugin"]]);
+  code = await main(["--socket", dir, "review", "other/repo", "3", HEAD, "APPROVE"], { out: () => {}, err: (x) => (err += x) });
+  assert.equal(code, 1);
+  assert.match(err, new RegExp(`refused: could not reach the key service at ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/github\\.sock`));
+  assert.deepEqual(asked, [], "nothing was sent to the other slot");
+});
+
+test("socketFolder: a key service with a socket of any slot is found, and two are not guessed between", async () => {
+  const root = privateDir("run-ks");
+  const make = async (service, name) => {
+    mkdirSync(join(root, service), { recursive: true });
+    const server = createServer(() => {});
+    await new Promise((r) => server.listen(join(root, service, name), r));
+    cleanups.push(() => new Promise((r) => server.close(r)));
+  };
+  await make("only-named", "github-0xfoo.sock");
+  assert.equal(socketFolder(undefined, {}, root), join(root, "only-named"));
+  assert.equal(socketFolder("/given", {}, root), "/given");
+  assert.equal(socketFolder(undefined, { GP_KEY_SOCKET: "/env" }, root), "/env");
+  await make("first", "github.sock");
+  assert.equal(socketFolder(undefined, {}, root), null, "two key services: not guessed");
+  // a file that only looks like a socket's name does not count
+  const other = privateDir("run-ks-2");
+  mkdirSync(join(other, "x"), { recursive: true });
+  for (const name of ["github.sock.bak", "github-.sock", "githubx.sock", "github-A.sock", "github-a_b.sock"]) writeFileSync(join(other, "x", name), "");
+  assert.equal(socketFolder(undefined, {}, other), null);
 });
 
 test("rules check: the root-owned copy tells the setup whether a rules file will do", () => {

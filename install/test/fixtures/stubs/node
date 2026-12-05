@@ -24,11 +24,12 @@
 # "fingerprint SHA256:<43 characters>=", made from the file's sha256, and
 # replace "previous ..." too; ghkey.fail makes it fail; it records
 # "node ghkey <command>" and keeps the path in ghkey.path), and the session's
-# client, --socket <folder> fingerprint|app: it answers with the fingerprint
-# of the file in ghkey.path, or as app does ("app review-bot (id 31337), ...,
-# key <fingerprint>"), unless ghprobe.<action>.fails is there (then it says it
-# was refused, exit 1); ghprobe.fingerprint.wrong gives another fingerprint.
-# It records "node ghprobe <action>". It also plays rules check <path> (the
+# client, --socket <folder> [--slot <name>] fingerprint|app: it answers with
+# the fingerprint of the file in ghkey.path, or as app does ("app review-bot
+# (id 31337), ..., key <fingerprint>"; a named slot's App is <name>-bot),
+# unless ghprobe.<action>.fails is there (then it says it was refused, exit
+# 1); ghprobe.fingerprint.wrong gives another fingerprint. It records
+# "node ghprobe <action>", with " slot <name>" for a named slot. It also plays rules check <path> (the
 # public-text rules file): "rules 1", or refused (exit 1) while ghrules.fail
 # is there or the file is not; it records "node ghrules <path>".
 # It also plays the git sign-in's helper (git-credential.mjs --socket <path>
@@ -81,16 +82,19 @@ case "${1:-}" in
                 echo "rules 1"
                 exit 0 ;;
             --socket)
-                echo "node ghprobe ${4:-}" >>"$S/calls"
-                if [ -f "$S/ghprobe.${4:-}.fails" ]; then
+                # gp-github-review --socket <folder> [--slot <name>] fingerprint|app. A slot's App is <name>-bot; the first slot's is review-bot.
+                act="${4:-}"; slot=""
+                if [ "$act" = --slot ]; then slot="${5:-}"; act="${6:-}"; fi
+                echo "node ghprobe $act${slot:+ slot $slot}" >>"$S/calls"
+                if [ -f "$S/ghprobe.$act.fails" ]; then
                     echo "gp-github-review: refused: the key service closed the connection before answering" >&2; exit 1
                 fi
                 k="$(cat "$S/ghkey.path" 2>/dev/null)"
                 f="$(fp "$k")"
                 [ -f "$S/ghprobe.fingerprint.wrong" ] && f="SHA256:$(printf '%043d' 0)="
-                case "${4:-}" in
+                case "$act" in
                     fingerprint) echo "fingerprint $f" ;;
-                    app) echo "app review-bot (id 31337), client id Iv23listandin, owner example-org, permissions pull_requests:write,metadata:read, key $f" ;;
+                    app) echo "app ${slot:-review}-bot (id 31337), client id Iv23listandin, owner example-org, permissions pull_requests:write,metadata:read, key $f" ;;
                     *) exit 2 ;;
                 esac
                 exit 0 ;;

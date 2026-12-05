@@ -115,6 +115,17 @@ check "README: names the licence" grep -q 'Elastic License 2.0' "$README"
 pinned=$(sed -n 's/^CLAUDE_CODE_VERSION="\(.*\)"$/\1/p' "$ROOT/install/pins.env")
 check "README: the Claude Code version is the pinned one ($pinned)" bash -c "grep -q 'Claude Code $pinned' '$README'"
 check "README: no other 2.1.x version in its install text" bash -c "! grep -oE 'Claude Code 2\.1\.[0-9]+ or later' '$README'"
+# The key service's GitHub App slots (README, "Several slots, one per organisation"): the options it names exist, and the words it
+# says a slot cannot be named are the setup's (every unit kind from install/service/key-*, and the words of the slots' names).
+SLOTS=$(grep -F '**Several slots, one per organisation.**' "$README")
+check "README: names the slots' options" bash -c 'grep -qF -- "--github-slot <organisation>" <<<"$1" && grep -qF -- "--slot <organisation>" <<<"$1"' _ "$SLOTS"
+check "README: the setup has --github-slot, and gp-github-review --slot" bash -c 'grep -qF -- "--github-slot)" "$1" && grep -qF "o === \"--slot\"" "$2"' _ "$ROOT/install/keyservice/setup" "$ROOT/adapters/buzz/src/github-review.mjs"
+for k in $(for f in "$ROOT"/install/service/key-*; do u=${f##*/key-}; u=${u%.*}; echo "${u%@}"; done | sort -u); do
+  check "README: a slot cannot be named like the unit kind $k" grep -qF "\`$k\`" <<<"$SLOTS"
+done
+for w in app sock conf pem json socket service path; do
+  check "README and the setup agree a slot cannot be named $w" bash -c 'grep -qF "\`$1\`" <<<"$2" && grep -qE "case \"\\\$1\" in [a-z|]*\b$1\b" "$3"' _ "$w" "$SLOTS" "$ROOT/install/lib/keyservice.sh"
+done
 
 # The way a stranger takes, in README.md and AGENTS.md: the plugin's README linked, a paid Claude plan, the relay's admin step, and
 # when Claude is connected. The quick start links back from its Buzz way; the plugin's README links here from its own side.

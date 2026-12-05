@@ -1,4 +1,5 @@
-# One GitHub review request (gp-key-<name>-github@.service) of the Ghost
+# One GitHub review request (gp-key-<name>-github@.service, or
+# gp-key-<name>-github-<slot>@.service for a slot of its own) of the Ghost
 # Protocol instance @NAME@, started by its socket for each connection.
 # install/keyservice/setup makes it from install/service/key-github@.service
 # for GHOST Protocol commit @COMMIT@.
@@ -7,14 +8,16 @@
 # own user, and never @KEY_USER@, the key's user, whose buzz-mcp, channel and
 # copy step take what the agent and the relay send. A process of the same
 # user could read this one's memory (/proc/<pid>/mem) while it holds the key;
-# one of another user cannot. The GitHub App key arrives as a file descriptor
+# one of another user cannot. Every GitHub App slot of the instance runs as
+# this one user: the slots hold the keys of one agent in one role, so they are
+# not kept from each other, and each unit is handed its own key only. The GitHub App key arrives as a file descriptor
 # systemd opens as root (OpenFile=); that user cannot open the file itself. github-review.mjs serve
-# reads one request, checks it and the allowlist in @ETC@/github.conf, and
+# reads one request, checks it and the allowlist in @ETC@/github@GH_SUF@.conf, and
 # only then reads the key: a JWT, a token for that one repo with
 # pull_requests:write alone, the review pinned to the head commit, the token
 # revoked. It never answers with the key, a JWT or a token. Each request
 # leaves one ledger line in the journal:
-#   journalctl -u 'gp-key-@NAME@-github@*'
+#   journalctl -u 'gp-key-@NAME@-github@GH_SUF@@*'
 #
 # Where it may connect: systemd filters by address, not by name, and
 # api.github.com's addresses change, so the one origin is fixed in the code
@@ -34,8 +37,8 @@ ExecStart=@NODE@ --disable-sigusr1 @CODE@/adapters/buzz/src/github-review.mjs se
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
-OpenFile=@ETC@/github-app.pem:github-app-key:read-only
-EnvironmentFile=@ETC@/github.conf
+OpenFile=@ETC@/github-app@GH_SUF@.pem:github-app-key:read-only
+EnvironmentFile=@ETC@/github@GH_SUF@.conf
 Environment=HOME=/nonexistent
 Environment=PATH=/usr/bin:/bin
 UnsetEnvironment=NODE_OPTIONS NODE_PATH NODE_REPL_EXTERNAL_MODULE NODE_COMPILE_CACHE LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES NODE_TLS_REJECT_UNAUTHORIZED NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE NODE_USE_ENV_PROXY NODE_DEBUG NODE_DEBUG_NATIVE

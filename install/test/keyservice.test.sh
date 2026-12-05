@@ -434,6 +434,20 @@ ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"
 check "the DM task roots settings: a dry run, READY" sh -c "[ $RC = 0 ] && grep -q '^READY\$' '$OUT'"
 check "the DM task roots settings: accepted, and in buzz.env" sh -c "grep -q '| BUZZ_TASK_ROOTS=on' '$OUT' && grep -q '| BUZZ_TASK_OPEN_EMOJI_URL=https://media.example.com/open.gif' '$OUT' && grep -q '| BUZZ_TASK_DONE_EMOJI=✅' '$OUT'"
 setup
+echo "BUZZ_STATUS=on" >>"$SETTINGS"
+printf '%s\n' "$STANDIN" >"$T/key-in"
+ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"
+check "the status line setting: a dry run, READY" sh -c "[ $RC = 0 ] && grep -q '^READY\$' '$OUT'"
+check "the status line setting: accepted, and in buzz.env" grep -q '| BUZZ_STATUS=on' "$OUT"
+setup
+echo "BUZZ_STATUS=yes" >>"$SETTINGS"
+install_ks
+refused "a status line setting that is not on or off" "BUZZ_STATUS must be on or off"
+setup
+echo "BUZZ_STATUS_LINE=on" >>"$SETTINGS"
+install_ks
+refused "a setting the key service does not know" "BUZZ_STATUS_LINE is not a key service setting \\(one of: .*BUZZ_STATUS\\)"
+setup
 echo "BUZZ_ALLOWLIST_FILE=/home/agent/allow.json" >>"$SETTINGS"
 install_ks
 refused "an allowlist in a home folder" "BUZZ_ALLOWLIST_FILE is under /home"

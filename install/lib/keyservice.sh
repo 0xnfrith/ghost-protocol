@@ -169,7 +169,7 @@ KS_MIN_SYSTEMD=253
 KS_MIN_NODE=22
 # Settings buzz.env may hold, in the order it is written. The units set the
 # rest (the state folder, buzz-mcp's path and root, the lock).
-KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL"
+KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL BUZZ_STATUS"
 
 KS_NAME=""; KS_AGENT=""; KS_AGENT_UID=""; KS_AGENT_GROUP=""; KS_AGENT_GIDS=""
 KS_KEY_USER=""; KS_KEY_EXISTS=0; KS_ME=""
@@ -194,6 +194,19 @@ KS_GH_RULES_OPT=""; KS_GH_RULES_COPY=""
 KS_RE_OWN_LOGIN='^[A-Za-z0-9][A-Za-z0-9-]{0,38}\[bot\]$'
 KS_RE_OWN_EMAIL='^[0-9]{1,12}\+[A-Za-z0-9][A-Za-z0-9-]{0,38}\[bot\]@users\.noreply\.github\.com$'
 KS_GH_FP=""; KS_GH_FP_PREV=""; KS_GH_CHANGED=0; KS_GH_ANSWERED=""; KS_GH_USER=""; KS_GH_EXISTS=0
+# The GitHub App slots. An instance has one slot for each GitHub organisation
+# whose App its reviewer holds. The first is unnamed and keeps the names it was
+# first given (github-app.pem, github.conf, public-text.json, github.sock and
+# the units gp-key-<name>-github.*); a slot of an organisation has the
+# organisation's name, lower case, with a dash in each of those names
+# (github-app-<slot>.pem, github-<slot>.conf, public-text-<slot>.json,
+# github-<slot>.sock, gp-key-<name>-github-<slot>.*). A run sets up one slot
+# (KS_GH_SLOT, from --github-slot; "" is the first), and KS_GH_SLOTS is every
+# slot of the instance, this run's and the others', for what goes through them
+# all: the units, their listeners, the checks of who reads which file.
+KS_GH_SLOT=""; KS_GH_SUF=""; KS_GH_PEM=""; KS_GH_CONF=""; KS_GH_RULES_FILE=""; KS_GH_SOCK=""
+KS_GH_SLOTS=(); KS_GH_OTHER_LINES=(); KS_GH_SLOT_GIVEN=0
+KS_RE_SLOT='^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$'
 KS_GH_CODE="adapters/buzz/src/github-review.mjs"
 # The git sign-in: on (1) when the commit has its code (ks_git_state).
 KS_GIT=0; KS_GIT_CHANGED=0; KS_GIT_ORIGIN=""; KS_AGENT_HOME=""
@@ -218,13 +231,23 @@ KS_GIT_TEMPLATE_FILES="key-git.socket key-git@.service"
 ks_templates() {
     printf '%s' "$KS_TEMPLATE_FILES"
     [ "$KS_GIT" = 0 ] || printf ' %s' "$KS_GIT_TEMPLATE_FILES"
-    [ "$KS_GH" = 0 ] || printf ' %s' "$KS_GH_TEMPLATE_FILES"
 }
-ks_unit_name() { printf 'gp-key-%s-%s' "$KS_NAME" "${1#key-}"; }
+# A unit's name from its template's, for a slot's suffix when it has one:
+# key-github.socket is gp-key-<name>-github.socket, and gp-key-<name>-github-<slot>.socket for a slot.
+ks_unit_name() {   # template [suffix]
+    local t="${1#key-}" suf="${2:-}"
+    [ -z "$suf" ] || t="${t/github/github$suf}"
+    printf 'gp-key-%s-%s' "$KS_NAME" "$t"
+}
+# A slot's suffix, from its name: nothing for the first slot, a dash and the name for another.
+ks_gh_suffix() { [ -z "$1" ] || printf -- '-%s' "$1"; }
 ks_listeners() {
+    local g
     printf '%s ' "$(ks_unit_name key-channel.socket)" "$(ks_unit_name key-buzz-mcp.socket)" "$(ks_unit_name key-outbox.path)"
     [ "$KS_GIT" = 0 ] || printf '%s ' "$(ks_unit_name key-git.socket)"
-    [ "$KS_GH" = 0 ] || printf '%s ' "$(ks_unit_name key-github.socket)"
+    for ((g = 0; g < ${#KS_GH_SLOTS[@]}; g++)); do
+        printf '%s ' "$(ks_unit_name key-github.socket "$(ks_gh_suffix "${KS_GH_SLOTS[$g]}")")"
+    done
 }
 
 # ---------------------------------------------------------------- paths
@@ -1129,6 +1152,9 @@ ks_setting_problem() {   # key value
             [[ $v =~ $re ]] || echo "BUZZ_CATCHUP_MAX_AGE must be a whole number of seconds" ;;
         BUZZ_TASK_ROOTS)
             case "$v" in on|off) ;; *) echo "BUZZ_TASK_ROOTS must be on or off" ;; esac ;;
+        BUZZ_STATUS)
+            # The agent's status line (adapters/buzz/src/status.mjs): on or off.
+            case "$v" in on|off) ;; *) echo "BUZZ_STATUS must be on or off" ;; esac ;;
         BUZZ_TASK_OPEN_EMOJI|BUZZ_TASK_DONE_EMOJI)
             # A custom emoji's name, or one plain emoji (no ASCII at all); the
             # channel checks the rest (its image, open and done apart).
@@ -1350,21 +1376,21 @@ ks_tag_line() {
     fi
 }
 
-ks_render() {   # template dest
+ks_render() {   # template dest [slot suffix]
     local v
-    for v in "$KS_NAME" "$KS_AGENT_GROUP" "$KS_KEY_USER" "$KS_GH_USER" "$KS_NODE" "$KS_OPT/$KS_COMMIT" "$KS_ETC" "$KS_RUN" "$KS_SRV" "$KS_STATE"; do
+    for v in "$KS_NAME" "$KS_AGENT_GROUP" "$KS_KEY_USER" "$KS_GH_USER" "$KS_NODE" "$KS_OPT/$KS_COMMIT" "$KS_ETC" "$KS_RUN" "$KS_SRV" "$KS_STATE" "${3:-x}"; do
         case "$v" in *[!A-Za-z0-9._/-]*|'') echo "a value for the units holds characters a unit line cannot carry unquoted: $v" >&2; return 1 ;; esac
     done
     KSR_NAME="$KS_NAME" KSR_AGENT_GROUP="$KS_AGENT_GROUP" KSR_KEY_USER="$KS_KEY_USER" KSR_GH_USER="$KS_GH_USER" KSR_NODE="$KS_NODE" \
     KSR_CODE="$KS_OPT/$KS_COMMIT" KSR_ETC="$KS_ETC" KSR_RUN="$KS_RUN" KSR_SRV="$KS_SRV" KSR_STATE="$KS_STATE" \
-    KSR_COMMIT="$KS_COMMIT" KSR_TAG="$(ks_tag_line)" \
+    KSR_COMMIT="$KS_COMMIT" KSR_TAG="$(ks_tag_line)" KSR_GH_SUF="${3:-}" \
     awk '
         $0 == "@TAG_CREDENTIAL@" { if (ENVIRON["KSR_TAG"] != "") print ENVIRON["KSR_TAG"]; next }
         {
             line = $0
             gsub(/@NAME@/, ENVIRON["KSR_NAME"], line); gsub(/@AGENT_GROUP@/, ENVIRON["KSR_AGENT_GROUP"], line)
             gsub(/@KEY_USER@/, ENVIRON["KSR_KEY_USER"], line); gsub(/@NODE@/, ENVIRON["KSR_NODE"], line)
-            gsub(/@GH_USER@/, ENVIRON["KSR_GH_USER"], line)
+            gsub(/@GH_USER@/, ENVIRON["KSR_GH_USER"], line); gsub(/@GH_SUF@/, ENVIRON["KSR_GH_SUF"], line)
             gsub(/@CODE@/, ENVIRON["KSR_CODE"], line); gsub(/@ETC@/, ENVIRON["KSR_ETC"], line)
             gsub(/@RUN@/, ENVIRON["KSR_RUN"], line); gsub(/@SRV@/, ENVIRON["KSR_SRV"], line)
             gsub(/@STATE@/, ENVIRON["KSR_STATE"], line); gsub(/@COMMIT@/, ENVIRON["KSR_COMMIT"], line)
@@ -1379,6 +1405,14 @@ ks_render_units() {
     rm -rf "$KS_UNITS_WORK"; mkdir -p "$KS_UNITS_WORK"
     for t in $(ks_templates); do
         ks_render "$KS_TEMPLATES/$t" "$KS_UNITS_WORK/$(ks_unit_name "$t")" || return 1
+    done
+    # The GitHub units, one pair for each slot, from the same two templates.
+    local g suf
+    for ((g = 0; g < ${#KS_GH_SLOTS[@]}; g++)); do
+        suf="$(ks_gh_suffix "${KS_GH_SLOTS[$g]}")"
+        for t in $KS_GH_TEMPLATE_FILES; do
+            ks_render "$KS_TEMPLATES/$t" "$KS_UNITS_WORK/$(ks_unit_name "$t" "$suf")" "$suf" || return 1
+        done
     done
 }
 
@@ -1462,19 +1496,27 @@ ks_write_units() {
 # owner through install -d). And systemd loads each unit as written, with no
 # drop-in that changes it (ks_check_loaded).
 ks_verify() {
-    local u p bad=0 n gh_key="" gh_user=""
-    [ "$KS_GH" = 0 ] || { gh_key="$KS_ETC/github-app.pem"; gh_user="$KS_GH_USER"; }
-    # The GitHub App key's user too: it gets its key only as the descriptor
+    local u p bad=0 n gh_user="" g suf
+    local -a gh_keys=() gh_files=()
+    # Every slot of the instance, this run's and the others': one key and its
+    # settings each.
+    for ((g = 0; g < ${#KS_GH_SLOTS[@]}; g++)); do
+        gh_user="$KS_GH_USER"
+        suf="$(ks_gh_suffix "${KS_GH_SLOTS[$g]}")"
+        gh_keys+=("$KS_ETC/github-app$suf.pem")
+        gh_files+=("$KS_ETC/github$suf.conf" "$KS_ETC/public-text$suf.json")
+    done
+    # The GitHub App key's user too: it gets its keys only as the descriptors
     # systemd opens, and never reads the relay key.
     for u in "$KS_AGENT" "$KS_KEY_USER" ${gh_user:+"$gh_user"}; do
-        for p in "$KS_ETC/buzz-key" ${gh_key:+"$gh_key"}; do
+        for p in "$KS_ETC/buzz-key" ${gh_keys[@]+"${gh_keys[@]}"}; do
             if ks_root runuser -u "$u" -- test -r "$p" >/dev/null 2>&1; then
                 warn "$u can read the key file $p"; bad=1
             fi
         done
     done
     for p in "$KS_OPT/$KS_COMMIT" "$KS_OPT/$KS_COMMIT/adapters/buzz/src/launch.mjs" "$KS_OPT/$KS_COMMIT/$KS_GH_CODE" "$KS_NODE" \
-             "$KS_OPT/$KS_COMMIT/buzz-mcp/buzz-mcp.mjs" "$KS_ETC" "$KS_ETC/buzz.env" "$KS_ETC/auth-tag.json" "$KS_ETC/github.conf" "$KS_ETC/public-text.json" \
+             "$KS_OPT/$KS_COMMIT/buzz-mcp/buzz-mcp.mjs" "$KS_ETC" "$KS_ETC/buzz.env" "$KS_ETC/auth-tag.json" ${gh_files[@]+"${gh_files[@]}"} \
              "$KS_SRV" "$KS_SRV/files" ${KS_ALLOWLIST:+"$KS_ALLOWLIST"}; do
         [ -e "$p" ] || continue
         if ks_root runuser -u "$KS_AGENT" -- test -w "$p" >/dev/null 2>&1; then
@@ -1691,12 +1733,15 @@ ks_listening() {
 # a pipe cannot hand a running MCP session to a new server, so the whole
 # instance starts again.
 ks_restart() {
-    local unit="$KS_NAME.service" gh="" git=""
-    [ "$KS_GH" = 0 ] || gh="gp-key-$KS_NAME-github@*.service"
+    local unit="$KS_NAME.service" git="" g
+    local -a gh=()
+    for ((g = 0; g < ${#KS_GH_SLOTS[@]}; g++)); do
+        gh+=("gp-key-$KS_NAME-github$(ks_gh_suffix "${KS_GH_SLOTS[$g]}")@*.service")
+    done
     [ "$KS_GIT" = 0 ] || git="gp-key-$KS_NAME-git@*.service"
     # shellcheck disable=SC2046  # three or four unit names, no spaces in them
     ks_root systemctl stop $(ks_listeners) || warn "could not stop the key service's listeners"
-    ks_root systemctl stop "gp-key-$KS_NAME-channel@*.service" "gp-key-$KS_NAME-buzz-mcp@*.service" ${git:+"$git"} ${gh:+"$gh"} \
+    ks_root systemctl stop "gp-key-$KS_NAME-channel@*.service" "gp-key-$KS_NAME-buzz-mcp@*.service" ${git:+"$git"} ${gh[@]+"${gh[@]}"} \
         || warn "could not stop the key service's open connections"
     # shellcheck disable=SC2046
     if ! ks_root systemctl start $(ks_listeners); then KS_WHY="could not start the key service's listeners again"; return 1; fi
@@ -1833,13 +1878,68 @@ ks_git_unconfig() {
 
 # ---------------------------------------------------------------- the GitHub App slot
 
-# Whether the slot is on: its key or its settings are there, or given.
+# Whether a name is a word no slot may have. A slot X of instance N has the
+# units gp-key-N-github-X.*, which would be the units of kind X of instance
+# N-github; so no slot is named like a unit kind (channel, buzz-mcp, outbox,
+# git, github, from the unit templates), nor github-* (instance N-github's own
+# slots), nor a word the slot's file and unit names are made of: app
+# (github-app.conf would read as a slot's file), sock, conf, pem, json,
+# socket, service, path.
+ks_gh_slot_reserved() {   # name
+    local t kind
+    case "$1" in app|sock|conf|pem|json|socket|service|path|github-*) return 0 ;; esac
+    for t in $KS_TEMPLATE_FILES $KS_GIT_TEMPLATE_FILES $KS_GH_TEMPLATE_FILES; do
+        kind="${t#key-}"; kind="${kind%.*}"; kind="${kind%@}"
+        [ "$1" != "$kind" ] || return 0
+    done
+    return 1
+}
+
+# The names of this run's slot: its files, its socket and its suffix.
+ks_gh_names() {
+    KS_GH_SUF="$(ks_gh_suffix "$KS_GH_SLOT")"
+    KS_GH_PEM="$KS_ETC/github-app$KS_GH_SUF.pem"
+    KS_GH_CONF="$KS_ETC/github$KS_GH_SUF.conf"
+    KS_GH_RULES_FILE="$KS_ETC/public-text$KS_GH_SUF.json"
+    KS_GH_SOCK="$KS_RUN/github$KS_GH_SUF.sock"
+}
+
+# Whether this run's slot is on: its key or its settings are there, or given.
+# And every slot of the instance (KS_GH_SLOTS): this run's when it is on, the
+# first slot when its files are there, and each other slot that has a file of
+# its name in the instance's folder. A file that is named like a slot's and is
+# not one (a name that is not a slot's, or the name `app`, which would read as
+# github-app.conf) is a problem, not a file to skip.
 ks_github_state() {
+    local f b slug named="" g
+    ks_gh_names
     KS_GH=0
-    if [ -e "$KS_ETC/github-app.pem" ] || [ -L "$KS_ETC/github-app.pem" ] || [ -e "$KS_ETC/github.conf" ] \
-        || [ -e "$KS_ETC/public-text.json" ] || [ -n "$KS_GH_KEY_MODE" ] || [ -n "$KS_GH_SETTINGS_OPT" ] || [ -n "$KS_GH_RULES_OPT" ]; then
+    if [ -e "$KS_GH_PEM" ] || [ -L "$KS_GH_PEM" ] || [ -e "$KS_GH_CONF" ] \
+        || [ -e "$KS_GH_RULES_FILE" ] || [ -n "$KS_GH_KEY_MODE" ] || [ -n "$KS_GH_SETTINGS_OPT" ] || [ -n "$KS_GH_RULES_OPT" ]; then
         KS_GH=1
     fi
+    KS_GH_SLOTS=()
+    if { [ "$KS_GH" = 1 ] && [ -z "$KS_GH_SLOT" ]; } \
+        || [ -e "$KS_ETC/github-app.pem" ] || [ -L "$KS_ETC/github-app.pem" ] || [ -e "$KS_ETC/github.conf" ] || [ -e "$KS_ETC/public-text.json" ]; then
+        KS_GH_SLOTS+=("")
+    fi
+    [ "$KS_GH" = 0 ] || [ -z "$KS_GH_SLOT" ] || named="$KS_GH_SLOT"
+    for f in "$KS_ETC"/github-*.conf "$KS_ETC"/github-app-*.pem "$KS_ETC"/public-text-*.json; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        b="${f##*/}"
+        case "$b" in
+            github-app-*.pem) slug="${b#github-app-}"; slug="${slug%.pem}" ;;
+            public-text-*.json) slug="${b#public-text-}"; slug="${slug%.json}" ;;
+            *) slug="${b#github-}"; slug="${slug%.conf}" ;;
+        esac
+        if ! [[ $slug =~ $KS_RE_SLOT ]] || ks_gh_slot_reserved "$slug"; then
+            ks_problem "$f is named like a GitHub App slot's file, but $slug is not a slot's name (lower-case letters, digits and dashes, and not a unit kind, github-* or app): take the file away or give it its own name"
+            continue
+        fi
+        named="$named
+$slug"
+    done
+    for g in $(printf '%s\n' "$named" | sed '/^$/d' | sort -u); do KS_GH_SLOTS+=("$g"); done
 }
 
 # One setting of github.conf, checked against what it may hold: the problem, or nothing.
@@ -1882,7 +1982,7 @@ ks_github_setting_problem() {   # key value
             [[ $v =~ ^[01]$ ]] || echo "GITHUB_REVIEW_ALLOW_COMMENT must be 0 or 1" ;;
         GITHUB_REVIEW_PUBLIC_TEXT_FILE)
             # The setup's own line, in the github.conf it wrote: never a choice.
-            [ "$v" = "$KS_ETC/public-text.json" ] || echo "GITHUB_REVIEW_PUBLIC_TEXT_FILE is the setup's own line ($KS_ETC/public-text.json): the rules come from --github-public-text" ;;
+            [ "$v" = "$KS_GH_RULES_FILE" ] || echo "GITHUB_REVIEW_PUBLIC_TEXT_FILE is the setup's own line ($KS_GH_RULES_FILE): the rules come from --github-public-text" ;;
         *)
             echo "$k is not a GitHub App slot setting (one of: GITHUB_APP_CLIENT_ID GITHUB_REVIEW_REPOS GITHUB_REVIEW_OWN_LOGINS GITHUB_REVIEW_OWN_EMAILS GITHUB_REVIEW_ALLOW_COMMENT)" ;;
     esac
@@ -1930,27 +2030,58 @@ GITHUB_REVIEW_ALLOW_COMMENT=$gh_comment
 
 ks_render_github_conf() {   # dest
     {
-        printf '# github.conf: the GitHub App slot of the Ghost Protocol instance %s, read by\n' "$KS_NAME"
+        printf '# %s: the GitHub App slot%s of the Ghost Protocol instance %s, read by\n' "${KS_GH_CONF##*/}" "${KS_GH_SLOT:+ $KS_GH_SLOT}" "$KS_NAME"
         printf '# its GitHub unit (EnvironmentFile=): the App'"'"'s client ID, the repos it may\n'
         printf '# review, each with its installation, the reviewer'"'"'s own bot identities and\n'
         printf '# whether COMMENT is allowed, and where the public-text rules are. Made by\n'
         printf '# install/keyservice/setup; root-owned. It never holds the key, which is in\n'
-        printf '# github-app.pem beside it.\n'
+        printf '# %s beside it.\n' "${KS_GH_PEM##*/}"
         printf '%s' "$KS_GH_LINES"
-        printf 'GITHUB_REVIEW_PUBLIC_TEXT_FILE=%s\n' "$KS_ETC/public-text.json"
+        printf 'GITHUB_REVIEW_PUBLIC_TEXT_FILE=%s\n' "$KS_GH_RULES_FILE"
     } >"$1" 2>/dev/null
+}
+
+# Every slot of the instance other than this run's (KS_GH_SLOTS) must be
+# whole: its key, its settings and its public-text rules all there. A slot
+# that is half there (one of its files gone) would otherwise go on as it is
+# on a run for another slot, or on an update, with a unit that cannot start
+# or reads nothing; so any run refuses it. Each slot's settings are read and
+# kept (KS_GH_OTHER_LINES, by its place in KS_GH_SLOTS) for its last check.
+ks_check_github_others() {
+    local g s run_slot="$KS_GH_SLOT" run_lines="$KS_GH_LINES" what how
+    KS_GH_OTHER_LINES=()
+    for ((g = 0; g < ${#KS_GH_SLOTS[@]}; g++)); do
+        s="${KS_GH_SLOTS[$g]}"
+        if [ "$KS_GH" = 1 ] && [ "$s" = "$run_slot" ]; then continue; fi
+        KS_GH_SLOT="$s"; ks_gh_names; KS_GH_LINES=""
+        if [ -n "$s" ]; then what="the GitHub App slot $s"; how="--github-slot $s "; else what="the first GitHub App slot"; how=""; fi
+        if [ -L "$KS_GH_PEM" ]; then ks_problem "$KS_GH_PEM is a link; refusing to use it"
+        elif [ ! -f "$KS_GH_PEM" ]; then ks_problem "$what is half there: no GitHub App key at $KS_GH_PEM. Give it with ${how}--github-app-key-from-stdin, or take the slot's files away (README: Undo)"; fi
+        if [ -f "$KS_GH_CONF" ]; then ks_read_github_settings "$KS_GH_CONF"
+        else ks_problem "$what is half there: no GitHub settings at $KS_GH_CONF. Give them with ${how}--github-settings <file>, or take the slot's files away (README: Undo)"; fi
+        [ -f "$KS_GH_RULES_FILE" ] || ks_problem "$what is half there: no public-text rules at $KS_GH_RULES_FILE. Give them with ${how}--github-public-text <file>, or take the slot's files away (README: Undo)"
+        KS_GH_OTHER_LINES[g]="$KS_GH_LINES"
+    done
+    KS_GH_SLOT="$run_slot"; ks_gh_names; KS_GH_LINES="$run_lines"
+}
+
+# The commit has the GitHub review code whenever the instance has a slot, of
+# any name: an update or a rollback without --github-slot on an instance whose
+# only slot is named still renders that slot's units (KS_GH_SLOTS), so the code
+# they run is checked for every slot, not only for this run's.
+ks_check_github_code() {
+    if [ -n "$KS_SRC_GIT" ] && [ -n "$KS_COMMIT" ] && ! ks_src cat-file -e "$KS_COMMIT:$KS_GH_CODE" 2>/dev/null; then
+        ks_problem "commit $KS_COMMIT has no GitHub review code ($KS_GH_CODE), and this instance has the GitHub App slot: its GitHub unit would run nothing. Use a later commit, or take the slot away first (README: Undo)"
+    fi
 }
 
 # The slot's checks, before anything changes (KS_GH=1 only): the commit has
 # its code, its settings are there and well-formed, and its key is there, or
 # given, never over one that is there unless replaced on purpose.
 ks_check_github() {
-    local f="$KS_ETC/github-app.pem"
-    if [ -n "$KS_SRC_GIT" ] && [ -n "$KS_COMMIT" ] && ! ks_src cat-file -e "$KS_COMMIT:$KS_GH_CODE" 2>/dev/null; then
-        ks_problem "commit $KS_COMMIT has no GitHub review code ($KS_GH_CODE), and this instance has the GitHub App slot: its GitHub unit would run nothing. Use a later commit, or take the slot away first (README: Undo)"
-    fi
+    local f="$KS_GH_PEM"
     if [ -n "$KS_GH_SETTINGS_OPT" ]; then ks_read_github_settings "$KS_GH_SETTINGS_OPT"
-    elif [ -f "$KS_ETC/github.conf" ]; then ks_read_github_settings "$KS_ETC/github.conf"
+    elif [ -f "$KS_GH_CONF" ]; then ks_read_github_settings "$KS_GH_CONF"
     else ks_problem "no GitHub settings: the GitHub App slot needs --github-settings <file> the first time (GITHUB_APP_CLIENT_ID and GITHUB_REVIEW_REPOS)"; fi
     if [ -L "$f" ]; then ks_problem "$f is a link; refusing to use it"
     elif [ -e "$f" ]; then
@@ -1962,7 +2093,7 @@ ks_check_github() {
     fi
     # The public-text rules: given, or the installed file kept. The root-owned
     # copy's code reads the file before it is installed (ks_write_github).
-    local r="$KS_ETC/public-text.json"
+    local r="$KS_GH_RULES_FILE"
     KS_GH_RULES_COPY=""
     if [ -n "$KS_GH_RULES_OPT" ]; then
         if ks_take "$KS_GH_RULES_OPT" "the public-text rules file" 262144 600; then KS_GH_RULES_COPY="$KS_COPY"; else ks_problem "$KS_WHY"; fi
@@ -1979,7 +2110,7 @@ ks_ghkey() {   # write|replace|fingerprint
     local t=""
     [ "${GP_TEST:-}" = 1 ] && t="STUB_STATE=${STUB_STATE:-}"
     as_root env -i PATH=/usr/bin:/bin ${t:+"$t"} "$KS_NODE" --disable-sigusr1 \
-        "$KS_OPT/$KS_COMMIT/$KS_GH_CODE" keyfile "$1" "$KS_ETC/github-app.pem"
+        "$KS_OPT/$KS_COMMIT/$KS_GH_CODE" keyfile "$1" "$KS_GH_PEM"
 }
 
 # The slot's files: github.conf (0644), and the key (0400), written from stdin
@@ -1995,7 +2126,7 @@ ks_ghrules() {   # <path>
 }
 
 ks_write_github() {
-    local out rules="$KS_ETC/public-text.json"
+    local out rules="$KS_GH_RULES_FILE"
     # The rules first, checked by the code that will read them: a bad file
     # never replaces a good one, and github.conf (which names the file) is
     # written after it.
@@ -2012,27 +2143,27 @@ ks_write_github() {
         say "the public-text rules: $out (the file there, kept)"
     fi
     ks_render_github_conf "$GP_WORK/github.conf" || { KS_WHY="could not write the GitHub settings to $GP_WORK/github.conf"; return 1; }
-    if ! cmp -s "$GP_WORK/github.conf" "$KS_ETC/github.conf"; then
-        say "writing $KS_ETC/github.conf"
-        ks_root install -m 0644 "$GP_WORK/github.conf" "$KS_ETC/github.conf" || { KS_WHY="could not write $KS_ETC/github.conf"; return 1; }
+    if ! cmp -s "$GP_WORK/github.conf" "$KS_GH_CONF"; then
+        say "writing $KS_GH_CONF"
+        ks_root install -m 0644 "$GP_WORK/github.conf" "$KS_GH_CONF" || { KS_WHY="could not write $KS_GH_CONF"; return 1; }
         KS_GH_CHANGED=1
     fi
     case "$KS_GH_KEY_MODE:$KS_GH_REPLACE" in
         stdin:0)
-            say "writing the GitHub App key to $KS_ETC/github-app.pem (0400, root), from stdin"
+            say "writing the GitHub App key to $KS_GH_PEM (0400, root), from stdin"
             out="$(ks_ghkey write)" || { KS_WHY="the GitHub App key was not written (github-review.mjs said why, above)"; return 1; }
             KS_GH_CHANGED=1 ;;
         stdin:1)
-            say "swapping the GitHub App key in $KS_ETC/github-app.pem (0400, root) for the one on stdin"
+            say "swapping the GitHub App key in $KS_GH_PEM (0400, root) for the one on stdin"
             out="$(ks_ghkey replace)" || { KS_WHY="the GitHub App key was not swapped (github-review.mjs said why, above); the old one stays"; return 1; }
             KS_GH_CHANGED=1 ;;
         *)
-            out="$(ks_ghkey fingerprint </dev/null)" || { KS_WHY="the GitHub App key $KS_ETC/github-app.pem could not be read (github-review.mjs said why, above)"; return 1; } ;;
+            out="$(ks_ghkey fingerprint </dev/null)" || { KS_WHY="the GitHub App key $KS_GH_PEM could not be read (github-review.mjs said why, above)"; return 1; } ;;
     esac
     KS_GH_FP="$(printf '%s\n' "$out" | sed -n 's/^fingerprint //p' | head -n 1)"
     KS_GH_FP_PREV="$(printf '%s\n' "$out" | sed -n 's/^previous //p' | head -n 1)"
     [[ $KS_GH_FP =~ $KS_RE_FP ]] || { KS_WHY="the GitHub App key file gave no fingerprint"; return 1; }
-    ks_root chmod 0400 "$KS_ETC/github-app.pem" || { KS_WHY="could not set $KS_ETC/github-app.pem to 0400"; return 1; }
+    ks_root chmod 0400 "$KS_GH_PEM" || { KS_WHY="could not set $KS_GH_PEM to 0400"; return 1; }
 }
 
 # The slot's socket, as the agent user, with the root-owned node and code
@@ -2045,20 +2176,20 @@ ks_github_probe() {   # fingerprint|app
     local t=""
     [ "${GP_TEST:-}" = 1 ] && t="STUB_STATE=${STUB_STATE:-}"
     ks_root runuser -u "$KS_AGENT" -- env -i PATH=/usr/bin:/bin ${t:+"$t"} \
-        "$KS_NODE" --disable-sigusr1 "$KS_OPT/$KS_COMMIT/$KS_GH_CODE" --socket "$KS_RUN" "$1"
+        "$KS_NODE" --disable-sigusr1 "$KS_OPT/$KS_COMMIT/$KS_GH_CODE" --socket "$KS_RUN" ${KS_GH_SLOT:+--slot "$KS_GH_SLOT"} "$1"
 }
 ks_github_answers() {
     local out rc
     KS_GH_ANSWERED=fail
     out="$(ks_github_probe fingerprint 2>&1 | head -n 3; exit "${PIPESTATUS[0]}")"; rc=$?
-    say "$KS_RUN/github.sock: ${out:-no answer, and nothing said why}"
+    say "$KS_GH_SOCK: ${out:-no answer, and nothing said why}"
     if [ "$rc" != 0 ] || [ "$out" != "fingerprint $KS_GH_FP" ]; then
-        KS_WHY="the GitHub socket did not answer as $KS_AGENT with the key's fingerprint ($KS_GH_FP). Its unit says why: journalctl -u 'gp-key-$KS_NAME-github@*'"
+        KS_WHY="the GitHub socket did not answer as $KS_AGENT with the key's fingerprint ($KS_GH_FP). Its unit says why: journalctl -u 'gp-key-$KS_NAME-github$KS_GH_SUF@*'"
         return 1
     fi
     if [ "$KS_GH_SKIP_CHECK" = 1 ]; then KS_GH_ANSWERED=skip; return 0; fi
     out="$(ks_github_probe app 2>&1 | head -n 3; exit "${PIPESTATUS[0]}")"; rc=$?
-    say "$KS_RUN/github.sock: ${out:-no answer, and nothing said why}"
+    say "$KS_GH_SOCK: ${out:-no answer, and nothing said why}"
     case "$out" in
         "app "*", key $KS_GH_FP")
             if [ "$rc" = 0 ]; then
@@ -2075,7 +2206,7 @@ ks_github_answers() {
                 return 1
             fi ;;
     esac
-    KS_WHY="GitHub did not answer for the App as configured (the line above says why: a key GitHub does not know, another App's client ID, or no way to api.github.com). The unit's ledger: journalctl -u 'gp-key-$KS_NAME-github@*'"
+    KS_WHY="GitHub did not answer for the App as configured (the line above says why: a key GitHub does not know, another App's client ID, or no way to api.github.com). The unit's ledger: journalctl -u 'gp-key-$KS_NAME-github$KS_GH_SUF@*'"
     return 1
 }
 
@@ -2084,8 +2215,8 @@ ks_github_answers() {
 # started. The session is never restarted for it.
 ks_restart_github() {
     local s
-    s="$(ks_unit_name key-github.socket)"
-    ks_root systemctl stop "$s" "gp-key-$KS_NAME-github@*.service" || warn "could not stop the GitHub socket"
+    s="$(ks_unit_name key-github.socket "$KS_GH_SUF")"
+    ks_root systemctl stop "$s" "gp-key-$KS_NAME-github$KS_GH_SUF@*.service" || warn "could not stop the GitHub socket"
     ks_root systemctl enable --now "$s" || { KS_WHY="systemctl enable --now $s failed (see journalctl)"; return 1; }
 }
 

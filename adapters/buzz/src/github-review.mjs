@@ -102,6 +102,12 @@ import { keyFdProblem, namedFd, readFd, untrustedCode } from "./keyservice.mjs";
 export const GITHUB_API = "https://api.github.com";
 export const KEY_FD_NAME = "github-app-key";
 export const SOCKET_NAME = "github.sock";
+/** A slot's name: a GitHub organisation's, in lower case. A key service has a slot for each organisation whose App its reviewer holds, and the first, unnamed. */
+const RE_SLOT_NAME = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/;
+/** The name of a slot's socket: github.sock for the first slot, github-<slot>.sock for the slot of an organisation. */
+export function socketName(slot) {
+  return slot ? `github-${slot}.sock` : SOCKET_NAME;
+}
 export const EVENTS = new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]);
 /** A review's body, in bytes of UTF-8 (GitHub takes up to 65536 characters). */
 export const MAX_BODY = 60_000;
@@ -1260,7 +1266,16 @@ function rulesCheck(args) {
 
 // ---------------------------------------------------------------- the session's side
 
-/** The socket folder: --socket, else GP_KEY_SOCKET, else the one key service here that has a GitHub socket. */
+/** Whether the folder has this slot's socket. */
+function hasSocket(folder, slot) {
+  try {
+    return lstatSync(join(folder, socketName(slot))).isSocket();
+  } catch {
+    return false;
+  }
+}
+
+/** The socket folder: --socket, else GP_KEY_SOCKET, else the one key service here that has a GitHub socket (of any slot). */
 export function socketFolder(given, env = process.env, run = "/run/ghost-protocol-key") {
   if (given) return given;
   if (env.GP_KEY_SOCKET) return env.GP_KEY_SOCKET;
@@ -1268,7 +1283,7 @@ export function socketFolder(given, env = process.env, run = "/run/ghost-protoco
   try {
     found = readdirSync(run).filter((n) => {
       try {
-        return lstatSync(join(run, n, SOCKET_NAME)).isSocket();
+        return readdirSync(join(run, n)).some((f) => /^github(-[a-z0-9-]+)?\.sock$/.test(f) && hasSocket(join(run, n), f === SOCKET_NAME ? "" : f.slice("github-".length, -".sock".length)));
       } catch {
         return false;
       }
@@ -1280,10 +1295,20 @@ export function socketFolder(given, env = process.env, run = "/run/ghost-protoco
   return null;
 }
 
-/** One request to the key service's GitHub socket; resolves with its answer, or { ok: false, error }. */
-export function call(folder, request, { timeoutMs = CALL_MS } = {}) {
+/**
+ * The slot a review of this repo goes to: the one named like the repo's owner, in lower case, when the folder has its socket, else the first. A key service holds
+ * the App of each organisation its reviewer reviews for, and the owner of a repo is its organisation. The key service checks the repo against its own list in
+ * any case, so a wrong choice is refused there and never posts anything.
+ */
+export function slotFor(folder, repo) {
+  const owner = String(repo).split("/")[0].toLowerCase();
+  return RE_SLOT_NAME.test(owner) && hasSocket(folder, owner) ? owner : "";
+}
+
+/** One request to the key service's GitHub socket (a slot's, or the first slot's); resolves with its answer, or { ok: false, error }. */
+export function call(folder, request, { timeoutMs = CALL_MS, slot = "" } = {}) {
   return new Promise((resolve) => {
-    const socket = createConnection(join(folder, SOCKET_NAME));
+    const socket = createConnection(join(folder, socketName(slot)));
     const chunks = [];
     let n = 0;
     let done = false;
@@ -1310,14 +1335,14 @@ export function call(folder, request, { timeoutMs = CALL_MS } = {}) {
         finish({ ok: false, error: "the key service's answer was not JSON" });
       }
     });
-    socket.on("error", (err) => finish({ ok: false, error: `could not reach the key service at ${join(folder, SOCKET_NAME)} (${err.code ?? "error"})` }));
+    socket.on("error", (err) => finish({ ok: false, error: `could not reach the key service at ${join(folder, socketName(slot))} (${err.code ?? "error"})` }));
     socket.on("close", () => finish({ ok: false, error: "the key service closed the connection before answering" }));
   });
 }
 
-const USAGE = `usage: gp-github-review [--socket <folder>] [--json] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
-       gp-github-review [--socket <folder>] [--json] fingerprint | app
-       (COMMENT only where the key service allows it)`;
+const USAGE = `usage: gp-github-review [--socket <folder>] [--slot <organisation>] [--json] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
+       gp-github-review [--socket <folder>] [--slot <organisation>] [--json] fingerprint | app
+       (COMMENT only where the key service allows it; a review goes to the slot named like the repo's owner when the key service has one, else to its first slot)`;
 
 /** The body from stdin, or null when it is longer than MAX_BODY bytes. */
 function readStdinText() {
@@ -1348,14 +1373,17 @@ export async function main(argv, { out = (s) => process.stdout.write(s), err = (
     return 2;
   };
   let given = null;
+  let slot = null;
   let json = false;
   const args = [...argv];
   while (args.length && args[0].startsWith("--")) {
     const o = args.shift();
     if (o === "--socket" && args.length) given = args.shift();
+    else if (o === "--slot" && args.length) slot = args.shift();
     else if (o === "--json") json = true;
     else return usage();
   }
+  if (slot !== null && !RE_SLOT_NAME.test(slot)) return usage("--slot is an organisation's name in lower case: letters, digits and dashes");
   const [action, ...rest] = args;
   let request;
   if (action === "review") {
@@ -1372,7 +1400,8 @@ export async function main(argv, { out = (s) => process.stdout.write(s), err = (
   }
   const folder = socketFolder(given);
   if (!folder) return usage("no key service socket found: give --socket <folder> (/run/ghost-protocol-key/<name>)");
-  const a = await call(folder, request);
+  // A review goes to the slot of the repo's owner unless one is asked for; the other requests go to the first slot unless one is asked for.
+  const a = await call(folder, request, { slot: slot ?? (request.action === "review" ? slotFor(folder, request.repo) : "") });
   if (json) out(`${JSON.stringify(a)}\n`);
   else if (!a.ok) {
     // One line: refused: <check>: <clause> (a failure that is no limit has no check).

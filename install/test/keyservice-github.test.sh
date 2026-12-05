@@ -25,9 +25,16 @@
 #     unit that has systemd read the App key.
 #   - An update moves the GitHub units with the others, and ends their
 #     connections too.
+#   - A second slot (--github-slot <org>), for a reviewer that holds the Apps
+#     of more than one organisation: its own key, settings, rules, socket and
+#     unit pair, run as the same gp-gh-<name> user; the first slot is left as
+#     it was; the client picks the slot by the repo's owner, or by --slot; a
+#     slot name that would leave its paths is refused.
 # The setup runs from $GPF, a copy of this repo with commits of its own.
 # Users, sudo, systemctl, runuser and node are stand-ins: nothing here runs as
-# root, touches the machine or reaches GitHub.
+# root, touches the machine or reaches GitHub. One case runs the real client
+# (gp-github-review, with this machine's node 22 or later, SKIP without it)
+# against stand-in sockets in the test's own folder.
 set -u
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -592,5 +599,319 @@ check "the App's slug among the own logins, in another case: exit 0" rc_is 0
 sed -i "s/^GITHUB_REVIEW_OWN_LOGINS=.*/GITHUB_REVIEW_OWN_LOGINS=other-bot[bot]/" "$GHS"
 ks --github-settings "$GHS" --skip-github-check --apply
 check "--skip-github-check leaves the slug check out too: exit 0" rc_is 0
+
+# 13. A second slot (--github-slot <org>): a reviewer that holds the Apps of
+#     two organisations. The slot has its own key, settings, rules, socket and
+#     unit pair, all run as the one gp-gh-<name> user; the first slot keeps
+#     every name it had and is not touched; the client picks the slot by the
+#     repo's owner, or by --slot. The node stand-in names a slot's App
+#     <slot>-bot, so the slot's own logins name that bot.
+SLOT=0xfoo
+GHKEY3="app-key-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+slot_settings() {   # after setup: the slot's settings and rules ($GHS2, $RULES2) and its paths
+    GHS2="$T/github-$SLOT.env"
+    cat >"$GHS2" <<EOF
+GITHUB_APP_CLIENT_ID=Iv23liExample0043
+GITHUB_REVIEW_REPOS=5150:$SLOT/plugin
+GITHUB_REVIEW_OWN_LOGINS=$SLOT-bot[bot]
+GITHUB_REVIEW_OWN_EMAILS=31337+$SLOT-bot[bot]@users.noreply.github.com
+EOF
+    RULES2="$T/public-text-$SLOT.json"
+    printf '[{"name":"slot-host","pattern":"slot\\\\.example\\\\.test"}]\n' >"$RULES2"
+    SPEM="$ETC_GP/github-app-$SLOT.pem"; SCONF="$ETC_GP/github-$SLOT.conf"; SRULES="$ETC_GP/public-text-$SLOT.json"
+    RUNF="$T/run/ghost-protocol-key/inst"
+}
+slot_ks() { gh_ks "$1" --github-slot "$SLOT" "${@:2}"; }   # key, then setup options
+SU="gp-key-inst-github-$SLOT@.service"; SS="gp-key-inst-github-$SLOT.socket"
+
+# A slot name that is not an organisation's in lower case, or that would leave
+# its paths, is refused before anything is written.
+# A unit kind, github-* or app would give the slot another unit's or file's
+# names; an empty name is not the first slot (that is the run without it).
+for bad in ../x a/b x/../y UPPER Mixed-Case a_b -a a- "a.b" "$(printf 'a%.0s' $(seq 40))" app \
+           channel buzz-mcp outbox git github github-x github-0xfoo sock conf pem json socket service path ""; do
+    setup; slot_settings
+    gh_ks "$GHKEY" --github-slot "$bad" --settings "$SETTINGS" --key-generate --github-settings "$GHS2" --github-public-text "$RULES2" --apply
+    check "--github-slot '$bad': refused (exit 2)" rc_is 2
+    check "--github-slot '$bad': says why" out_has '--github-slot (must be a GitHub organisation.s name in lower case|cannot be|needs an organisation.s name)'
+    check "--github-slot '$bad': nothing written" nothing_written
+done
+t_env "$SETUP" --help >"$OUT" 2>&1; RC=$?
+check "--help lists --github-slot" out_has '--github-slot <name>'
+setup
+ks --github-slot
+check "usage: --github-slot with no value (exit 2)" rc_is 2
+
+# A named slot on a new instance, with no first slot: its own two units and
+# none of the first slot's names.
+setup; slot_settings
+slot_ks "$GHKEY2" --settings "$SETTINGS" --key-generate --github-settings "$GHS2" --github-public-text "$RULES2" --apply
+check "slot alone: exit 0" rc_is 0
+check "slot alone: ten units, the slot's two among them" sh -c "[ \"\$(find '$UNITS' -maxdepth 1 -name 'gp-key-inst-*' ! -name '*.d' | grep -c .)\" = 10 ] && [ -f '$UNITS/$SS' ] && [ -f '$UNITS/$SU' ]"
+check "slot alone: none of the first slot's files or units" sh -c "[ ! -e '$ETC_GP/github-app.pem' ] && [ ! -e '$ETC_GP/github.conf' ] && [ ! -e '$ETC_GP/public-text.json' ] && [ ! -e '$UNITS/gp-key-inst-github.socket' ] && [ ! -e '$UNITS/gp-key-inst-github@.service' ]"
+check "slot alone: its key, 0400" sh -c "[ \"\$(cat '$SPEM')\" = '$GHKEY2' ] && [ \"\$(stat -c %a '$SPEM')\" = 400 ]"
+check "slot alone: its socket enabled and started" sh -c "[ -f '$T/state/keyunit.$SS.enabled' ] && [ -f '$T/state/keyunit.$SS.active' ]"
+check "slot alone: the client asked for the slot's socket, as the agent user" grep -q "^runuser agent env -i PATH=/usr/bin:/bin .* $OPT/$(cat "$ETC_GP/commit")/adapters/buzz/src/github-review.mjs --socket $RUNF --slot $SLOT fingerprint\$" "$T/state/calls"
+check "slot alone: GitHub asked for the slot's App" grep -qx "node ghprobe app slot $SLOT" "$T/state/calls"
+check "slot alone: recorded" out_has 'OK +github +the GitHub socket answered as agent, and GitHub knows the key'
+
+# A second slot beside the first, on an instance that runs.
+setup; slot_settings
+install_both
+mkdir -p "$T/first"
+for f in "$ETC_GP/github-app.pem" "$ETC_GP/github.conf" "$ETC_GP/public-text.json" "$UNITS/gp-key-inst-github.socket" "$UNITS/gp-key-inst-github@.service"; do
+    cp -p "$f" "$T/first/"
+done
+first_same() {   # the first slot's files and units, byte for byte as they were
+    local f
+    for f in github-app.pem github.conf public-text.json; do cmp -s "$T/first/$f" "$ETC_GP/$f" || return 1; done
+    for f in gp-key-inst-github.socket gp-key-inst-github@.service; do cmp -s "$T/first/$f" "$UNITS/$f" || return 1; done
+}
+unit_loaded; touch "$T/state/unit-inst.service.active"
+: >"$T/state/calls"
+slot_ks "$GHKEY2" --github-settings "$GHS2" --github-public-text "$RULES2" --apply
+check "second slot: exit 0" rc_is 0
+check "second slot: twelve units" [ "$(units_n)" = 12 ]
+check "second slot: its key, 0400, from stdin" sh -c "[ \"\$(cat '$SPEM')\" = '$GHKEY2' ] && [ \"\$(stat -c %a '$SPEM')\" = 400 ]"
+check "second slot: written by the root-owned copy's code" grep -qx 'node ghkey write' "$T/state/calls"
+check "second slot: neither key printed" sh -c "! grep -qE '$GHKEY|$GHKEY2' '$OUT'"
+check "second slot: its fingerprint printed" out_has "the GitHub App key's fingerprint: $(fp_of "$SPEM")"
+check "second slot: its settings, 0644, naming its own rules file" sh -c "[ \"\$(stat -c %a '$SCONF')\" = 644 ] && [ \"\$(grep -v '^#' '$SCONF')\" = \"\$(printf 'GITHUB_APP_CLIENT_ID=Iv23liExample0043\nGITHUB_REVIEW_REPOS=5150:$SLOT/plugin\nGITHUB_REVIEW_OWN_LOGINS=$SLOT-bot[bot]\nGITHUB_REVIEW_OWN_EMAILS=31337+$SLOT-bot[bot]@users.noreply.github.com\nGITHUB_REVIEW_ALLOW_COMMENT=0\nGITHUB_REVIEW_PUBLIC_TEXT_FILE=$SRULES')\" ]"
+check "second slot: its settings say whose they are and where its key is" sh -c "grep -q '^# github-$SLOT.conf: the GitHub App slot $SLOT of ' '$SCONF' && grep -q '^# github-app-$SLOT.pem beside it' '$SCONF'"
+check "second slot: its rules, 0644, the file given" sh -c "[ \"\$(stat -c %a '$SRULES')\" = 644 ] && cmp -s '$RULES2' '$SRULES'"
+check "second slot: its socket at its own name" grep -qx "ListenStream=$RUNF/github-$SLOT.sock" "$UNITS/$SS"
+check "second slot: its unit runs as the one GitHub App key user" sh -c "grep -qx 'User=gp-gh-inst' '$UNITS/$SU' && grep -qx 'Group=gp-gh-inst' '$UNITS/$SU'"
+check "second slot: its unit is handed its own key and settings only" sh -c "grep -qx 'OpenFile=$SPEM:github-app-key:read-only' '$UNITS/$SU' && grep -qx 'EnvironmentFile=$SCONF' '$UNITS/$SU' && ! grep -v '^#' '$UNITS/$SU' | grep -qE 'github-app\\.pem|/github\\.conf|buzz-key'"
+check "second slot: its units are the first slot's but for the slot's name" sh -c "sed 's/-$SLOT//g' '$UNITS/$SU' | cmp -s - '$UNITS/gp-key-inst-github@.service' && sed 's/-$SLOT//g' '$UNITS/$SS' | cmp -s - '$UNITS/gp-key-inst-github.socket'"
+check "second slot: no placeholder left" sh -c "! grep -q '@[A-Z_]*@' '$UNITS/$SU' '$UNITS/$SS'"
+check "second slot: its socket enabled and started" sh -c "[ -f '$T/state/keyunit.$SS.enabled' ] && [ -f '$T/state/keyunit.$SS.active' ]"
+check "second slot: its units read as systemd loads them" sh -c "grep -qx 'systemctl cat gp-key-inst-github-$SLOT@$I.service' '$T/state/calls' && grep -qx 'systemctl cat $SS' '$T/state/calls'"
+for u in agent gp-key-inst gp-gh-inst; do
+    check "second slot: asked as $u whether it reads either App key" sh -c "grep -qx 'runuser $u test -r $SPEM' '$T/state/calls' && grep -qx 'runuser $u test -r $ETC_GP/github-app.pem' '$T/state/calls'"
+done
+check "second slot: asked whether the agent user writes its settings or rules" sh -c "grep -qx 'runuser agent test -w $SCONF' '$T/state/calls' && grep -qx 'runuser agent test -w $SRULES' '$T/state/calls'"
+check "second slot: its socket asked, by --slot, as the agent user" grep -q "^runuser agent env -i PATH=/usr/bin:/bin .* --socket $RUNF --slot $SLOT fingerprint\$" "$T/state/calls"
+check "second slot: then GitHub, for the slot's App" grep -qx "node ghprobe app slot $SLOT" "$T/state/calls"
+check "second slot: the answer comes from the slot's socket, with its key's fingerprint" out_has "github-$SLOT.sock: fingerprint $(fp_of "$SPEM")"
+check "second slot: says it is the slot's" out_has "the GitHub App slot $SLOT: on \\(1 repo\\(s\\) on its allowlist\\)"
+check "second slot: no user made (the GitHub App key's user is there)" not_called useradd
+check "second slot: the first slot's files and units as they were" first_same
+check "second slot: only its own socket started again" sh -c "grep -qxF 'systemctl stop-pattern gp-key-inst-github-$SLOT@*.service' '$T/state/calls' && ! grep -qxF 'systemctl stop-pattern gp-key-inst-github@*.service' '$T/state/calls' && ! grep -qE '^systemctl (start: |stop |restart |disable )gp-key-inst-github\\.socket' '$T/state/calls' && [ -f '$T/state/keyunit.gp-key-inst-github.socket.active' ]"
+check "second slot: the session not restarted" [ ! -e "$T/state/unit-inst.service.restarts" ]
+check "second slot: says the session runs on" out_has 'DONE +restart +the GitHub socket started again at [0-9a-f]+; the session runs on'
+
+# Again, for the first slot and for the second: nothing changed.
+: >"$T/state/calls"
+ks --apply
+check "again, the first slot: exit 0" rc_is 0
+check "again, the first slot: nothing changed" out_has 'OK +keyservice +nothing changed'
+check "again, the first slot: still twelve units" [ "$(units_n)" = 12 ]
+check "again, the first slot: its own socket asked" grep -qx 'node ghprobe fingerprint' "$T/state/calls"
+check "again, the first slot: the second slot's socket asked too, and GitHub for its App" sh -c "grep -qx 'node ghprobe fingerprint slot $SLOT' '$T/state/calls' && grep -qx 'node ghprobe app slot $SLOT' '$T/state/calls'"
+check "again, the first slot: the second slot's key read back from its own file, not written" sh -c "grep -c '^node ghkey fingerprint\$' '$T/state/calls' | grep -qx 2 && ! grep -qE '^node ghkey (write|replace)' '$T/state/calls'"
+check "again, the first slot: the second slot's answer recorded" out_has "OK +github +the slot $SLOT: its socket answered as agent, and GitHub knows its key \\($(fp_of "$SPEM")\\) as the configured App"
+: >"$T/state/calls"
+ks --github-slot "$SLOT" --apply
+check "again, the second slot: exit 0" rc_is 0
+check "again, the second slot: nothing changed" out_has 'OK +keyservice +nothing changed'
+check "again, the second slot: its key read back from its own file, not written" sh -c "grep -qx 'node ghkey fingerprint' '$T/state/calls' && ! grep -qE '^node ghkey (write|replace)' '$T/state/calls'"
+check "again, the second slot: its socket asked" grep -qx "node ghprobe fingerprint slot $SLOT" "$T/state/calls"
+check "again, the second slot: the first slot's socket asked too" sh -c "grep -qx 'node ghprobe fingerprint' '$T/state/calls' && grep -qx 'node ghprobe app' '$T/state/calls'"
+check "again, the second slot: the first slot's answer recorded" out_has "OK +github +the slot \\(the first\\): its socket answered as agent"
+check "again: the first slot as it was" first_same
+
+# A key per slot: a second key for the slot is refused like the first slot's,
+# and swapped on purpose it changes only the slot's.
+slot_ks "$GHKEY" --apply
+check "a second key for the slot: refused (exit 1)" rc_is 1
+check "a second key for the slot: says how to swap it" out_has 'replaced only on purpose: add --replace-github-app-key'
+check "a second key for the slot: its key stays" sh -c "[ \"\$(cat '$SPEM')\" = '$GHKEY2' ]"
+: >"$T/state/calls"
+slot_ks "$GHKEY3" --replace-github-app-key --apply
+check "the slot's key swapped: exit 0" rc_is 0
+check "the slot's key swapped: the new key in its file, 0400" sh -c "[ \"\$(cat '$SPEM')\" = '$GHKEY3' ] && [ \"\$(stat -c %a '$SPEM')\" = 400 ]"
+check "the slot's key swapped: the first slot as it was" first_same
+check "the slot's key swapped: only its socket started again" sh -c "grep -qxF 'systemctl stop-pattern gp-key-inst-github-$SLOT@*.service' '$T/state/calls' && ! grep -qxF 'systemctl stop-pattern gp-key-inst-github@*.service' '$T/state/calls'"
+
+# The client, for real: gp-github-review with this machine's node, against a
+# stand-in on each socket the setup's units listen on. A review goes to the
+# slot named like the repo's owner, in any case, else to the first; --slot
+# names one; a --slot that is not a name asks nothing.
+REAL_NODE=""
+for d in /usr/bin /bin /usr/local/bin; do
+    if [ -x "$d/node" ] && [ "$("$d/node" -p 'process.versions.node.split(".")[0]' 2>/dev/null)" -ge 22 ] 2>/dev/null; then REAL_NODE="$d/node"; break; fi
+done
+if [ -z "$REAL_NODE" ]; then
+    echo "SKIP  the client's choice of slot, for real (no node 22 or later in /usr/bin, /bin or /usr/local/bin; adapters/buzz/test/github-review.test.mjs covers it)"
+else
+    mkdir -p "$RUNF"
+    # The socket names as the units have them, in the folder the client is given.
+    SOCKS="$(sed -n 's/^ListenStream=//p' "$UNITS/gp-key-inst-github.socket" "$UNITS/$SS")"
+    SOCK_NAMES=()
+    while IFS= read -r p; do SOCK_NAMES+=("${p##*/}"); done <<<"$SOCKS"
+    # And a socket whose name is not a slot's (GitHub has no _ in a name): never chosen by an owner.
+    SOCK_NAMES+=(github-a_b.sock)
+    check "client: the units listen in the client's folder" sh -c "[ \"\$(printf '%s\n' '$SOCKS' | xargs -n1 dirname | sort -u)\" = '$RUNF' ] && [ \"\$(printf '%s\n' '$SOCKS' | grep -c .)\" = 2 ]"
+    # Bound and reached by name inside the folder (cd, --socket .): a socket's
+    # path may be at most 107 bytes, and the test's folder can be deep.
+    (cd "$RUNF" && exec python3 -I -c '
+import json, os, selectors, socket, sys
+log, names = sys.argv[1], sys.argv[2:]
+sel = selectors.DefaultSelector()
+for n in names:
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(n)
+    s.listen(4)
+    sel.register(s, selectors.EVENT_READ, n)
+open(log + ".ready", "w").close()
+while True:
+    for key, _ in sel.select():
+        c, _ = key.fileobj.accept()
+        c.settimeout(10)
+        buf = b""
+        while b"\n" not in buf:
+            d = c.recv(65536)
+            if not d:
+                break
+            buf += d
+        req = json.loads(buf.split(b"\n")[0])
+        with open(log, "a") as f:
+            f.write("%s %s %s\n" % (key.data, req.get("action"), req.get("repo", "-")))
+        a = {"ok": True, "action": "review", "review": {"state": "APPROVED"}} if req.get("action") == "review" else {"ok": True, "action": req.get("action"), "fingerprint": "SHA256:" + key.data}
+        c.sendall((json.dumps(a) + "\n").encode())
+        c.close()
+' "$T/asked" "${SOCK_NAMES[@]}") >"$T/sockets.log" 2>&1 &
+    SOCK_PID=$!
+    for _ in $(seq 100); do [ -e "$T/asked.ready" ] && break; sleep 0.1; done
+    : >"$T/asked"
+    SHA="$(printf '%040d' 0 | tr 0 a)"
+    client() {   # gp-github-review options...
+        (cd "$RUNF" && env -i PATH=/usr/bin:/bin HOME=/nonexistent "$REAL_NODE" "$GPF/tools/github-review/gp-github-review" --socket . "$@") >"$OUT" 2>&1
+        RC=$?
+    }
+    client review "$SLOT/plugin" 7 "$SHA" APPROVE
+    check "client: a review of the slot's owner goes to the slot" sh -c "[ $RC = 0 ] && grep -q '^posted: APPROVED on $SLOT/plugin#7' '$OUT'"
+    check "client: ... on the slot's socket" sh -c "[ \"\$(cat '$T/asked')\" = 'github-$SLOT.sock review $SLOT/plugin' ]"
+    : >"$T/asked"
+    client review "0xFoo/plugin" 7 "$SHA" APPROVE
+    check "client: the owner in another case: the slot" sh -c "[ $RC = 0 ] && [ \"\$(cat '$T/asked')\" = 'github-$SLOT.sock review 0xFoo/plugin' ]"
+    : >"$T/asked"
+    client review example-org/review-target 7 "$SHA" APPROVE
+    check "client: another owner: the first slot" sh -c "[ $RC = 0 ] && [ \"\$(cat '$T/asked')\" = 'github.sock review example-org/review-target' ]"
+    : >"$T/asked"
+    client --slot "$SLOT" review example-org/review-target 7 "$SHA" APPROVE
+    check "client: --slot wins over the owner's" sh -c "[ $RC = 0 ] && [ \"\$(cat '$T/asked')\" = 'github-$SLOT.sock review example-org/review-target' ]"
+    : >"$T/asked"
+    client review a_b/plugin 7 "$SHA" APPROVE
+    check "client: an owner whose name is not a slot's: the first slot, even with a socket of that name" sh -c "[ $RC = 0 ] && [ \"\$(cat '$T/asked')\" = 'github.sock review a_b/plugin' ]"
+    : >"$T/asked"
+    client fingerprint
+    check "client: fingerprint, with no --slot: the first slot" sh -c "[ $RC = 0 ] && [ \"\$(cat '$OUT')\" = 'fingerprint SHA256:github.sock' ]"
+    client --slot "$SLOT" fingerprint
+    check "client: fingerprint --slot: the slot's" sh -c "[ $RC = 0 ] && [ \"\$(cat '$OUT')\" = 'fingerprint SHA256:github-$SLOT.sock' ]"
+    : >"$T/asked"
+    for bad in ../x ../github-$SLOT a/b UPPER -a a- ""; do
+        client --slot "$bad" fingerprint
+        check "client: --slot '$bad': refused (exit 2)" sh -c "[ $RC = 2 ] && grep -q -- '--slot is an organisation.s name in lower case' '$OUT'"
+    done
+    client review "../github-$SLOT/plugin" 7 "$SHA" APPROVE
+    check "client: an owner that would leave the folder is never a slot" sh -c "[ ! -s '$T/asked' ] || ! grep -q '^github-$SLOT.sock ' '$T/asked'"
+    check "client: a --slot that is not a name asks nothing" sh -c "! grep -q 'fingerprint' '$T/asked'"
+    kill "$SOCK_PID" 2>/dev/null; wait "$SOCK_PID" 2>/dev/null
+fi
+
+# A file in the instance's folder that is named like a slot's and is not one
+# is a problem, not a file to skip.
+for stray in github-BAD.conf github-app.conf github-app-a_b.pem public-text-..json github-channel.conf github-app-github-x.pem public-text-git.json github-sock.conf; do
+    setup
+    install_both
+    : >"$ETC_GP/$stray"
+    ks --apply
+    check "a file named like a slot's, $stray: refused (exit 1)" rc_is 1
+    check "a file named like a slot's, $stray: says so" out_has "$stray is named like a GitHub App slot's file"
+done
+
+# A slot that is half there (its key, settings or rules gone) fails every
+# run: one for another slot, and one for itself.
+half_world() {   # key|settings|rules|first-key: setup with both slots, then that file gone
+    setup; slot_settings
+    install_both
+    slot_ks "$GHKEY2" --github-settings "$GHS2" --github-public-text "$RULES2" --apply
+    case "$1" in
+        key) rm -f "$SPEM" ;;
+        settings) rm -f "$SCONF" ;;
+        rules) rm -f "$SRULES" ;;
+        first-key) rm -f "$ETC_GP/github-app.pem" ;;
+    esac
+    : >"$T/state/calls"
+}
+for f in key settings rules; do
+    case "$f" in
+        key) why="no GitHub App key at .*/github-app-$SLOT.pem" ;;
+        settings) why="no GitHub settings at .*/github-$SLOT.conf" ;;
+        *) why="no public-text rules at .*/public-text-$SLOT.json" ;;
+    esac
+    half_world "$f"
+    ks --apply
+    check "the slot's $f gone, a run for the first slot: refused (exit 1)" rc_is 1
+    check "the slot's $f gone, a run for the first slot: says the slot is half there" out_has "the GitHub App slot $SLOT is half there: $why"
+    check "the slot's $f gone, a run for the first slot: nothing restarted" sh -c "! grep -q '^systemctl stop' '$T/state/calls'"
+    ks --github-slot "$SLOT" --apply
+    check "the slot's $f gone, a run for the slot: refused (exit 1)" rc_is 1
+    check "the slot's $f gone, a run for the slot: says why" out_has "$(printf '%s' "$why" | sed 's/ at .*//')"
+done
+half_world first-key
+ks --github-slot "$SLOT" --apply
+check "the first slot's key gone, a run for the second slot: refused (exit 1)" rc_is 1
+check "the first slot's key gone, a run for the second slot: says the first slot is half there" out_has "the first GitHub App slot is half there: no GitHub App key at .*/github-app.pem"
+# An instance whose only slot is named, run without --github-slot.
+setup; slot_settings
+slot_ks "$GHKEY2" --settings "$SETTINGS" --key-generate --github-settings "$GHS2" --github-public-text "$RULES2" --apply
+rm -f "$SPEM"
+ks --apply
+check "named slot only, its key gone, a run without --github-slot: refused (exit 1)" rc_is 1
+check "named slot only, its key gone: says the slot is half there" out_has "the GitHub App slot $SLOT is half there: no GitHub App key"
+
+# The other slot's last check reads its own settings: a slot whose own logins
+# do not name its App fails a run for the first slot too.
+setup; slot_settings
+install_both
+slot_ks "$GHKEY2" --github-settings "$GHS2" --github-public-text "$RULES2" --apply
+sed -i "s/^GITHUB_REVIEW_OWN_LOGINS=.*/GITHUB_REVIEW_OWN_LOGINS=other-bot[bot]/" "$SCONF"
+ks --apply
+check "the slot's own logins miss its App, a run for the first slot: FAIL (exit 1)" rc_is 1
+check "the slot's own logins miss its App: says so, for that slot" out_has "FAIL +github +the slot $SLOT: GitHub knows this key as the App $SLOT-bot, whose bot login is $SLOT-bot.bot., and GITHUB_REVIEW_OWN_LOGINS does not name it"
+check "the slot's own logins miss its App: the first slot's own check passed" out_has 'OK +github +the GitHub socket answered as agent, and GitHub knows the key'
+
+# An update moves every slot's units, and ends every slot's connections.
+setup; slot_settings
+install_both
+slot_ks "$GHKEY2" --github-settings "$GHS2" --github-public-text "$RULES2" --apply
+unit_loaded; touch "$T/state/unit-inst.service.active"
+C2="$(next_commit slots)"
+: >"$T/state/calls"
+ks --update --apply
+check "update, two slots: exit 0" rc_is 0
+check "update, two slots: both GitHub units run the new copy" sh -c "grep -qx 'ExecStart=$OPT/$C2/bin/node --disable-sigusr1 $OPT/$C2/adapters/buzz/src/github-review.mjs serve' '$UNITS/gp-key-inst-github@.service' && grep -qx 'ExecStart=$OPT/$C2/bin/node --disable-sigusr1 $OPT/$C2/adapters/buzz/src/github-review.mjs serve' '$UNITS/$SU'"
+check "update, two slots: both slots' connections ended" sh -c "grep -qxF 'systemctl stop-pattern gp-key-inst-github@*.service' '$T/state/calls' && grep -qxF 'systemctl stop-pattern gp-key-inst-github-$SLOT@*.service' '$T/state/calls'"
+check "update, two slots: both GitHub sockets started again" sh -c "grep -qx 'systemctl start: gp-key-inst-github.socket in place' '$T/state/calls' && grep -qx 'systemctl start: $SS in place' '$T/state/calls'"
+check "update, two slots: both slots' sockets asked after" sh -c "grep -qx 'node ghprobe fingerprint' '$T/state/calls' && grep -qx 'node ghprobe fingerprint slot $SLOT' '$T/state/calls'"
+check "update, two slots: both keys kept" sh -c "[ \"\$(cat '$ETC_GP/github-app.pem')\" = '$GHKEY' ] && [ \"\$(cat '$SPEM')\" = '$GHKEY2' ] && ! grep -qE '^node ghkey (write|replace)' '$T/state/calls'"
+git -C "$GPF" reset -q --hard "$C1"
+
+# A rollback past the slots' start is refused for a named slot too, also
+# when the instance has no first slot.
+git -C "$GPF" rm -q adapters/buzz/src/github-review.mjs && git -C "$GPF" commit -q -m "no github code"
+C0="$(git -C "$GPF" rev-parse HEAD)"
+setup; slot_settings
+install_ks --commit "$C0"
+ks --update --commit "$C1" --apply
+slot_ks "$GHKEY2" --github-settings "$GHS2" --github-public-text "$RULES2" --commit "$C1" --apply
+check "named slot only, added at C1: exit 0" rc_is 0
+ks --rollback --apply
+check "named slot only: a rollback past its start is refused (exit 1)" rc_is 1
+check "named slot only: says why" out_has "commit $C0 has no GitHub review code"
+check "named slot only: still at C1" grep -qx "$C1" "$ETC_GP/commit"
+git -C "$GPF" reset -q --hard "$C1"
 
 finish_tests
