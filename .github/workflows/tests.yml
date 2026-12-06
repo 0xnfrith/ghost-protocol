@@ -119,7 +119,7 @@ jobs:
     name: evals
     needs: changes
     if: ${{ needs.changes.outputs.evals == 'true' }}
-    # actions: read lets evals/ci/run tell whether the GitHub run that made another CI eval's VM has finished.
+    # actions: read lets evals/ci/run tell whether the evals job of the GitHub run that made another CI eval's VM has finished.
     permissions:
       contents: read
       actions: read

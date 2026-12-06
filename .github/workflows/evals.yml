@@ -66,7 +66,7 @@ jobs:
     runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
     permissions:
       contents: read
-      actions: read # the status of the GitHub run that made another CI eval's VM (evals/ci/run)
+      actions: read # the status of the evals job of the GitHub run that made another CI eval's VM (evals/ci/run)
     # The job's clock starts when a runner takes it, so the wait for a free runner is not in it. What is: evals/ci/run's wait for
     # another CI eval (up to GP_EVAL_JOB_MINUTES below less 30 minutes, once evals/ci/run reads that variable; 30 until then), then
     # this one's run (22 to 28 minutes on GitHub's runners on 2026-11-17; most of it is the eval VMs' and the agent's time, which a
@@ -173,8 +173,8 @@ jobs:
           GP_EVAL_CI_RELEASE: ${{ inputs.release }}
           GP_EVAL_CI_RELEASE_VERSION: ${{ inputs.version }}
           GP_EVAL_CI_IMAGE: ${{ inputs.image }}
-          # The job's own token, read-only: evals/ci/run asks the API whether the run that made another CI eval's VM has
-          # finished, so that a VM a teardown left does not hold up every eval after it.
+          # The job's own token, read-only: evals/ci/run asks the API whether the evals job of the run that made another CI
+          # eval's VM has finished, so that a VM a teardown left does not hold up every eval after it.
           GP_EVAL_GITHUB_TOKEN: ${{ github.token }}
           # The job's time limit, as above: evals/ci/run waits for another CI eval up to this less 30 minutes.
           GP_EVAL_JOB_MINUTES: 120
