@@ -1,6 +1,10 @@
 # The tests that live beside what they test, found by name, so that a new one needs no change under .github/:
 #   - every tools/<name>/test that is a file (a tools/<name>/test/ folder has a workflow of its own and is left alone);
 #   - docker/test.
+# They run as two legs of one matrix, each on a runner of its own, so they go at once when two runners are free: the tools'
+# tests in one, docker/test in the other. Each took about 6 minutes on a self-hosted runner (2026-12-02), so one after the other
+# was about 12. The caller's tool-tests job passes only when both legs pass, and all-tests reads that job, so the split changes
+# no check that is required.
 # Each one runs from the root of the repository, on Linux, with node 22, python3, jq, shellcheck, git and Docker on the PATH, and
 # passes by exiting 0. A test that is there but not executable fails. No secrets, and no network unless the test fetches what it
 # builds from (docker/test builds the image). None found is a pass, with a notice.
@@ -20,11 +24,21 @@ permissions:
 
 jobs:
   tool-tests:
+    name: tool-tests (${{ matrix.tests }})
+    strategy:
+      # Both legs always finish, so a failure in one does not hide the result of the other.
+      fail-fast: false
+      matrix:
+        include:
+          - tests: tools
+            paths: tools/*/test
+          - tests: docker
+            paths: docker/test
     # GitHub's runner, unless the repository variable GP_CI_RUNS_ON names other runner labels as JSON (see install-test.yml).
     # The way back is to delete the variable.
     runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
-    # About 6 minutes on GitHub's runners (2026-11-17); a self-hosted runner may be several times slower, so 60. On a runner
-    # without pwsh, docker/test skips its parse check of docker/get.ps1.
+    # About 6 minutes for each leg on a self-hosted runner (2026-12-02); a slower runner has room, so 60. On a runner without
+    # pwsh, docker/test skips its parse check of docker/get.ps1.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,11 +71,16 @@ jobs:
         run: |
           node --version; python3 --version; jq --version; git --version; docker --version
           shellcheck --version | sed -n 2p
-      - name: every tools/*/test and docker/test
+      - name: every ${{ matrix.paths }}
+        env:
+          TOOL_TESTS_PATHS: ${{ matrix.paths }}
         run: |
           set -euo pipefail
+          # A glob (tools/*/test) or one path (docker/test), expanded below on purpose; not passed on to the tests.
+          paths=$TOOL_TESTS_PATHS
+          unset TOOL_TESTS_PATHS
           ran=() failed=()
-          for t in tools/*/test docker/test; do
+          for t in $paths; do
             [ -f "$t" ] || continue
             ran+=("$t")
             if [ ! -x "$t" ]; then
@@ -76,15 +95,15 @@ jobs:
             if [ "$rc" -eq 0 ]; then echo "PASS  $t"; else echo "::error file=$t::$t failed (exit $rc)"; failed+=("$t"); fi
           done
           {
-            echo "### tool-tests"
+            echo "### tool-tests ($paths)"
             echo
-            if [ ${#ran[@]} -eq 0 ]; then echo "No tools/*/test or docker/test in this tree: nothing to run."; fi
+            if [ ${#ran[@]} -eq 0 ]; then echo "No $paths in this tree: nothing to run."; fi
             for t in "${ran[@]}"; do
               case " ${failed[*]} " in *" $t "*) echo "- $t: failed" ;; *) echo "- $t: passed" ;; esac
             done
           } >>"$GITHUB_STEP_SUMMARY"
           if [ ${#ran[@]} -eq 0 ]; then
-            echo "::notice::No tools/*/test or docker/test in this tree: nothing to run."
+            echo "::notice::No $paths in this tree: nothing to run."
             exit 0
           fi
           [ ${#failed[@]} -eq 0 ]
