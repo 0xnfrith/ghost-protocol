@@ -27,4 +27,7 @@ persona/
 statusline/
 tools/
 !tools/staging-image/
+# The eval token's renewal belongs to the internal repository's own CI (it holds credentials the public repository has no use for).
+!.github/workflows/eval-token-renew.yml
+!tools/eval-token-renew/
 .dockerignore
