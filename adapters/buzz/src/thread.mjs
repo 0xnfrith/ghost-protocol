@@ -47,6 +47,7 @@ import {
   setting,
 } from "./config.mjs";
 import { KIND_MESSAGE, threadOf } from "./relay.mjs";
+import { describeRefusal, RelaySocket } from "./socket.mjs";
 
 const KIND_AUTH = 22242;
 const AUTH_WAIT_MS = 3000;
@@ -172,7 +173,7 @@ async function main() {
   let retried = false;
   let waitingForLogin = false;
 
-  const ws = new WebSocket(url);
+  const ws = new RelaySocket(url, { secret });
   const deadline = setTimeout(() => quit(1, `no answer from the relay within ${limitMs} ms`), limitMs);
   let authTimer = null;
 
@@ -255,6 +256,6 @@ async function main() {
       quit(1, `the relay refused the request: ${reason}`);
     }
   };
-  ws.onerror = () => quit(1, "could not reach the relay");
+  ws.onerror = (e) => quit(1, e?.refused ? `the relay refused the connection (${describeRefusal(e.refused)})` : "could not reach the relay");
   ws.onclose = (event) => quit(1, `the relay closed the connection (code ${event?.code ?? "unknown"})`);
 }

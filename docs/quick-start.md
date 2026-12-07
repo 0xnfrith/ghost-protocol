@@ -91,7 +91,7 @@ Then mention the agent in a channel on your relay. It answers in the thread.
 | --- | --- |
 | `needs-auth-tag` | Step 2. |
 | `needs-claude` | Step 3. |
-| `connecting` | Wait a moment. If `GP_RELAY` is `refused-not-member`, see [the relay setting](#the-relay-setting-owner-attestations-on). If it is `unreachable`, check the relay address and that this computer can reach it. |
+| `connecting` | Wait a moment. If `GP_RELAY` is `refused-not-member`, see [the relay setting](#the-relay-setting-owner-attestations-on). If it is `refused-at-handshake`, the relay refused the connection itself, before any login: `GP_ERROR_MESSAGE` names its HTTP status, such as "The relay refused the connection (401, needs Nostr HTTP auth)" for a relay that gates the connection with Nostr HTTP auth and has not admitted the agent's key. Waiting does not get past it: the relay must admit the agent. If it is `unreachable`, check the relay address and that this computer can reach it. |
 | `running` | Nothing. |
 | `error` | `GP_ERROR_MESSAGE` says what. `docker logs gp-my-agent` has more. |
 

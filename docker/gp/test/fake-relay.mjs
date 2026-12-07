@@ -4,8 +4,17 @@
 //     then sends its challenge) | "no-events" (takes the login, refuses every event)
 // An EVENT is answered with OK: true after an accepted login (or with no login
 // in "silent").
+// gate (the second argument): how the WebSocket upgrade itself is answered.
+//   undefined   taken (101)
+//   "nostr"     401 with `www-authenticate: Nostr` unless the upgrade has a
+//               valid NIP-98 Authorization (kind 27235, GET, the relay's own
+//               address), then taken; `admits` limits the keys it takes
+//   a number    that status in place of the upgrade, with no header
+// `upgrades` records each upgrade: whether it had an Authorization, and its
+// signer when valid.
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
+import { verifyEvent } from "nostr-tools/pure";
 
 function frame(text) {
   const p = Buffer.from(text);
@@ -34,10 +43,35 @@ function* frames(buf) {
   }
 }
 
-export async function startFakeRelay(mode) {
+/** The signer of a valid NIP-98 upgrade to `url`, or null. */
+function upgradeSigner(req, url) {
+  try {
+    const auth = String(req.headers.authorization ?? "");
+    if (!auth.startsWith("Nostr ")) return null;
+    const ev = JSON.parse(Buffer.from(auth.slice(6), "base64").toString("utf8"));
+    const tag = (n) => ev.tags.find((t) => t[0] === n)?.[1];
+    const ok = ev.kind === 27235 && verifyEvent(ev) && Math.abs(ev.created_at - Date.now() / 1000) < 60 && tag("method") === "GET" && new URL(tag("u")).href === new URL(req.url, url).href;
+    return ok ? ev.pubkey : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function startFakeRelay(mode, { gate, admits } = {}) {
   const seen = [];
+  const upgrades = [];
   const server = createServer();
+  let url;
   server.on("upgrade", (req, sock) => {
+    if (gate !== undefined) {
+      const signer = gate === "nostr" ? upgradeSigner(req, url) : null;
+      upgrades.push({ authorization: req.headers.authorization !== undefined, signer });
+      const status = gate === "nostr" ? (signer && (!admits || admits.includes(signer)) ? 101 : 401) : gate;
+      if (status !== 101) {
+        sock.end(`HTTP/1.1 ${status} Refused\r\n${gate === "nostr" ? "WWW-Authenticate: Nostr\r\n" : ""}Content-Length: 0\r\nConnection: close\r\n\r\n`);
+        return;
+      }
+    }
     const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
     sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     if (mode !== "silent" && mode !== "late") sock.write(frame(JSON.stringify(["AUTH", "challenge-1"])));
@@ -71,6 +105,6 @@ export async function startFakeRelay(mode) {
     sock.on("error", () => {});
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const url = `ws://127.0.0.1:${server.address().port}`;
-  return { url, seen, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
+  url = `ws://127.0.0.1:${server.address().port}`;
+  return { url, seen, upgrades, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
 }

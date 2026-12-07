@@ -6,7 +6,6 @@
 //   gp hosted report <status>  online, error, stopping, busy or idle (POST /v1/machine/status)
 // The agent's key is kept in the volume the moment it arrives, before anything is checked, because it is given once. The token is read from the environment or from the boot
 // file (bootfile.mjs), sent once and never written; the file is removed once the service has answered. Nothing here prints the key, the token, a body the service sent or the pack's address.
-import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
@@ -67,13 +66,10 @@ export async function request(origin, method, path, { body, authorization, fetch
   }
 }
 
-// The NIP-98 `Authorization` of a request: kind 27235, the request's own URL and method, and the sha256 of the body when there is one.
+// The NIP-98 `Authorization` of a request: kind 27235, the request's own URL and method, and the sha256 of the body when there is one. The adapter's
+// one copy (src/nip98.mjs), which the relay connection's WebSocket upgrade signs with too.
 export async function nip98(secretHex, origin, method, path, body) {
-  const { finalizeEvent } = await import("nostr-tools/pure");
-  // The nonce keeps two requests of one second from being one event, which the service takes once only.
-  const tags = [["u", new URL(path, origin).href], ["method", method], ["nonce", randomBytes(8).toString("hex")], ...(body === undefined ? [] : [["payload", createHash("sha256").update(body).digest("hex")]])];
-  const event = finalizeEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags, content: "" }, Buffer.from(secretHex, "hex"));
-  return `Nostr ${Buffer.from(JSON.stringify(event)).toString("base64")}`;
+  return (await import(adapter("src/nip98.mjs"))).nip98(secretHex, origin, method, path, body);
 }
 
 /** The config's own checks. `owner` is the owner the first boot set, or null at the first boot. Returns the config as it is used. */

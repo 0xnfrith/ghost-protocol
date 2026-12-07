@@ -31,6 +31,7 @@
 // reason on stderr). stderr says why in fixed words or the relay's own
 // reason, never with the key or the text.
 import { finalizeEvent } from "nostr-tools/pure";
+import { describeRefusal, RelaySocket } from "./socket.mjs";
 import {
   ConfigError,
   parseAuthTag,
@@ -139,7 +140,8 @@ const message = finalizeEvent(
   secret,
 );
 
-const ws = new WebSocket(url);
+// The relay socket signs the upgrade too, for a relay that gates it with Nostr HTTP auth.
+const ws = new RelaySocket(url, { secret });
 let authId = null; // the login, once one is signed
 let authed = false; // the relay accepted it
 let published = false; // the message went out at least once
@@ -229,5 +231,5 @@ ws.onmessage = (frame) => {
     quit(3, `the relay refused the message: ${reason}`);
   }
 };
-ws.onerror = () => quit(1, "could not reach the relay");
+ws.onerror = (e) => quit(1, e?.refused ? `the relay refused the connection (${describeRefusal(e.refused)})` : "could not reach the relay");
 ws.onclose = (event) => quit(1, `the relay closed the connection (code ${event?.code ?? "unknown"})`);

@@ -23,6 +23,15 @@
 // in CONNECTING. A watchdog that lives as long as the listener schedules a
 // reconnect whenever there is no connection and none pending.
 //
+// Upgrade auth: the socket is src/socket.mjs's. A relay that answers the
+// upgrade with 401 and `www-authenticate: Nostr` gets it once more with a
+// NIP-98 `Authorization` signed by the same key. A relay that refuses the
+// upgrade (with the header or without) is logged by name, "the relay refused
+// the connection at the handshake (HTTP <status>, www-authenticate: <value>)",
+// which gp status reads; it is retried with the same backoff, which never
+// waits longer than BACKOFF_CEILING_MS, so a relay that admits the agent later
+// is joined within about a minute.
+//
 // Rooms: with an explicit list, those channels. With `*`, every channel the
 // agent's key belongs to, read from relay-signed rosters at start, on every
 // reconnect, at once when the relay notifies the agent that it was added to or
@@ -32,6 +41,7 @@
 // them live only to subscriptions scoped to that channel, so a new room's
 // roster never reaches the agent until it reads the list again.)
 import { finalizeEvent, verifyEvent } from "nostr-tools/pure";
+import { describeRefusal, isRefusal, needsNostrHttpAuth, RelaySocket } from "./socket.mjs";
 import { channelInfo, directPartners, KIND_GROUP_MEMBERS, KIND_GROUP_METADATA, memberships, roomsFor } from "./rooms.mjs";
 
 export const KIND_MESSAGE = 9;
@@ -57,6 +67,10 @@ const OPEN = 1;
 const LIVE_TIMEOUT_MS = 4 * QUERY_TIMEOUT_MS + AUTH_WAIT_MS;
 const HEX64 = /^[0-9a-f]{64}$/;
 const MAX_FUTURE_SECONDS = 600;
+// The longest wait between two tries, whatever BUZZ_BACKOFF_MAX_MS says: a
+// relay that starts to admit the agent (or comes back) is joined within this,
+// plus 20% jitter, never minutes later.
+export const BACKOFF_CEILING_MS = 60_000;
 
 /** A relay-supplied value as text, or "" when it is not a string. */
 const text = (value) => (typeof value === "string" ? value : "");
@@ -329,7 +343,7 @@ export class RelayListener {
    * @param {(err: Error) => void} o.onDeliveryError called when the session can no longer be written to
    * @param {(msg: string) => void} o.log
    * @param {number} o.backoffMs first reconnect delay; it doubles on each failed attempt
-   * @param {number} o.backoffMaxMs the longest reconnect delay (plus up to 20% jitter)
+   * @param {number} o.backoffMaxMs the longest reconnect delay (plus up to 20% jitter), at most BACKOFF_CEILING_MS
    * @param {number} o.heartbeatMs how often an open connection is probed, and the watchdog runs
    * @param {number} [o.connectTimeoutMs] how long a connection may take to open
    * @param {number} [o.liveTimeoutMs] how long an open connection may take to log in and catch up
@@ -362,12 +376,13 @@ export class RelayListener {
     this.log = o.log;
     this.catchupMaxAge = o.catchupMaxAge;
     this.backoffMs = o.backoffMs;
-    this.backoffMaxMs = o.backoffMaxMs;
+    this.backoffMaxMs = Math.min(o.backoffMaxMs, BACKOFF_CEILING_MS);
     this.heartbeatMs = o.heartbeatMs;
     this.connectTimeoutMs = o.connectTimeoutMs ?? 15_000;
     this.liveTimeoutMs = o.liveTimeoutMs ?? LIVE_TIMEOUT_MS;
     this.roomsRefreshMs = o.roomsRefreshMs ?? 60_000;
-    this.WebSocket = o.WebSocketImpl ?? globalThis.WebSocket;
+    // A test's own socket class, or the relay socket that can sign the upgrade.
+    this.WebSocket = o.WebSocketImpl ?? null;
     this.fetch = o.fetchImpl ?? globalThis.fetch;
     this.random = o.random ?? Math.random;
     this.attempt = 0;
@@ -406,7 +421,7 @@ export class RelayListener {
     if (this.stopped) return;
     let ws;
     try {
-      ws = new this.WebSocket(this.url);
+      ws = this.WebSocket ? new this.WebSocket(this.url) : new RelaySocket(this.url, { secret: this.secret });
     } catch {
       this.log("could not open a connection to the relay");
       this.scheduleReconnect();
@@ -451,9 +466,13 @@ export class RelayListener {
     };
     // An error always ends the connection. Before it opened, it is the only
     // event there will be: no `close` follows a failed handshake.
-    ws.onerror = () => {
+    ws.onerror = (e) => {
       if (ws !== this.ws) return;
-      this.lost(ws.readyState === CONNECTING ? "could not connect to the relay" : "connection error");
+      if (isRefusal(e?.refused)) {
+        const how = needsNostrHttpAuth(e.refused) ? (ws.httpAuth ? "; it refused the agent's Nostr HTTP auth" : "; it needs Nostr HTTP auth") : "";
+        this.lost(`the relay refused the connection at the handshake (${describeRefusal(e.refused)})${how}`);
+      } else if (e?.refused) this.lost(`could not connect to the relay (${describeRefusal(e.refused)})`);
+      else this.lost(ws.readyState === CONNECTING ? "could not connect to the relay" : "connection error");
     };
     ws.onclose = (event) => {
       if (ws !== this.ws) return;
@@ -1015,7 +1034,8 @@ export class RelayListener {
 
   /**
    * One pending reconnect at most: a later call replaces an earlier one. The
-   * delay doubles from backoffMs up to backoffMaxMs, with ±20% jitter, and
+   * delay doubles from backoffMs up to backoffMaxMs (never more than
+   * BACKOFF_CEILING_MS), with ±20% jitter, and
    * starts over after a connection completes its catch-up.
    */
   scheduleReconnect() {

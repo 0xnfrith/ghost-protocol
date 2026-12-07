@@ -10,8 +10,17 @@
 // never a bare tag, and digest is its sha256:<64 hex> (both null only for a
 // version a test put on offer without one).
 // state is needs-claude, needs-auth-tag, connecting, running, updating or error;
-// relay is connected, refused-not-member or unreachable; claude is active or
-// not-active. Without --json it prints the same as GP_<KEY> lines.
+// relay is connected, refused-not-member, refused-at-handshake or unreachable;
+// claude is active or not-active. Without --json it prints the same as
+// GP_<KEY> lines.
+//
+// refused-at-handshake: the relay answered the WebSocket upgrade with an HTTP
+// 4xx (as a relay that gates the upgrade with Nostr HTTP auth answers 401 and
+// `www-authenticate: Nostr`). Then error is {code: "relay-refused-at-handshake"}
+// and its message names the status and what the relay asks for, such as "The
+// relay refused the connection (401, needs Nostr HTTP auth)", read from the
+// status and the `www-authenticate` the channel logged (or the relay check
+// found). Waiting does not get past it: the relay must admit the agent.
 //
 // The relay result is the channel's own, from its log since the agent's last
 // start. When the channel has not said yet (no sign-in, or it is starting), it
@@ -52,17 +61,42 @@ export function imageVersion() {
   return process.env.GP_IMAGE_VERSION || read("/etc/gp-image-version") || "unknown";
 }
 
+// The channel's line for a refused upgrade (src/relay.mjs), with the status and the relay's www-authenticate.
+const HANDSHAKE_REFUSED = / buzz-channel: the relay refused the connection at the handshake \(HTTP (\d{3})(?:, www-authenticate: (.*?))?\)(?:;.*)?$/;
+
 /** The channel's last word on the relay since `since` (ISO time), or null. */
 export function relayFromLog(text, since = "") {
+  return relayLogResult(text, since).relay;
+}
+
+/** The same, with the refusal ({status, wwwAuthenticate}) when the last word is refused-at-handshake. */
+export function relayLogResult(text, since = "") {
   let last = null;
+  let refusal = null;
   for (const line of text.split("\n")) {
     if (since && line.slice(0, 19) < since.slice(0, 19)) continue;
-    if (/ buzz-channel: relay accepted AUTH$/.test(line)) last = "connected";
+    const refused = HANDSHAKE_REFUSED.exec(line);
+    if (refused) {
+      const status = Number(refused[1]);
+      if (status >= 400 && status < 500) {
+        last = "refused-at-handshake";
+        refusal = { status, wwwAuthenticate: refused[2] ?? "" };
+      } else last = "unreachable";
+      continue;
+    }
+    // A connection that caught up is in, with a NIP-42 login or with none (a relay that took the upgrade's Nostr HTTP auth may ask for none).
+    if (/ buzz-channel: (relay accepted AUTH|caught up: .*)$/.test(line)) last = "connected";
     else if (/ buzz-channel: relay refused AUTH/.test(line)) last = "refused-not-member";
     else if (/ buzz-channel: (could not open a connection|the connection did not open within)/.test(line)) last = "unreachable";
   }
-  return last;
+  return { relay: last, refusal: last === "refused-at-handshake" ? refusal : null };
 }
+
+/** What gp status says of a refused upgrade: the status, and what the relay asks for when it is Nostr HTTP auth. */
+export const handshakeRefusedMessage = (refusal) =>
+  /^\s*Nostr(?:$|[\s,])/i.test(refusal.wwwAuthenticate ?? "") && refusal.status === 401
+    ? "The relay refused the connection (401, needs Nostr HTTP auth)"
+    : `The relay refused the connection (${refusal.status})`;
 
 export function claudeActive(env = process.env) {
   if (read(L.token)) return true;
@@ -82,10 +116,11 @@ async function relayProbe(cfg, now) {
   const cached = readJson(L.relayCheck, null);
   const tagText = read(L.tag);
   // Kept for a minute for the same relay and the same tag: a new tag is tried at once.
-  if (cached && cached.url === cfg.relay_url && cached.tag === tagText && now - cached.at < 60000) return cached.relay;
+  if (cached && cached.url === cfg.relay_url && cached.tag === tagText && now - cached.at < 60000) return { relay: cached.relay, refusal: cached.refusal ?? null };
   const { parseSecretKey, relaySocketUrl } = await import(adapter("src/config.mjs"));
   const { relayCheck } = await import("./relaycheck.mjs");
   let relay = "unreachable";
+  let refusal = null;
   try {
     const secret = parseSecretKey(read(L.key));
     let tag;
@@ -94,17 +129,19 @@ async function relayProbe(cfg, now) {
     } catch {
       tag = undefined;
     }
-    relay = (await relayCheck({ url: relaySocketUrl(cfg.relay_url), secret, tag, timeoutMs: 5000 })).relay;
+    const r = await relayCheck({ url: relaySocketUrl(cfg.relay_url), secret, tag, timeoutMs: 5000 });
+    relay = r.relay;
+    if (relay === "refused-at-handshake") refusal = { status: r.status, wwwAuthenticate: r.wwwAuthenticate ?? "" };
     secret.fill(0);
   } catch {
     relay = "unreachable";
   }
   try {
-    writeJson(L.relayCheck, { url: cfg.relay_url, tag: tagText, at: now, relay });
+    writeJson(L.relayCheck, { url: cfg.relay_url, tag: tagText, at: now, relay, refusal });
   } catch {
     // a read-only volume still gets an answer
   }
-  return relay;
+  return { relay, refusal };
 }
 
 /** Why a refused login does not get in by waiting, and what the relay needs. */
@@ -147,8 +184,11 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
     s.error = { code: "not-set-up", message: "the agent is not set up: run init" };
     return s;
   }
-  const fromLog = phase === "running" ? relayFromLog(read(L.channelLog) + "\n" + read(L.channelLog + ".1"), since) : null;
-  s.relay = fromLog ?? (await probe(cfg, now));
+  const fromLog = phase === "running" ? relayLogResult(read(L.channelLog + ".1") + "\n" + read(L.channelLog), since) : { relay: null };
+  // A probe answers {relay, refusal}; a bare string (a test's) is the relay alone.
+  const found = fromLog.relay ? fromLog : await probe(cfg, now);
+  s.relay = typeof found === "string" ? found : found.relay;
+  const refusal = typeof found === "string" ? null : found.refusal;
   if (phase === "error") {
     s.state = "error";
     s.error = { code: "agent-failed", message: "the agent could not start; see docker logs" };
@@ -171,6 +211,8 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
     s.state = "connecting";
     if (s.relay === "refused-not-member") s.error = { code: "relay-refused", message: refusedMessage(s.agent_pubkey) };
   }
+  // A refused upgrade is said whatever else the agent still needs: no tag or sign-in gets past it.
+  if (s.relay === "refused-at-handshake" && !s.error) s.error = { code: "relay-refused-at-handshake", message: refusal ? handshakeRefusedMessage(refusal) : "The relay refused the connection" };
   return s;
 }
 

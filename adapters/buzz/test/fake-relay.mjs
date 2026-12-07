@@ -14,7 +14,10 @@
 // refuses a key that is on the relay only through its owner's attestation
 // (it does not check the attestation's signature).
 // Tests can drop every connection, refuse new ones, fail or stall the
-// WebSocket handshake itself, make the current connections go silent without
+// WebSocket handshake itself, gate it with Nostr HTTP auth (a 401 and
+// `www-authenticate: Nostr` for an upgrade without a valid NIP-98
+// `Authorization`, as some community relays do; hooks.httpAuthAdmits limits
+// the keys it lets in), make the current connections go silent without
 // closing, or make room or thread queries fail. A deletion (kind 5) a client
 // publishes removes the events its `e` tags name that the same key wrote, as
 // a relay that honours NIP-09 does (hooks.ignoreDeletions keeps them).
@@ -84,7 +87,10 @@ export async function startFakeRelay({
   });
   const held = [];
   // The handshake: "accept", "reject" (an HTTP 503 instead of the upgrade, as
-  // a restarting relay or its proxy answers) or "hang" (never answered).
+  // a restarting relay or its proxy answers), "hang" (never answered) or
+  // "nostr-auth" (401 with `www-authenticate: Nostr` unless the upgrade has a
+  // valid NIP-98 Authorization for a GET of the relay's address, signed by a
+  // key in hooks.httpAuthAdmits when that is set).
   let handshake = "accept";
   const sockets = new Set();
   http.on("connection", (socket) => {
@@ -98,6 +104,18 @@ export async function startFakeRelay({
       done(false, 503, "Service Unavailable");
     } else if (handshake === "hang") {
       stats.hung += 1;
+    } else if (handshake === "nostr-auth") {
+      const proof = info.req.headers.authorization === undefined ? null : proofOf(info.req);
+      const valid = Boolean(
+        proof && proof.kind === 27235 && verifyEvent(proof) && fresh(proof) && tagOf(proof, "method") === "GET" && sameAddress(tagOf(proof, "u"), info.req.url),
+      );
+      const admitted = valid && (!hooks.httpAuthAdmits || hooks.httpAuthAdmits.includes(proof.pubkey));
+      stats.upgrades.push({ authorization: proof !== null, valid, admitted, pubkey: proof?.pubkey ?? null });
+      if (admitted) done(true);
+      else {
+        stats.rejected += 1;
+        done(false, 401, "Unauthorized", { "www-authenticate": hooks.httpAuthChallenge });
+      }
     } else {
       done(true);
     }
@@ -114,6 +132,14 @@ export async function startFakeRelay({
   };
   const tagOf = (event, name) => event?.tags?.find((t) => t[0] === name)?.[1];
   const fresh = (event) => Math.abs(event.created_at - Date.now() / 1000) < 60;
+  /** The upgrade's own address: the NIP-98 `u` names the relay's ws:// address and the request's path. */
+  const sameAddress = (u, path) => {
+    try {
+      return new URL(u).href === new URL(path, url).href;
+    } catch {
+      return false;
+    }
+  };
   /** A NIP-98 proof for a POST of `body` to `path`. */
   const nip98 = (req, body, path) => {
     const proof = proofOf(req);
@@ -187,7 +213,7 @@ export async function startFakeRelay({
   const httpBase = `http://127.0.0.1:${http.address().port}`;
   const stored = [];
   const conns = new Set();
-  const stats = { connections: 0, auths: 0, reqs: [], handshakes: 0, rejected: 0, hung: 0, events: [], authTags: [], httpQueries: [], httpEvents: [], uploads: [] };
+  const stats = { connections: 0, auths: 0, reqs: [], handshakes: 0, rejected: 0, hung: 0, upgrades: [], events: [], authTags: [], httpQueries: [], httpEvents: [], uploads: [] };
   let refuse = false;
   // refuseEvents: a reason to refuse every client EVENT with; silentEvents:
   // never answer one; refuseAuth: refuse every login.
@@ -205,6 +231,8 @@ export async function startFakeRelay({
     holdNip11: false, // the NIP-11 document is not answered until releaseNip11()
     nip11: "ok", // or "fail": an HTTP 500
     presenceHttp: "ok", // or "fail" (an HTTP 500), or "forged" (signed by another key)
+    httpAuthAdmits: null, // with handshake "nostr-auth": the keys whose NIP-98 upgrade is let in (null: any valid one)
+    httpAuthChallenge: "Nostr", // with handshake "nostr-auth": the www-authenticate of its 401
   };
 
   const send = (conn, message) => {
@@ -361,7 +389,7 @@ export async function startFakeRelay({
     setRefuse(value) {
       refuse = value;
     },
-    /** How the WebSocket handshake is answered from now on: "accept", "reject" or "hang". */
+    /** How the WebSocket handshake is answered from now on: "accept", "reject", "hang" or "nostr-auth". */
     setHandshake(mode) {
       handshake = mode;
     },

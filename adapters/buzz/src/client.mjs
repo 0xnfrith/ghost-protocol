@@ -12,6 +12,7 @@
 // Every request is bounded by the client's deadline. Errors are fixed words or
 // the relay's own reason (cut to 200 characters), never the key or a message.
 import { finalizeEvent } from "nostr-tools/pure";
+import { describeRefusal, RelaySocket } from "./socket.mjs";
 
 const KIND_AUTH = 22242;
 const AUTH_WAIT_MS = 3000;
@@ -30,7 +31,7 @@ export class RelayClient {
    * @param {string[]} [o.authTag] the owner's NIP-OA `auth` tag
    * @param {number} [o.timeoutMs] the deadline for everything this client does
    */
-  constructor({ url, secret, authTag, timeoutMs = 30_000, WebSocketImpl = globalThis.WebSocket }) {
+  constructor({ url, secret, authTag, timeoutMs = 30_000, WebSocketImpl = null }) {
     this.url = url;
     this.secret = secret;
     this.authTag = Array.isArray(authTag) ? [...authTag] : null;
@@ -48,7 +49,8 @@ export class RelayClient {
   /** Opens the connection and logs in when the relay asks at once. */
   async open() {
     this.deadline = Date.now() + this.timeoutMs;
-    const ws = new this.WebSocket(this.url);
+    // The relay socket signs the upgrade too, for a relay that gates it with Nostr HTTP auth.
+    const ws = this.WebSocket ? new this.WebSocket(this.url) : new RelaySocket(this.url, { secret: this.secret });
     this.ws = ws;
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new RelayError(`no answer from the relay within ${this.timeoutMs} ms`)), this.left());
@@ -56,9 +58,9 @@ export class RelayClient {
         clearTimeout(timer);
         resolve();
       };
-      ws.onerror = () => {
+      ws.onerror = (e) => {
         clearTimeout(timer);
-        reject(new RelayError("could not reach the relay"));
+        reject(new RelayError(e?.refused ? `the relay refused the connection (${describeRefusal(e.refused)})` : "could not reach the relay"));
       };
     });
     ws.onmessage = (frame) => this.frame(frame.data);

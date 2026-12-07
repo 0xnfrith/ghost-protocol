@@ -12,9 +12,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "nostr-tools": "2.25.2"
-  },
-  "devDependencies": {
+    "nostr-tools": "2.25.2",
     "ws": "8.22.0"
   }
 }

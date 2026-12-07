@@ -112,6 +112,7 @@ export async function attest(argv, out, { stdin = 0, now = () => Date.now() } = 
     const r = await relayCheck({ url, secret });
     out.kv("RELAY_OWNER", r.relay);
     if (r.relay === "refused-not-member") out.log("the relay refused the owner's login: the owner is not a relay member there, so the relay will refuse this tag too");
+    if (r.relay === "refused-at-handshake") out.log(`the relay refused the connection before any login (${r.detail})`);
     if (r.relay === "unreachable") out.log(`the relay did not answer (${r.detail})`);
   }
   secret.fill(0);

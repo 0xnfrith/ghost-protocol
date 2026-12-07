@@ -2,7 +2,18 @@
 //   connected           the relay accepted the login (or asked for none)
 //   refused-not-member  the relay refused it ("restricted: not a relay member",
 //                       or any other refusal of the login)
-//   unreachable         no connection, or no answer in time
+//   refused-at-handshake  the relay answered the WebSocket upgrade with an
+//                       HTTP 4xx in place of the connection: the answer then
+//                       also has status (the HTTP status) and wwwAuthenticate
+//                       (the relay's `www-authenticate`, or "")
+//   unreachable         no connection, or no answer in time (a 5xx, a
+//                       redirect or any other status in place of the upgrade
+//                       too: the relay, or its proxy, is not there now)
+//
+// The upgrade is the adapter's relay socket (src/socket.mjs): a relay that
+// answers it with 401 and `www-authenticate: Nostr` gets it once more with a
+// NIP-98 `Authorization` signed by the same key, and a relay that refuses that
+// too is refused-at-handshake. Then NIP-42, as below.
 // The login is signed with the given secret key and carries the owner's NIP-OA
 // tag when one is given. With no event it sends nothing else and reads nothing
 // else.
@@ -14,13 +25,15 @@
 // first but refuses the event with "auth-required:" gets the login when it
 // sends its challenge, and the event once more.
 import { finalizeEvent } from "nostr-tools/pure";
+import { adapter } from "./paths.mjs";
 
-export async function relayCheck({ url, secret, tag, event, timeoutMs = 10000, quietMs = 3000, WebSocketImpl = globalThis.WebSocket }) {
+export async function relayCheck({ url, secret, tag, event, timeoutMs = 10000, quietMs = 3000, WebSocketImpl }) {
+  const { RelaySocket, describeRefusal, isRefusal } = await import(adapter("src/socket.mjs"));
   return await new Promise((resolve) => {
     let ws;
     let done = false;
     let quiet;
-    const finish = (relay, detail = "", sent) => {
+    const finish = (relay, detail = "", sent, refused) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -31,12 +44,16 @@ export async function relayCheck({ url, secret, tag, event, timeoutMs = 10000, q
         // already closed
       }
       const r = { relay, detail: String(detail).slice(0, 200) };
+      if (refused) {
+        r.status = refused.status;
+        r.wwwAuthenticate = refused.wwwAuthenticate ?? "";
+      }
       if (event) r.sent = sent === true;
       resolve(r);
     };
     const timer = setTimeout(() => finish("unreachable", "no answer in time"), timeoutMs);
     try {
-      ws = new WebSocketImpl(url);
+      ws = WebSocketImpl ? new WebSocketImpl(url) : new RelaySocket(url, { secret });
     } catch (err) {
       finish("unreachable", err?.message ?? "could not connect");
       return;
@@ -54,7 +71,10 @@ export async function relayCheck({ url, secret, tag, event, timeoutMs = 10000, q
       // A relay that asks for no login within quietMs is open.
       quiet = setTimeout(() => open("the relay asked for no login"), quietMs);
     };
-    ws.onerror = (e) => finish("unreachable", e?.message ?? "connection error");
+    ws.onerror = (e) => {
+      if (isRefusal(e?.refused)) finish("refused-at-handshake", `the relay refused the connection (${describeRefusal(e.refused)})${ws.httpAuth ? " with the agent's Nostr HTTP auth" : ""}`, false, e.refused);
+      else finish("unreachable", e?.message ?? "connection error");
+    };
     ws.onclose = () => finish("unreachable", "the relay closed the connection");
     ws.onmessage = (m) => {
       let msg;

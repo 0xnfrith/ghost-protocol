@@ -5,7 +5,7 @@
 // The tag must be the four-string JSON array, signed by the agent's owner (the
 // key init was given) for this agent's key. It is kept in the volume (it is
 // public) and the agent's claude restarts to log in with it. Prints
-// GP_AUTH_TAG=accepted, then GP_RELAY=<connected|refused-not-member|unreachable>
+// GP_AUTH_TAG=accepted, then GP_RELAY=<connected|refused-not-member|refused-at-handshake|unreachable>
 // from one login with it; or GP_ERROR=bad-auth-tag.
 //   gp auth-tag show   prints GP_AUTH_TAG=<the tag> or GP_AUTH_TAG=none
 import { readFileSync } from "node:fs";
@@ -16,6 +16,7 @@ import { verifyAuthTag } from "./nipoa.mjs";
 import { firstLine, readStdin, restartAgent } from "./agentctl.mjs";
 import { relayCheck } from "./relaycheck.mjs";
 import { adapter } from "./paths.mjs";
+import { handshakeRefusedMessage } from "./status.mjs";
 
 const bad = (m) => new GpError("bad-auth-tag", m);
 
@@ -78,6 +79,7 @@ export async function authTag(argv, out, { stdin = readStdin, check = relayCheck
     }
     out.kv("RELAY", r.relay);
     if (r.relay === "refused-not-member") out.log("the relay refused the agent's login with this tag: the relay must have owner attestations on (BUZZ_ALLOW_NIP_OA_AUTH=true), and the owner must be a relay member there");
+    if (r.relay === "refused-at-handshake") out.log(`${handshakeRefusedMessage(r)}: the relay must admit the agent's key (${agent}) on the WebSocket upgrade`);
   }
   secret.fill(0);
   return 0;
