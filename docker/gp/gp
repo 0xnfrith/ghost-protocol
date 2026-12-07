@@ -1,8 +1,11 @@
 #!/bin/sh
 # gp: the image's commands (gp.mjs), always as the agent's own user, node,
 # also when docker exec runs as root (the image's user is root so that the
-# update helper can reach the Docker socket; see docker/entrypoint.sh).
+# update helper can reach the Docker socket; see docker/entrypoint.sh), and
+# always with node's environment (docker/node-env.sh: HOME=/data and the rest).
 if [ "$(id -u)" = 0 ]; then
-    exec setpriv --reuid=node --regid=node --init-groups -- node /opt/gp/gp.mjs "$@"
+    exec setpriv --reuid=node --regid=node --init-groups -- "$0" "$@"
 fi
+# shellcheck source=docker/node-env.sh
+[ ! -r /usr/local/lib/gp/node-env.sh ] || . /usr/local/lib/gp/node-env.sh
 exec node /opt/gp/gp.mjs "$@"

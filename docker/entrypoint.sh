@@ -36,6 +36,13 @@ state() { mkdir -p "$GPDIR" && printf '%s %s\n' "$1" "$(date -u +%FT%TZ)" >"$GPD
 if [ "$(id -u)" = 0 ] && [ "${1:-agent}" != updater ]; then
     exec setpriv --reuid=node --regid=node --init-groups -- "$0" "$@"
 fi
+# node's environment: HOME=/data (setpriv kept root's), and where the agent's
+# own pip and npm installs go (docker/node-env.sh). The updater, which alone
+# stays root, never gets it.
+# A machine that runs this entrypoint without the file (one built from the
+# image's release files, which set their own environment) goes on without it.
+# shellcheck source=docker/node-env.sh
+if [ "$(id -u)" != 0 ] && [ -r /usr/local/lib/gp/node-env.sh ]; then . /usr/local/lib/gp/node-env.sh; fi
 
 case "${1:-agent}" in
     version) echo "ghost-protocol image $VERSION"; exit 0 ;;

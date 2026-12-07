@@ -1,0 +1,206 @@
+// gp profile mcp: the agent's own profile tool, profile_update, as an MCP server over stdio (the user-level MCP server `gp-profile`,
+// mcpentry.mjs setProfileTool, which setup puts in at each start).
+//
+// buzz-mcp's agent_update cannot change the agent itself on this install ("Agent changes are unavailable on this host": it is Buzz
+// Desktop's, for the owner's own agents, and drafts for the owner to save), and no buzz-mcp tool publishes a profile. This one does,
+// for the agent's own key only:
+//   profile_update {about?, picture_path?}
+//     about         the profile's "about" text (at most ABOUT_MAX characters; "" clears it)
+//     picture_path  an image (PNG, JPEG, WebP or GIF, at most PICTURE_MAX bytes) in /data/work or one of the owner's folders under
+//                   /host, checked as the attach hook checks a file (every link followed, a hard link refused); it is uploaded to the
+//                   community's media (Blossom, signed by the agent) and its address becomes the profile's "picture"
+//   It reads the profile the relay has now, keeps every field it does not change, and publishes one kind-0 signed by the agent's key,
+//   with the owner's NIP-OA tag when there is one. It takes no kind, tags or other fields. The name is not one of its fields: it is
+//   the owner's to change (gp name set, on the owner's signed word).
+// When Buzz Desktop holds the agent's key (no key in the data volume), it changes nothing and says that the owner edits the agent in
+// Buzz Desktop.
+import { existsSync, lstatSync, openSync, readFileSync, readSync, closeSync, fstatSync, realpathSync, statSync } from "node:fs";
+import { GpError } from "./out.mjs";
+import { L, ROOT } from "./layout.mjs";
+import { readJson, writeJson } from "./files.mjs";
+import { adapter } from "./paths.mjs";
+import { hostMounts } from "./folders.mjs";
+import { KIND_PROFILE, ownerTag } from "./profile.mjs";
+
+export const ABOUT_MAX = 2000;
+export const PICTURE_MAX = 5 * 1024 * 1024;
+export const TOOL = Object.freeze({
+  name: "profile_update",
+  description:
+    "Update your own Buzz profile: its about text and its picture. Keeps every other field. Your name is your owner's to change (they say it to you, and gp name set does it). picture_path is an image file (PNG, JPEG, WebP or GIF, at most 5 MiB) in /data/work or in one of your owner's shared folders under /host.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      about: { type: "string", description: `The about text, at most ${ABOUT_MAX} characters. An empty string clears it.` },
+      picture_path: { type: "string", description: "An image file to use as your picture." },
+    },
+    additionalProperties: false,
+  },
+});
+
+export const BRIDGED =
+  "Buzz Desktop holds this agent's key, so this agent cannot sign its own profile: your owner changes its name, about and picture in Buzz Desktop (the agent's Edit).";
+
+const inside = (p, dir) => p === dir || p.startsWith(`${dir.replace(/\/$/, "")}/`);
+
+/** The picture file, checked: {bytes, type}. Throws GpError("picture") with the reason. */
+export function readPicture(path, { root = ROOT, mounts = hostMounts(safeRead("/proc/self/mountinfo")) } = {}) {
+  if (typeof path !== "string" || !path.startsWith("/")) throw new GpError("picture", "picture_path must be a full path");
+  let real;
+  try {
+    real = realpathSync(path);
+  } catch {
+    throw new GpError("picture", `${path} cannot be read`);
+  }
+  const rootReal = existsSync(root) ? realpathSync(root) : root;
+  if (!inside(real, rootReal) && ![...mounts].some((m) => inside(real, m)))
+    throw new GpError("picture", `${path} is outside the folders a picture can come from: ${root}, and your owner's shared folders`);
+  const fd = openSync(real, "r");
+  try {
+    const st = fstatSync(fd);
+    const before = statSync(real);
+    if (!st.isFile()) throw new GpError("picture", `${path} is not a file`);
+    if (st.ino !== before.ino || st.dev !== before.dev || lstatSync(real).isSymbolicLink()) throw new GpError("picture", `${path} changed while it was read`);
+    if (st.nlink > 1) throw new GpError("picture", `${path} has more than one name (a hard link): copy it and use the copy`);
+    if (st.size > PICTURE_MAX) throw new GpError("picture", `${path} is over ${PICTURE_MAX / 1024 / 1024} MiB`);
+    const bytes = Buffer.alloc(st.size);
+    let got = 0;
+    while (got < st.size) {
+      const n = readSync(fd, bytes, got, st.size - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    const type = imageType(bytes.subarray(0, got));
+    if (!type) throw new GpError("picture", `${path} is not a PNG, JPEG, WebP or GIF image`);
+    return { bytes: bytes.subarray(0, got), type };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function safeRead(p) {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/** The image type from the file's first bytes, or null. */
+export function imageType(b) {
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+  if (b.length >= 6 && /^GIF8[79]a$/.test(b.subarray(0, 6).toString("latin1"))) return "image/gif";
+  return null;
+}
+
+/** The agent's key, relay and tag; throws GpError("bridged") when the key is not in the volume. */
+async function identity() {
+  const cfg = readJson(L.config);
+  if (!cfg.relay_url) throw new GpError("profile-failed", "the agent is not set up yet");
+  if (cfg.bridge === true || !existsSync(L.key)) throw new GpError("bridged", BRIDGED);
+  const { parseSecretKey, publicKeyOf, relaySocketUrl, relayHttpUrl } = await import(adapter("src/config.mjs"));
+  const secret = parseSecretKey(readFileSync(L.key, "utf8").trim());
+  const tagText = existsSync(L.tag) ? readFileSync(L.tag, "utf8").trim() : "";
+  return { cfg, secret, pubkey: publicKeyOf(secret), base: relayHttpUrl(relaySocketUrl(cfg.relay_url)).replace(/\/$/, ""), tag: ownerTag(tagText), tagText: ownerTag(tagText) ? tagText : "" };
+}
+
+/** One HTTP call to the relay, signed (NIP-98), with the owner's tag. Returns the parsed JSON. */
+async function call(id, path, body, fetchImpl) {
+  const { nip98 } = await import(adapter("src/nip98.mjs"));
+  const res = await fetchImpl(`${id.base}${path}`, {
+    method: "POST",
+    headers: { authorization: nip98(id.secret, id.base, "POST", `${id.base}${path}`, body), "content-type": "application/json", ...(id.tagText ? { "x-auth-tag": id.tagText } : {}) },
+    body,
+    redirect: "error",
+  });
+  const text = await res.text();
+  if (!res.ok) throw new GpError("profile-failed", `the relay answered ${res.status} for ${path}`);
+  return JSON.parse(text);
+}
+
+/** The agent's profile content as the relay has it now: the newest kind-0 by the agent's key, signature checked; {} when none. */
+export async function currentContent(id, fetchImpl = fetch) {
+  const { verifyEvent } = await import("nostr-tools/pure");
+  const events = await call(id, "/query", JSON.stringify([{ kinds: [KIND_PROFILE], authors: [id.pubkey], limit: 1 }]), fetchImpl);
+  const mine = (Array.isArray(events) ? events : []).filter((e) => e && e.kind === KIND_PROFILE && e.pubkey === id.pubkey && verifyEvent(e));
+  mine.sort((a, b) => b.created_at - a.created_at);
+  try {
+    const c = mine.length ? JSON.parse(mine[0].content) : {};
+    return c && typeof c === "object" && !Array.isArray(c) ? { content: c, created_at: mine[0]?.created_at ?? 0 } : { content: {}, created_at: 0 };
+  } catch {
+    return { content: {}, created_at: mine[0]?.created_at ?? 0 };
+  }
+}
+
+/** Uploads the picture to the community's media (Blossom BUD-02, signed by the agent); returns its address. */
+async function upload(id, picture, fetchImpl) {
+  const { finalizeEvent } = await import("nostr-tools/pure");
+  const { createHash } = await import("node:crypto");
+  const hash = createHash("sha256").update(picture.bytes).digest("hex");
+  const now = Math.floor(Date.now() / 1000);
+  const auth = finalizeEvent({ kind: 24242, created_at: now, content: "Upload file", tags: [["t", "upload"], ["x", hash], ["expiration", String(now + 60)], ["server", new URL(id.base).host]] }, id.secret);
+  const res = await fetchImpl(`${id.base}/upload`, {
+    method: "PUT",
+    headers: { authorization: `Nostr ${Buffer.from(JSON.stringify(auth)).toString("base64url")}`, "content-type": picture.type, "x-sha-256": hash, ...(id.tagText ? { "x-auth-tag": id.tagText } : {}) },
+    body: picture.bytes,
+    redirect: "error",
+  });
+  const text = await res.text();
+  if (!res.ok) throw new GpError("profile-failed", `the picture upload was refused (${res.status})`);
+  const url = JSON.parse(text)?.url;
+  if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new GpError("profile-failed", "the picture upload gave no address");
+  return url;
+}
+
+/** profile_update. Returns the published content. */
+export async function updateProfile(input, { fetchImpl = fetch, now = Date.now(), pictureOpts } = {}) {
+  const keys = Object.keys(input ?? {});
+  if (keys.some((k) => k !== "about" && k !== "picture_path")) throw new GpError("usage", "profile_update takes about and picture_path only");
+  if (input.about === undefined && input.picture_path === undefined) throw new GpError("usage", "give about, picture_path or both");
+  if (input.about !== undefined && (typeof input.about !== "string" || input.about.length > ABOUT_MAX)) throw new GpError("usage", `about is text of at most ${ABOUT_MAX} characters`);
+  const picture = input.picture_path !== undefined ? readPicture(input.picture_path, pictureOpts) : null;
+  const id = await identity();
+  try {
+    const { content: current, created_at: seen } = await currentContent(id, fetchImpl);
+    const last = readJson(L.profile, {});
+    const content = { ...current };
+    if (id.cfg.name) Object.assign(content, { name: id.cfg.name, display_name: id.cfg.name });
+    if (input.about !== undefined) {
+      if (input.about === "") delete content.about;
+      else content.about = input.about;
+    }
+    if (picture) content.picture = await upload(id, picture, fetchImpl);
+    const { finalizeEvent } = await import("nostr-tools/pure");
+    const created_at = Math.max(Math.floor(now / 1000), (last.created_at ?? 0) + 1, seen + 1);
+    const event = finalizeEvent({ kind: KIND_PROFILE, created_at, tags: id.tag ? [id.tag] : [], content: JSON.stringify(content) }, id.secret);
+    const reply = await call(id, "/events", JSON.stringify(event), fetchImpl);
+    if (!reply?.accepted && !String(reply?.message ?? "").startsWith("duplicate")) throw new GpError("profile-failed", `the relay refused the profile${reply?.message ? `: ${reply.message}` : ""}`);
+    writeJson(L.profile, { ...last, pubkey: id.pubkey, name: id.cfg.name, relay_url: id.cfg.relay_url, proof: id.tag ? id.tag[3] : null, event_id: event.id, created_at, content, at: new Date(now).toISOString() });
+    return content;
+  } finally {
+    id.secret.fill(0);
+  }
+}
+
+/** The MCP server, over stdio. */
+export async function serve() {
+  const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
+  const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
+  const { CallToolRequestSchema, ListToolsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+  const server = new Server({ name: "gp-profile", version: "1" }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [TOOL] }));
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    if (req.params.name !== TOOL.name) return { isError: true, content: [{ type: "text", text: `no tool ${req.params.name}` }] };
+    try {
+      const content = await updateProfile(req.params.arguments ?? {});
+      const shown = { about: content.about, picture: content.picture };
+      return { content: [{ type: "text", text: `Your profile is published: ${JSON.stringify(shown)}` }] };
+    } catch (err) {
+      return { isError: true, content: [{ type: "text", text: err instanceof GpError ? err.message : `the profile was not published: ${err?.message ?? err}` }] };
+    }
+  });
+  await server.connect(new StdioServerTransport());
+  await new Promise(() => {});
+}

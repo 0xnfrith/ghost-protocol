@@ -20,9 +20,20 @@ ARG GP_IMAGE_VERSION=dev
 ARG GP_IMAGE_REPO=""
 LABEL org.opencontainers.image.title="ghost-protocol" \
       org.opencontainers.image.version="${GP_IMAGE_VERSION}"
+# The agent's toolchain: Python with pip and the libraries for pictures, tables,
+# spreadsheets, Word files and PDFs, and ffmpeg, all from Debian. What the agent
+# installs itself (pip install, npm install -g) goes to the data volume, so it
+# outlives an update: see docker/node-env.sh.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         bash git python3 jq tmux ca-certificates curl procps tini \
+        python3-pip python3-venv python3-pil python3-pandas python3-openpyxl python3-docx python3-pypdf ffmpeg \
     && rm -rf /var/lib/apt/lists/*
+# node's home is the data volume, and root's stays /root: the image sets no HOME,
+# so Docker gives each user its own (docker exec too), and no root process reads
+# a file the agent can write (/data/.bashrc, .profile, .gitconfig, .npmrc,
+# .config/pip, Python's user site). The entrypoint and the gp wrapper set
+# HOME=/data again when they drop to node (setpriv keeps root's).
+RUN usermod -d /data node
 # Claude Code: the native build pinned in install/pins.env, checked against its
 # sha256 by the installer's own script, outside the data volume (so a new image
 # brings its own). The image pins it; an update is a new image tag.
@@ -38,16 +49,21 @@ RUN cd /opt/ghost-protocol/adapters/buzz && npm ci --omit=dev --ignore-scripts &
 COPY --from=buzzmcp /out/ /opt/buzz-mcp/
 # gp, the image's commands (docker/gp/), with the adapter's dependencies.
 COPY docker/gp /opt/gp
+# The folder rule's shared vectors, for gp's own tests (docker/gp/test/folders.test.mjs).
+COPY docker/folders/vectors.json /opt/folders/vectors.json
 RUN ln -s /opt/ghost-protocol/adapters/buzz/node_modules /opt/gp/node_modules \
     && chmod 755 /opt/gp/gp.mjs /opt/gp/gp && ln -s /opt/gp/gp /usr/local/bin/gp
 COPY docker/managed-settings.json /etc/claude-code/managed-settings.json
 COPY docker/entrypoint.sh /usr/local/bin/gp-entrypoint
-RUN chmod 755 /usr/local/bin/gp-entrypoint && echo "${GP_IMAGE_VERSION}" > /etc/gp-image-version \
+COPY docker/node-env.sh /usr/local/lib/gp/node-env.sh
+RUN chmod 755 /usr/local/bin/gp-entrypoint && chmod 644 /usr/local/lib/gp/node-env.sh && echo "${GP_IMAGE_VERSION}" > /etc/gp-image-version \
     && mkdir -p /data && chown node:node /data
 # The image pins Claude Code; an update is a new image tag, so no self-update.
 # What install/service/start reads, so that docker exec (start --fresh, say)
 # sees what the agent's own start sees.
-ENV HOME=/data BUZZ_MCP_CACHE=/opt/buzz-mcp GP_ROOT=/opt/ghost-protocol DISABLE_AUTOUPDATER=1 \
+# PYTHONNOUSERSITE=1: a root python3 (docker exec) imports nothing from a user
+# site; node-env.sh turns the user site on again for node.
+ENV PYTHONNOUSERSITE=1 BUZZ_MCP_CACHE=/opt/buzz-mcp GP_ROOT=/opt/ghost-protocol DISABLE_AUTOUPDATER=1 \
     GP_IMAGE_VERSION=${GP_IMAGE_VERSION} GP_IMAGE_REPO=${GP_IMAGE_REPO} GP_CLAUDE=/usr/local/bin/claude GP_PERSONA=/data/.gp/persona.md BUZZ_STATE_DIR=/data/.gp/buzz GP_REMOTE_CONTROL=off
 # The image's user is root, for the update helper alone (gp updater), which
 # must reach the Docker socket under every Docker. Everything else, the agent

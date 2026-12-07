@@ -25,6 +25,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { DATA, L, NAME, ROOT, PLUGIN_ID } from "./layout.mjs";
 import { GP_ROOT } from "./paths.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
+import { currentFolders, foldersText } from "./folders.mjs";
+import { setProfileTool } from "./mcpentry.mjs";
 
 export { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 
@@ -67,6 +69,8 @@ export function pluginOptions(cfg) {
     buzz_relay_url: cfg.relay_url,
     buzz_key_command: `cat ${L.key}`,
     buzz_key_socket: "",
+    // buzz-mcp sends files from the workspace, not only the home (the outbox attach hook checks each one).
+    buzz_mcp_root: ROOT,
     buzz_channels: cfg.channels || "*",
     buzz_dm_messages: "all",
     buzz_allowed_pubkeys: cfg.owner,
@@ -238,6 +242,22 @@ export function layout() {
   return { bad: bad !== "0", hook, dirs, log };
 }
 
+/** The persona's part about this container: the tools in it, where files can be sent from, and the agent's own profile. */
+export const CONTAINER_PART = [
+  "## In this container",
+  "",
+  "- Python 3 with pip, Pillow, pandas, openpyxl, python-docx and pypdf, and ffmpeg, are installed. `pip install` and `npm install -g` keep what you install in /data, so it stays across updates.",
+  "- Buzz sends files from /data/work (your home, media, scratch and the rest of the workspace) and from your owner's shared folders: give send the file's path. If a send is refused, the reason says why; gp-attach <file> prints a path that can be sent.",
+  "- To change your profile's about text or picture, use profile_update (the gp-profile tool), not agent_update, which cannot change you here. Your name is your owner's to change.",
+  "",
+].join("\n");
+
+/** The allowed folders with the owner's folders as they are now: every entry under /host replaced by the kept mirrors, the rest kept. */
+export function sharedDirectories(list, kept) {
+  const others = (Array.isArray(list) ? list : []).filter((d) => typeof d !== "string" || !(d === "/host" || d.startsWith("/host/")));
+  return [...others, ...kept.map((f) => f.path)];
+}
+
 export function setup(env = process.env) {
   seedFromEnv(env);
   for (const d of [dirname(L.key), L.buzz, L.home, dirname(L.manifest), dirname(L.claudeSettings), L.startState]) mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -252,12 +272,19 @@ export function setup(env = process.env) {
   cj.projects[L.home] = { ...(cj.projects[L.home] ?? {}), hasTrustDialogAccepted: true };
   writeJson(L.claudeJson, cj);
 
+  // The agent's own profile tool (profile_update, profiletool.mjs), which says so itself when Buzz Desktop holds the key.
+  setProfileTool(true);
   const opts = pluginOptions(cfg);
   const s = readJson(L.claudeSettings);
   s.pluginConfigs ??= {};
   s.pluginConfigs[PLUGIN_ID] = { ...(s.pluginConfigs[PLUGIN_ID] ?? {}), options: { ...(s.pluginConfigs[PLUGIN_ID]?.options ?? {}), ...opts } };
   s.permissions ??= {};
   s.permissions.allow = [...new Set([...(s.permissions.allow ?? []), "mcp__plugin_ghost-protocol_buzz", "mcp__plugin_ghost-protocol_buzz-channel"])].sort();
+  // The owner's folders (folders.mjs): those this start was given and the container really has go into the allowed folders; one under
+  // /host that it no longer has comes out. The workspace's own folders are the layout step's, below.
+  const shared = currentFolders(env);
+  for (const l of shared.left) note(`folders: left out ${l.host || "an entry"}: ${l.why}`);
+  s.permissions.additionalDirectories = sharedDirectories(s.permissions.additionalDirectories, shared.kept);
   const defaults = claudeDefaults(s);
   writeJson(L.claudeSettings, s);
   if (defaults.seen) writeJson(L.claudeDefaults, defaults.seen);
@@ -266,7 +293,8 @@ export function setup(env = process.env) {
   writeJson(L.settings, { pluginConfigs: { [PLUGIN_ID]: { options: opts } } });
 
   const tpl = readFileSync(join(GP_ROOT, "persona", "agent.md"), "utf8");
-  writeFileAtomic(L.persona, tpl.replaceAll("{{name}}", cfg.name || "GHOST"), 0o644);
+  const foldersPart = foldersText(shared);
+  writeFileAtomic(L.persona, tpl.replaceAll("{{name}}", cfg.name || "GHOST") + `\n${CONTAINER_PART}` + (foldersPart ? `\n${foldersPart}` : ""), 0o644);
 
   if (!existsSync(join(L.home, ".git"))) execFileSync("git", ["init", "-q", L.home]);
   writeFileAtomic(L.manifest, manifestText(), 0o644);

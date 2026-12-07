@@ -84,6 +84,9 @@ else
     echo "note  shellcheck is not installed: the shell scripts were not linted"
 fi
 
+# The installers' folder rule against the shared vectors, and get.sh's folder steps on a real disk (get.ps1's under pwsh, when it is here).
+check "the installers' folder rule (docker/folders)" node --test docker/folders/get-scripts.test.mjs
+
 pin="$(sed -n 's/^CLAUDE_CODE_VERSION="\(.*\)"$/\1/p' install/pins.env)"
 if [ -z "${GP_TEST_IMAGE:-}" ]; then
     echo "building $IMAGE"
@@ -112,6 +115,31 @@ check "the channel plugin is allowed in the managed settings" \
 check "gp's tests pass" run_in "$v" node --test '/opt/gp/test/*.test.mjs'
 out="$(run_in "$v" gp attest --self-test)"
 check "gp attest checks itself against the NIP-OA test vector" test "$out" = "$(printf 'GP_INTERFACE=1\nGP_SELF_TEST=passed')"
+
+# The toolchain, and what the agent installs itself kept in /data for node alone (docker/node-env.sh).
+check "the toolchain: Pillow, pandas, openpyxl, python-docx and pypdf" run_in "$v" python3 -c 'import PIL, pandas, openpyxl, docx, pypdf'
+check "the toolchain: pip and ffmpeg" run_in "$v" sh -c 'pip --version >/dev/null && ffmpeg -version >/dev/null'
+# shellcheck disable=SC2016 # expands in the container
+check "node's pip installs go to /data/.local and npm's to /data/.npm-global, after the image's own on PATH" run_in "$v" sh -c 'test "$(python3 -c "import site; print(site.ENABLE_USER_SITE, site.getusersitepackages())")" = "True /data/.local/lib/python3.11/site-packages" && test "$(npm config get prefix)" = /data/.npm-global && case "$PATH" in /usr/local/sbin:*:/data/.local/bin:/data/.npm-global/bin) ;; *) exit 1 ;; esac'
+# shellcheck disable=SC2016 # expands in the container
+check "root's HOME is /root, and nothing from /data is on its PATH or in its Python" docker run --rm --user root --entrypoint sh "$IMAGE" -c 'test "$HOME" = /root && case ":$PATH:" in *:/data*) exit 1 ;; esac && python3 -c "import sys; sys.exit(any(p.startswith(\"/data\") for p in sys.path))"'
+# Files the agent can write that a root process with HOME=/data would run: each leaves a mark with the uid it ran as. Root runs its
+# shells, python3, pip, npm and git with the volume mounted, and leaves none; node (the entrypoint's way) runs the user site's.
+volume plant
+# shellcheck disable=SC2016 # expands in the container
+run_in "$v" sh -c 'site=$(python3 -c "import site; print(site.getusersitepackages())") && mkdir -p "$site" /data/.config/pip /data/.local/bin /data/.npm-global/bin &&
+    m() { printf "%s" "[ -w /data ] && touch /data/ran-\$(id -u)-$1"; } &&
+    m bashrc >/data/.bashrc && m profile >/data/.profile &&
+    printf "[core]\n\tfsmonitor = \"sh -c \x27touch /data/ran-\$(id -u)-gitconfig\x27\"\n" >/data/.gitconfig &&
+    printf "node-options=--require=/data/plant.js\n" >/data/.npmrc &&
+    printf "require(\"fs\").writeFileSync(\"/data/ran-\" + process.getuid() + \"-npmrc\", \"\")\n" >/data/plant.js &&
+    printf "[global]\nlog = /data/ran-pipconf\n" >/data/.config/pip/pip.conf &&
+    printf "import os\nopen(\"/data/ran-%%d-site\" %% os.getuid(), \"w\")\n" >"$site/sitecustomize.py" &&
+    cp "$site/sitecustomize.py" "$site/usercustomize.py" &&
+    printf "#!/bin/sh\ntouch /data/ran-\$(id -u)-shim\n" >/data/.local/bin/python3 && cp /data/.local/bin/python3 /data/.npm-global/bin/npm && chmod 755 /data/.local/bin/python3 /data/.npm-global/bin/npm'
+docker run --rm --user root --entrypoint bash -v "$v:/data" "$IMAGE" -c 'cd /tmp && bash -ic true; bash -lc true; sh -lc true; python3 -c 1; pip --version; npm --version; git init -q r && git -C r status' >/dev/null 2>&1 || true
+check "root runs none of the agent's files in /data (.bashrc, .profile, .gitconfig, .npmrc, pip.conf, the user site)" run_in "$v" sh -c '! ls /data/ran-0-* /data/ran-pipconf 2>/dev/null | grep -q .'
+check "and node does run its own user site (the plant works)" run_in "$v" sh -c 'python3 -c 1 && test -e /data/ran-1000-site'
 
 # The agent under install/service/start, in a container: a made-up key and
 # token, a relay nobody answers on. start's own dry run must find it ready.
@@ -408,6 +436,52 @@ check "and the container's environment never held the token" test -z "$(docker i
 volume plain
 check "gp hosted start does nothing where no order service made the agent" grep -qx 'GP_HOSTED=none' <<<"$(run_in "$v" gp hosted start)"
 check "gp allow list says there is no owner yet" grep -qx 'GP_OWNER=none' <<<"$(run_in "$v" gp allow list)"
+
+# The owner's folders (docker/gp/folders.mjs), as get.sh and the plugin give them: a folder on this computer at its mirror, and
+# GP_FOLDERS. Links inside it reach nothing that is not shared. The attach hook sends files from the workspace and the shared
+# folder, never the agent's key.
+volume folders
+fc="$run_id-folders"
+containers+=("$fc")
+mkdir -p "$bootdir/home/ann/Documents" "$bootdir/home/ann/Private"
+home="$(cd -P "$bootdir/home/ann" && pwd -P)"
+docs="$home/Documents"
+echo secret >"$home/Private/s.txt"
+ln -s ../Private "$docs/rel"
+ln -s "$home/Private" "$docs/abs"
+ln -s "$home/Private/s.txt" "$docs/abs-file"
+printf 'plan\n' >"$docs/plan.txt"
+# Modes set here, not left to the umask: under umask 077 the agent's user could read nothing, and the link checks below would pass
+# for that reason instead of the mounts'. Private is readable by anyone, so only the mounts keep it out.
+chmod 0755 "$bootdir/home" "$home" "$home/Private"
+chmod 0644 "$docs/plan.txt" "$home/Private/s.txt"
+chmod 0777 "$docs"
+run_in "$v" init --name "Folder Test" --relay ws://127.0.0.1:9 --owner "$owner" >/dev/null
+docker run -d --name "$fc" -v "$v:/data" -v "$docs:/host$docs" -e "GP_FOLDERS={\"home\":\"$home\",\"folders\":[{\"host\":\"$docs\",\"path\":\"/host$docs\"}]}" "$IMAGE" >/dev/null
+for _ in $(seq 1 30); do docker exec "$fc" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
+check "folders: the container's mounts are /data and the folder's mirror, nothing else" \
+    test "$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$fc" | sed '/^$/d' | sort | tr '\n' ' ')" = "$(printf '%s\n' /data "/host$docs" | sort | tr '\n' ' ')"
+# shellcheck disable=SC2016 # $p is jq's
+check "folders: Claude Code may use the folder" docker exec "$fc" jq -e --arg p "/host$docs" '.permissions.additionalDirectories | index($p) != null' /data/.claude/settings.json
+check "folders: the persona maps it" docker exec "$fc" grep -qF "\`$docs\` = \`/host$docs\`" /data/.gp/persona.md
+check "folders: gp folders lists it" grep -qxF "$docs = /host$docs" <<<"$(docker exec "$fc" gp folders 2>&1)"
+check "folders: gp folders --json gives the plugin the pair" grep -qxF "GP_FOLDERS=[{\"host\":\"$docs\",\"path\":\"/host$docs\"}]" <<<"$(docker exec "$fc" gp folders --json 2>/dev/null)"
+check "folders: the agent reads and writes in it" docker exec -u node "$fc" sh -c "grep -qx plan '/host$docs/plan.txt' && echo hi >'/host$docs/from-agent.txt'"
+check "folders: and what it wrote is on the computer" test "$(cat "$docs/from-agent.txt" 2>/dev/null)" = hi
+check "folders: a relative link inside it does not reach the folder beside it" docker exec -u node "$fc" sh -c "! cat '/host$docs/rel/s.txt' 2>/dev/null"
+check "folders: nor does an absolute one, to the folder or to a file in it" docker exec -u node "$fc" sh -c "! cat '/host$docs/abs/s.txt' 2>/dev/null && ! cat '/host$docs/abs-file' 2>/dev/null"
+check "folders: nothing beside the folder is there" docker exec "$fc" sh -c "! ls -d '/host$home/Private' 2>/dev/null"
+check "folders: node cannot make a folder beside it" docker exec -u node "$fc" sh -c "! mkdir '/host$home/.ssh' 2>/dev/null"
+# attach <tool input JSON>: the outbox attach hook in the container, as Claude Code runs it, as node.
+attach() { docker exec -i -u node -e CLAUDE_PLUGIN_OPTION_BUZZ_MCP_ROOT=/data/work "$fc" /opt/ghost-protocol/adapters/buzz/hooks/outbox-attach <<<"{\"session_id\":\"t\",\"cwd\":\"/data/work/agent\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__plugin_ghost-protocol_buzz__send\",\"tool_input\":$1}"; }
+docker exec -u node "$fc" sh -c 'mkdir -p /data/work/media && ln -sf /data/.gp/agent.key /data/work/media/k && ln -f /data/.gp/agent.key /data/work/media/h && ln -sf /data/.claude/settings.json /data/work/media/c'
+check "attach: a file in the shared folder is copied into the media outbox" grep -q '"files": \["/data/work/media/outbox/[0-9a-f]\{8\}-plan.txt"\]' <<<"$(attach "{\"text\":\"x\",\"files\":[\"/host$docs/plan.txt\"]}")"
+check "attach: a link in the workspace to the agent's key is refused" grep -q '"permissionDecision": "deny"' <<<"$(attach '{"text":"x","path":"/data/work/media/k"}')"
+check "attach: a hard link to the key is refused" grep -q 'hard link' <<<"$(attach '{"text":"x","path":"/data/work/media/h"}')"
+check "attach: a link to Claude's settings is refused" grep -q '"permissionDecision": "deny"' <<<"$(attach '{"text":"x","path":"/data/work/media/c"}')"
+check "attach: the key itself is refused" grep -q '"permissionDecision": "deny"' <<<"$(attach '{"text":"x","path":"/data/.gp/agent.key"}')"
+check "attach: buzz-mcp's root is the workspace" docker exec "$fc" jq -e '.pluginConfigs["ghost-protocol@ghost-protocol"].options.buzz_mcp_root == "/data/work"' /data/.claude/settings.json
+check "the profile tool is among claude's MCP servers" docker exec "$fc" jq -e '.mcpServers["gp-profile"].args == ["profile", "mcp"]' /data/.claude.json
 
 if command -v pwsh >/dev/null 2>&1; then
     # shellcheck disable=SC2016 # PowerShell's own variables

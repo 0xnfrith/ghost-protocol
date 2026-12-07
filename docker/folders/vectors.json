@@ -1,0 +1,949 @@
+{
+ "about": "The rule for the folders an agent may be given, as vectors. Every implementation checks itself against this file: docker/gp/folders.mjs, docker/get.sh, docker/get.ps1, and the Buzz Desktop plugin's copy (src/gp/folders.ts). A path reaches the rule canonical (links and .. resolved); the rule never touches the disk. A case is refused (ok false, a reason: the path cannot be mounted safely or is a network path), or allowed with its mirror, and with a warning that needs a confirm (warn) when it is or holds home, is a drive root, or is or is inside a hidden, system or credentials folder, and for every folder when the user folder is not known (an empty home, or /), since then none of the others can be told. Change this file in both repositories together: each pins its sha256.",
+ "credentials": [
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".azure",
+  ".kube",
+  ".docker",
+  ".config",
+  ".oci",
+  ".terraform.d",
+  ".pki",
+  ".npmrc",
+  ".git-credentials",
+  ".mozilla",
+  ".thunderbird",
+  ".password-store",
+  ".claude",
+  ".gp",
+  "keychains",
+  "library",
+  "appdata"
+ ],
+ "system": [
+  "library",
+  "appdata"
+ ],
+ "reasons": [
+  "not-absolute",
+  "not-canonical",
+  "characters",
+  "name",
+  "short-name",
+  "network"
+ ],
+ "cases": [
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Desktop",
+   "ok": true,
+   "mirror": "/host/Users/ann/Desktop"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Downloads/",
+   "ok": true,
+   "mirror": "/host/Users/ann/Downloads",
+   "note": "a trailing slash is dropped"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/Client Work/2026",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/Client Work/2026"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/users/ANN/Documents",
+   "ok": true,
+   "mirror": "/host/users/ANN/Documents",
+   "note": "home compared case-folded; the mirror keeps the path's own spelling"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/ssh-notes",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/ssh-notes"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.github",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.github",
+   "note": "dot folders deeper than home's own are allowed unless listed"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/zo\u00e9",
+   "path": "/Users/zoe\u0301/Documents",
+   "ok": true,
+   "mirror": "/host/Users/zoe\u0301/Documents",
+   "note": "NFD path, NFC home: compared after NFC; the mirror keeps the path's own form"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann",
+   "ok": true,
+   "mirror": "/host/Users/ann",
+   "warn": "home"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/",
+   "ok": true,
+   "mirror": "/host/Users/ann",
+   "warn": "home"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/USERS/Ann",
+   "ok": true,
+   "note": "case variant of home",
+   "mirror": "/host/USERS/Ann",
+   "warn": "home"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users",
+   "ok": true,
+   "mirror": "/host/Users",
+   "warn": "contains-home"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/",
+   "ok": true,
+   "mirror": "/host",
+   "warn": "contains-home"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Volumes/Work",
+   "ok": true,
+   "mirror": "/host/Volumes/Work"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/bob/Documents",
+   "ok": true,
+   "mirror": "/host/Users/bob/Documents"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/annie/Documents",
+   "ok": true,
+   "note": "a name that starts with home's is not inside it",
+   "mirror": "/host/Users/annie/Documents"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/private/tmp",
+   "ok": true,
+   "mirror": "/host/private/tmp"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/.ssh",
+   "ok": true,
+   "mirror": "/host/Users/ann/.ssh",
+   "warn": "hidden"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/.SSH",
+   "ok": true,
+   "mirror": "/host/Users/ann/.SSH",
+   "warn": "hidden"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/.ssh/keys",
+   "ok": true,
+   "mirror": "/host/Users/ann/.ssh/keys",
+   "warn": "hidden"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/.cache",
+   "ok": true,
+   "note": "every dot folder directly under home",
+   "mirror": "/host/Users/ann/.cache",
+   "warn": "hidden"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/.Trash",
+   "ok": true,
+   "mirror": "/host/Users/ann/.Trash",
+   "warn": "hidden"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Library",
+   "ok": true,
+   "mirror": "/host/Users/ann/Library",
+   "warn": "system"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/library/Mobile Documents",
+   "ok": true,
+   "mirror": "/host/Users/ann/library/Mobile Documents",
+   "warn": "system"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Library/Keychains",
+   "ok": true,
+   "mirror": "/host/Users/ann/Library/Keychains",
+   "warn": "system"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/keys/.ssh",
+   "ok": true,
+   "note": "a listed name at any depth",
+   "mirror": "/host/Users/ann/Documents/keys/.ssh",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/keys/.SSH/old",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/keys/.SSH/old",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.gnupg",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.gnupg",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.aws",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.aws",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.azure",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.azure",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.kube",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.kube",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.docker",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.docker",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.config",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.config",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.oci",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.oci",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.terraform.d",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.terraform.d",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.pki",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.pki",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.npmrc",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.npmrc",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.git-credentials",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.git-credentials",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.mozilla",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.mozilla",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.thunderbird",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.thunderbird",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.password-store",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.password-store",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.claude",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.claude",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/.gp",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/.gp",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/Keychains",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents/Keychains",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/Library",
+   "ok": true,
+   "note": "Library and AppData at any depth too",
+   "mirror": "/host/Users/ann/Documents/Library",
+   "warn": "credentials"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/a:b",
+   "ok": false,
+   "note": "a colon would re-split -v",
+   "reason": "characters"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/a,b",
+   "ok": false,
+   "note": "a comma would re-split --mount",
+   "reason": "characters"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/a\"b",
+   "ok": false,
+   "reason": "characters"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/a'b",
+   "ok": false,
+   "reason": "characters"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/a\nb",
+   "ok": false,
+   "reason": "characters"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/a\rb",
+   "ok": false,
+   "reason": "characters"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/../.ssh",
+   "ok": false,
+   "note": "canonicalize first: .. never reaches the rule",
+   "reason": "not-canonical"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/./Documents",
+   "ok": false,
+   "reason": "not-canonical"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "Documents",
+   "ok": false,
+   "reason": "not-absolute"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "~/Documents",
+   "ok": false,
+   "reason": "not-absolute"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "",
+   "ok": false,
+   "reason": "not-absolute"
+  },
+  {
+   "os": "linux",
+   "home": "/home/ann",
+   "path": "/home/ann/work",
+   "ok": true,
+   "mirror": "/host/home/ann/work"
+  },
+  {
+   "os": "linux",
+   "home": "/home/ann",
+   "path": "/home/ann/.ssh",
+   "ok": true,
+   "mirror": "/host/home/ann/.ssh",
+   "warn": "hidden"
+  },
+  {
+   "os": "linux",
+   "home": "/home/ann",
+   "path": "/home",
+   "ok": true,
+   "mirror": "/host/home",
+   "warn": "contains-home"
+  },
+  {
+   "os": "linux",
+   "home": "/home/ann",
+   "path": "/etc",
+   "ok": true,
+   "mirror": "/host/etc"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\Documents",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/Documents"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\Desktop",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/Desktop"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "c:\\users\\ann\\Downloads",
+   "ok": true,
+   "mirror": "/host/c/users/ann/Downloads",
+   "note": "drive letter and home case-folded"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\OneDrive\\Desktop",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/OneDrive/Desktop",
+   "note": "OneDrive's Desktop, inside home"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\OneDrive - Contoso\\Documents",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/OneDrive - Contoso/Documents",
+   "note": "a business OneDrive"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:/Users/Ann/Documents",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/Documents",
+   "note": "forward slashes read as backslashes"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "\\\\?\\C:\\Users\\Ann\\Documents",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/Documents",
+   "note": "the \\\\?\\ prefix of a final path is dropped"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\Documents\\",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/Documents"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann",
+   "warn": "home"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "c:\\USERS\\ann",
+   "ok": true,
+   "mirror": "/host/c/USERS/ann",
+   "warn": "home"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users",
+   "ok": true,
+   "mirror": "/host/c/Users",
+   "warn": "contains-home"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\",
+   "ok": true,
+   "mirror": "/host/c",
+   "warn": "contains-home"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:",
+   "ok": false,
+   "reason": "not-absolute"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "D:\\Work",
+   "ok": true,
+   "mirror": "/host/d/Work"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "D:\\OneDrive\\Desktop",
+   "ok": true,
+   "note": "OneDrive moved outside home: refused, and the words say so",
+   "mirror": "/host/d/OneDrive/Desktop"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "\\\\server\\share\\Docs",
+   "ok": false,
+   "note": "a network share",
+   "reason": "network"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "\\\\localhost\\c$\\Users\\Ann\\.ssh",
+   "ok": false,
+   "note": "an admin share: canonicalization by handle turns it into C:\\ first; given as it is, it is a network path",
+   "reason": "network"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "\\\\?\\UNC\\server\\share",
+   "ok": false,
+   "reason": "network"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\.ssh",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/.ssh",
+   "warn": "hidden"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:/Users/Ann/.ssh",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/.ssh",
+   "warn": "hidden"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\.SSH",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/.SSH",
+   "warn": "hidden"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\AppData",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/AppData",
+   "warn": "system"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\appdata\\Roaming",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/appdata/Roaming",
+   "warn": "system"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\APPDATA\\Local\\Packages",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/APPDATA/Local/Packages",
+   "warn": "system"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\Documents\\keys\\.ssh",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/Documents/keys/.ssh",
+   "warn": "credentials"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\Documents\\AppData",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/Documents/AppData",
+   "warn": "credentials"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\.ssh.",
+   "ok": false,
+   "note": "a trailing dot: Windows drops it, so it names .ssh",
+   "reason": "name"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\.ssh ",
+   "ok": false,
+   "note": "a trailing space",
+   "reason": "name"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\Documents\\x.",
+   "ok": false,
+   "reason": "name"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\.ssh::$DATA",
+   "ok": false,
+   "note": "an NTFS stream name",
+   "reason": "characters"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\Docume~1",
+   "ok": false,
+   "note": "8.3 short names never reach the rule unresolved",
+   "reason": "short-name"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\ANN~1\\Documents",
+   "ok": false,
+   "reason": "short-name"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\Documents\\a,b",
+   "ok": false,
+   "reason": "characters"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\..\\Ann\\.ssh",
+   "ok": false,
+   "reason": "not-canonical"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "Users\\Ann\\Documents",
+   "ok": false,
+   "reason": "not-absolute"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:Users\\Ann",
+   "ok": false,
+   "reason": "not-absolute"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "D:\\",
+   "ok": true,
+   "mirror": "/host/d",
+   "warn": "drive-root"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "D:\\Work\\.ssh",
+   "ok": true,
+   "mirror": "/host/d/Work/.ssh",
+   "warn": "credentials",
+   "note": "credential names warn outside home too"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Volumes",
+   "ok": true,
+   "mirror": "/host/Volumes"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Volumes/Backup/Users/ann/.ssh",
+   "ok": true,
+   "mirror": "/host/Volumes/Backup/Users/ann/.ssh",
+   "warn": "credentials"
+  },
+  {
+   "os": "linux",
+   "home": "/home/ann",
+   "path": "/srv/data",
+   "ok": true,
+   "mirror": "/host/srv/data"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Documents/a\tb",
+   "ok": false,
+   "reason": "characters",
+   "note": "any control character"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Ann",
+   "path": "C:\\Users\\Ann\\a\u007fb",
+   "ok": false,
+   "reason": "characters"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/zo\u00eb",
+   "path": "/Users/zoe\u0308",
+   "ok": true,
+   "mirror": "/host/Users/zoe\u0308",
+   "warn": "home",
+   "note": "NFC: the home composed, the path decomposed (macOS)"
+  },
+  {
+   "os": "linux",
+   "home": "/home/zo\u00eb",
+   "path": "/home/zoe\u0308/.config/x",
+   "ok": true,
+   "mirror": "/host/home/zoe\u0308/.config/x",
+   "warn": "hidden",
+   "note": "NFC: a hidden folder of a decomposed home"
+  },
+  {
+   "os": "win",
+   "home": "C:\\Users\\Zo\u00eb",
+   "path": "C:\\Users\\ZOE\u0308\\.ssh",
+   "ok": true,
+   "mirror": "/host/c/Users/ZOE\u0308/.ssh",
+   "warn": "hidden",
+   "note": "NFC and case: a dot folder of the home, decomposed and upper case"
+  },
+  {
+   "os": "mac",
+   "home": "",
+   "path": "/Users/ann",
+   "ok": true,
+   "mirror": "/host/Users/ann",
+   "warn": "no-home",
+   "note": "no user folder known: the user folder itself warns (no-home)"
+  },
+  {
+   "os": "mac",
+   "home": "",
+   "path": "/Users/ann/Documents",
+   "ok": true,
+   "mirror": "/host/Users/ann/Documents",
+   "warn": "no-home",
+   "note": "no user folder known: every folder warns"
+  },
+  {
+   "os": "linux",
+   "home": "/",
+   "path": "/srv/work",
+   "ok": true,
+   "mirror": "/host/srv/work",
+   "warn": "no-home",
+   "note": "a home of / is no user folder"
+  },
+  {
+   "os": "win",
+   "home": "",
+   "path": "C:\\Users\\Ann\\AppData",
+   "ok": true,
+   "mirror": "/host/c/Users/Ann/AppData",
+   "warn": "no-home",
+   "note": "no user folder known, on Windows"
+  },
+  {
+   "os": "win",
+   "home": "",
+   "path": "D:\\",
+   "ok": true,
+   "mirror": "/host/d",
+   "warn": "no-home",
+   "note": "no user folder known: a drive root warns too"
+  },
+  {
+   "os": "mac",
+   "home": "",
+   "path": "/Users/ann/a,b",
+   "ok": false,
+   "reason": "characters",
+   "note": "no user folder known: a refusal is still a refusal"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/Work\\tools",
+   "ok": true,
+   "mirror": "/host/Users/ann/Work\\tools",
+   "note": "a backslash is kept as it is (dash's echo would read \\t)"
+  },
+  {
+   "os": "mac",
+   "home": "/Users/ann",
+   "path": "/Users/ann/x\\n--privileged",
+   "ok": true,
+   "mirror": "/host/Users/ann/x\\n--privileged",
+   "note": "a backslash and n is no line break: no docker option can come out of a name"
+  },
+  {
+   "os": "linux",
+   "home": "/home/ann",
+   "path": "/home/ann/a\\\\b\\c",
+   "ok": true,
+   "mirror": "/host/home/ann/a\\\\b\\c",
+   "note": "backslashes, doubled and before c (dash's echo stops at \\c)"
+  }
+ ],
+ "warnings": [
+  "home",
+  "contains-home",
+  "drive-root",
+  "hidden",
+  "system",
+  "credentials",
+  "no-home"
+ ]
+}

@@ -10,6 +10,7 @@
 //   gp update request|rollback|... updates and the way back (update.mjs)
 //   gp updater --target <container> the update helper, in a container of its own (updater.mjs)
 //   gp profile publish [--retry]   the agent's own Buzz profile, its name (profile.mjs)
+//   gp folders [--json]            the owner's folders the agent has, and where (folders.mjs)
 //   gp name show|set               the agent's name, kept as it was given and changed only on its owner's own message (name.mjs)
 //   gp allow list|add|remove       the senders besides the owner, in a file the adapter reads again (allow.mjs)
 //   gp hosted start|sync|pulse|report  an agent made by an order service: its boot, config, skills pack, busy or idle and status (hosted.mjs)
@@ -32,6 +33,7 @@ const COMMANDS = {
   update: async (argv, out) => (await import("./update.mjs")).update(argv, out),
   updater: async (argv, out) => (await import("./updater.mjs")).updater(argv, out),
   profile: async (argv, out) => (await import("./profile.mjs")).profile(argv, out),
+  folders: async (argv, out) => (await import("./folders.mjs")).folders(argv, out),
   name: async (argv, out) => (await import("./name.mjs")).name(argv, out),
   allow: async (argv, out) => (await import("./allow.mjs")).allow(argv, out),
   hosted: async (argv, out) => (await import("./hosted.mjs")).hosted(argv, out),

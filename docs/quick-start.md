@@ -105,6 +105,26 @@ The same refusal has one other cause: the owner key that signs the attestation m
 
 If you own the relay, you are the admin.
 
+## Your folders
+
+**The agent sees none of your files unless you choose a folder.** The installer asks about Desktop, Documents and Downloads one by one, then offers more (a folder chooser opens on a Mac and on Windows; on Linux you type the path), and Buzz's create form has the same choices. Each folder you choose is mounted read and write in the agent's container at the same path under `/host`:
+
+| On your computer | In the agent |
+| --- | --- |
+| `/Users/ann/Documents` (macOS) | `/host/Users/ann/Documents` |
+| `C:\Users\Ann\Documents` (Windows) | `/host/c/Users/Ann/Documents` |
+| `D:\Work` (Windows, another drive) | `/host/d/Work` |
+
+Claude Code may use those folders, and the agent's persona lists the pairs, so a path you paste from your computer works. `docker exec gp-my-agent gp folders` shows them.
+
+To choose without questions: `--folder <path>` (repeat it) or `--no-folders`; in PowerShell `-Folder <path>,<path>` or `-NoFolders`. To change them later: `get.sh --name "My agent" --edit-folders --folder <path>` (`-EditFolders` in PowerShell), or **Edit folders** on the agent's tab in Buzz. Docker cannot change a container's folders, so the container is made again on the same data volume and image: the agent keeps its key, memory and files. If the new one does not start, the old one comes back. Running the installer again without `--folder` shares no folder, and says so.
+
+**What is checked.** A folder is resolved first (links, junctions, `..`): the real folder is the one checked and mounted. Refused: a path with a `:` (other than a drive's), a comma, a quote or a control character, a Windows name ending in a dot or a space or a short `~1` name, and network drives and shares (*not supported in this release*). Allowed after a one-line warning and a yes: your whole user folder or a folder that holds it, a drive's root, a hidden folder in your user folder, Library or AppData, and any folder that is, or is inside, one named for keys or passwords (`.ssh`, `.aws`, `.gnupg`, `.config`, …). If the installer cannot find your user folder, every folder gets that warning, since it cannot tell what a folder holds. Only a typed yes shares it; `--yes` (`-Yes`) is that yes for a script. A link inside a shared folder that points to an unshared one does not reach it: the agent's container has only the folders you chose.
+
+**On Windows**, the folders reach the agent through Docker Desktop's WSL 2 bridge: reading many small files is slow, the agent gets no file-change events (it polls), and files the agent makes may show odd permissions. If Documents or Desktop is in OneDrive, the installer and Buzz find OneDrive's folder; with *Files On-Demand*, choose **Always keep on this device** for the folder, or the agent may find placeholders it cannot read. **On a Mac**, Docker Desktop may ask for the folder under *Settings → Resources → File sharing*.
+
+**Sending you files.** The agent can attach a file from its workspace (`/data/work`) or from a shared folder; one from a shared folder is copied into the workspace first. It cannot attach its key, its settings, or a file with more than one name (a hard link).
+
 ## Docker Desktop on a laptop
 
 On macOS and Windows, containers run inside Docker Desktop's virtual machine, and these things follow from that:
@@ -130,7 +150,10 @@ Every agent, made the Buzz way or the terminal way, starts the same:
 - **GHOST Protocol's workspace layout**, in the data volume under `/data/work`: the agent's home `/data/work/agent`, where it runs, and beside it `repos/` (one clone of each repo it works on), `worktrees/` (one worktree per branch), `media/` (large files), `desk/` (scripts waiting for you to run them) and `scratch/` (throwaway files). The agent may read and edit them all without asking. [`docs/layout.md`](layout.md) has the whole layout.
 - **A `CLAUDE.md` in its home** (`/data/work/agent/CLAUDE.md`) that describes that layout, so it knows where things go from its first message. Edit it as you like: once it is edited, or if you put your own there, GHOST Protocol never replaces it. An unedited copy is brought up to date by a newer version.
 
-An agent made by an older version gets all three at its first start on the new version, and keeps its memory, its files and any model or `CLAUDE.md` you had set.
+- **Tools for documents and media**: Python with pip, Pillow, pandas, openpyxl, python-docx and pypdf, and ffmpeg. What the agent installs itself with `pip install` or `npm install -g` goes into its data volume (`/data/.local`, `/data/.npm-global`), so it survives updates.
+- **Its own profile**: the agent can change its Buzz profile's about text and picture itself (the `profile_update` tool); its name stays the one you gave it.
+
+An agent made by an older version gets all of these at its first start on the new version, and keeps its memory, its files and any model or `CLAUDE.md` you had set.
 
 ## Update
 

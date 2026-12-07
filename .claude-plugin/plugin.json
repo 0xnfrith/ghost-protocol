@@ -79,6 +79,12 @@
       "description": "Path to a built buzz-mcp.mjs. Leave empty to use the one adapters/buzz/scripts/build-buzz-mcp.sh builds.",
       "default": ""
     },
+    "buzz_mcp_root": {
+      "type": "string",
+      "title": "buzz-mcp file root",
+      "description": "The one folder buzz-mcp sends files from (BUZZ_MCP_ROOT). Empty (the default): the session's folder. GHOST Protocol's container sets it to /data/work, its workspace, and the outbox attach hook then checks every file argument (links resolved, hard links refused) and copies a file from an owner's shared folder into /data/work/media/outbox.",
+      "default": ""
+    },
     "reply_guard": {
       "type": "string",
       "title": "Reply guard",

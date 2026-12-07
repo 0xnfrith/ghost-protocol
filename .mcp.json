@@ -38,7 +38,8 @@
         "BUZZ_RELAY_URL": "${user_config.buzz_relay_url}",
         "BUZZ_KEY_COMMAND": "${user_config.buzz_key_command}",
         "BUZZ_KEY_SOCKET": "${user_config.buzz_key_socket}",
-        "BUZZ_MCP_PATH": "${user_config.buzz_mcp_path}"
+        "BUZZ_MCP_PATH": "${user_config.buzz_mcp_path}",
+        "BUZZ_MCP_ROOT": "${user_config.buzz_mcp_root}"
       }
     }
   }

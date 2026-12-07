@@ -540,6 +540,171 @@ def refuse(reason):
     }}, ensure_ascii=False) + "\n")
 
 
+# --- In a GHOST Protocol container (docker/) ---------------------------------
+# There is no key service there: buzz-mcp runs as the agent's own user, with
+# BUZZ_MCP_ROOT the workspace, /data/work (the plugin's buzz_mcp_root option;
+# gp-attach reads GP_ATTACH_ROOT, which docker/node-env.sh sets). The agent's
+# key (/data/.gp) and Claude's files (/data/.claude) are outside it. Each file
+# argument is checked here, and the call goes out with real paths only:
+#   - the path is resolved (a relative one from the session's folder, as the
+#     agent meant it, not from the root as buzz-mcp would read it; ~ is HOME),
+#     with every link followed (realpath);
+#   - it must be a regular file with one name: a hard link, whose other name
+#     could be the agent's key, is refused (st_nlink > 1);
+#   - inside the root, the call gets the real path;
+#   - inside one of the owner's folders (a mount point under /host, from
+#     /proc/self/mountinfo), the file is copied into <root>/media/outbox/ and
+#     the call gets the copy's path: buzz-mcp reads one root only;
+#   - anything else is refused, with the reason.
+# A file in the outbox is removed after seven days.
+OUTBOX_KEEP_SECONDS = 7 * 24 * 3600
+# The tests point these at a temporary folder, as GP_OUTBOX_ATTACH_RUN_BASE does.
+MOUNTINFO = os.environ.get("GP_ATTACH_MOUNTINFO") or "/proc/self/mountinfo"
+HOST_BASE = (os.environ.get("GP_ATTACH_HOST_BASE") or "/host").rstrip("/")
+
+
+def container_root():
+    """The workspace root buzz-mcp reads from, in a container; else None."""
+    v = option("buzz_mcp_root") or (os.environ.get("GP_ATTACH_ROOT") or "").strip()
+    return v if v and os.path.isabs(v) else None
+
+
+def host_mounts():
+    """The mount points under /host (the owner's folders), real paths."""
+    out = []
+    try:
+        with open(MOUNTINFO, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split(" ")
+                if len(parts) < 5:
+                    continue
+                point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), parts[4])
+                if point.startswith(HOST_BASE + "/"):
+                    out.append(point)
+    except OSError:
+        pass
+    return out
+
+
+def container_plan(root_real, written, cwd):
+    """("use", <real path>) for a file inside the root, ("copy", <real path>)
+    for one in an owner's folder; raises Refusal for anything else."""
+    p = os.path.expanduser(written)
+    full = os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd or os.getcwd(), p))
+    try:
+        real = os.path.realpath(full)
+        st = os.stat(real)
+    except ValueError:
+        raise Refusal("%s is not a path." % shown(written))
+    except OSError as e:
+        raise Refusal("%s cannot be read (%s)." % (shown(written), os.strerror(e.errno) if e.errno else "error"))
+    if not stat.S_ISREG(st.st_mode):
+        raise Refusal("%s is not a file." % shown(written))
+    if st.st_nlink > 1:
+        raise Refusal("%s has more than one name (a hard link), so it could be another file than it seems. Copy it (cp) and send the copy." % shown(written))
+    if st.st_size > MAX_BYTES:
+        raise Refusal("%s is over %d MiB." % (shown(written), MAX_BYTES // (1024 * 1024)))
+    if inside(real, root_real):
+        return "use", real
+    if any(inside(real, m) for m in host_mounts()):
+        return "copy", real
+    raise Refusal("%s is outside the folders a file can be sent from: %s, and the folders your owner shared (gp folders lists them)."
+                  % (shown(written), root_real))
+
+
+def outbox_sweep(outbox):
+    now = time.time()
+    try:
+        for n in os.listdir(outbox):
+            path = os.path.join(outbox, n)
+            try:
+                st = os.lstat(path)
+                if stat.S_ISREG(st.st_mode) and now - st.st_mtime > OUTBOX_KEEP_SECONDS:
+                    os.unlink(path)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def outbox_copy(root_real, real):
+    """Copies an owner's file into <root>/media/outbox/<8 hex>-<name>, checking
+    that what it opened is the file it checked; returns the copy's path."""
+    outbox = os.path.join(root_real, "media", "outbox")
+    os.makedirs(outbox, mode=0o700, exist_ok=True)
+    outbox_sweep(outbox)
+    name = os.path.basename(real)
+    if not NAME_RE.match(name):
+        name = re.sub(r"[^A-Za-z0-9 ._+=,@()-]", "_", name)[:200].lstrip(" .-") or "file"
+    dest = os.path.join(outbox, "%s-%s" % (secrets.token_hex(PREFIX_HEX), name))
+    before = os.stat(real)
+    src = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    try:
+        st = os.fstat(src)
+        if (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino) or not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+            raise Refusal("%s changed while it was being sent. Send again." % shown(real))
+        out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            total = 0
+            while True:
+                chunk = os.read(src, CHUNK)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_BYTES:
+                    raise Refusal("%s is over %d MiB." % (shown(real), MAX_BYTES // (1024 * 1024)))
+                os.write(out, chunk)
+        except BaseException:
+            os.close(out)
+            out = None
+            os.unlink(dest)
+            raise
+        finally:
+            if out is not None:
+                os.close(out)
+    finally:
+        os.close(src)
+    return dest
+
+
+def container_paths(root, values, cwd):
+    """{written: path to send} for each value; raises Refusal for the first that cannot go."""
+    root_real = os.path.realpath(root)
+    plans = [(v, container_plan(root_real, v, cwd)) for v in values]
+    out = {}
+    for v, (kind, real) in plans:
+        if v not in out:
+            out[v] = real if kind == "use" else outbox_copy(root_real, real)
+    return out
+
+
+def container_hook(session, inp, args, cwd, root):
+    try:
+        moved = container_paths(root, [v for _k, _i, v in args], cwd)
+    except Refusal as e:
+        log(session, "deny", why="container", files=len(args))
+        refuse(str(e))
+        return 0
+    except Exception as e:
+        log(session, "deny", why="container-error-" + type(e).__name__, files=len(args))
+        refuse("a file could not be checked (%s). Send again; if it fails again, run gp-attach on it." % type(e).__name__)
+        return 0
+    new = dict(inp)
+    if "files" in new and isinstance(new["files"], list):
+        new["files"] = list(new["files"])
+    for key, i, value in args:
+        if key == "path":
+            new["path"] = moved[value]
+        else:
+            new["files"][i] = moved[value]
+    log(session, "rewrite", why="container", files=len(args))
+    sys.stdout.write(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "updatedInput": new,
+    }}, ensure_ascii=False) + "\n")
+    return 0
+
+
 def hook():
     stop_on_signals()
     session = ""
@@ -558,6 +723,9 @@ def hook():
         if not args:
             return 0
         ks = key_service(option("buzz_key_socket"))
+        if not ks and container_root():
+            cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else None
+            return container_hook(session, inp, args, cwd, container_root())
         if not ks:
             log(session, "pass", why="no-key-service")
             return 0
@@ -634,6 +802,16 @@ def attach(argv):
     except Refusal as e:
         print("gp-attach: " + str(e), file=sys.stderr)
         return 2
+    if not ks and socket is None and container_root():
+        try:
+            print(container_paths(container_root(), [written], os.getcwd())[written])
+            return 0
+        except Refusal as e:
+            print("gp-attach: " + str(e), file=sys.stderr)
+            return 1
+        except Exception as e:
+            print("gp-attach: %s could not be copied (%s)" % (shown(written), type(e).__name__), file=sys.stderr)
+            return 1
     if not ks:
         print(written)
         return 0
