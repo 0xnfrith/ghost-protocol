@@ -37,6 +37,7 @@
 // resumes its conversation.
 import { spawn, execFile } from "node:child_process";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { GpError } from "./out.mjs";
 import { L, PLUGIN_ID } from "./layout.mjs";
 import { CLAUDE_DEFAULTS, dropEffort, effortOf, readJson, setEffort, writeFileAtomic, writeJson } from "./setup.mjs";
@@ -96,26 +97,83 @@ export async function token(out, { stdin = readStdin, tryIt = tryToken } = {}) {
 
 const URL_RE = /(https:\/\/\S+\/oauth\/authorize\?\S+)/;
 
+// Claude Code writes its link as a terminal hyperlink (OSC 8: ESC ] 8 ; params ; URL BEL, the text, ESC ] 8 ; ; BEL) when its environment says the terminal can show one (TERM_PROGRAM=tmux from tmux 3.4,
+// iTerm.app, LC_TERMINAL, WT_SESSION, a JetBrains terminal, FORCE_HYPERLINK), and with colour codes besides. Read as it is, the link is the address, a BEL, the address again and the closing escape, and its
+// `state` is not the one the owner's code ends with. The escapes are taken out before the link is looked for. A sequence is one of these (ECMA-48), with the 7-bit introducer or the C1 character:
+const COMPLETE = new RegExp(
+  [
+    "(?:\\x1b\\[|\\x9b)[0-?]*[ -/]*[@-~]", // CSI: colours, cursor moves
+    "(?:\\x1b\\]|\\x9d)[^\\x07\\x1b\\x9c]*(?:\\x07|\\x1b\\\\|\\x9c)", // OSC: ends with BEL or ST (ESC \)
+    "(?:\\x1b[PX^_]|[\\x90\\x98\\x9e\\x9f])[^\\x1b\\x9c]*(?:\\x1b\\\\|\\x9c)", // DCS, SOS, PM, APC: end with ST
+    "\\x1b[ -/]*[0-OQ-WYZ\\\\`-~]", // any other: ESC 7, ESC ( B, a lone ST
+  ].join("|"),
+  "y",
+);
+// The start of one of them that has not ended yet: a chunk of output can stop anywhere, in the middle of an escape.
+const CUT = [/^(?:\x1b\[|\x9b)[0-?]*[ -/]*$/, /^(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*\x1b?$/, /^(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*\x1b?$/, /^\x1b[ -/]*$/];
+const INTRODUCER = /[\x1b\x90\x98\x9b\x9d\x9e\x9f]/;
+const CUT_MAX = 4096;
+
+/**
+ * The text of some output of a program, with its terminal escapes taken out and every control character but the line ends and the tab. Returns { text, rest }: `rest` is an escape that the
+ * input stopped inside of, to be put in front of the next chunk, and is never part of `text`.
+ */
+export function stripEscapes(input) {
+  let text = "";
+  let i = 0;
+  while (i < input.length) {
+    const c = input[i];
+    if (!INTRODUCER.test(c)) {
+      if (c === "\n" || c === "\r" || c === "\t" || (c >= " " && c !== "\x7f" && !(c >= "\x80" && c <= "\x9f"))) text += c;
+      i++;
+      continue;
+    }
+    COMPLETE.lastIndex = i;
+    const m = COMPLETE.exec(input);
+    if (m) {
+      i += m[0].length;
+      continue;
+    }
+    const tail = input.slice(i);
+    if (tail.length <= CUT_MAX && CUT.some((re) => re.test(tail))) return { text, rest: tail };
+    i++; // not an escape that can still end: the introducer alone is dropped
+  }
+  return { text, rest: "" };
+}
+
+/** What a stream of the program's output gives to `onLine`: each of its lines, with the escapes out, and with a character or an escape that a chunk cut in two put back together. */
+function lineReader(onLine) {
+  const decoder = new StringDecoder("utf8");
+  let rest = "";
+  let buf = "";
+  return (chunk) => {
+    const clean = stripEscapes(rest + decoder.write(chunk));
+    rest = clean.rest;
+    buf += clean.text;
+    let i;
+    while ((i = buf.search(/[\r\n]/)) >= 0) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      onLine(line);
+    }
+  };
+}
+
 export function login(out, { claude = CLAUDE(), stdin = process.stdin, active = claudeActive, timeoutMs = 15 * 60 * 1000 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(claude, ["auth", "login", "--claudeai"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "", BROWSER: "true" } });
+    // FORCE_HYPERLINK=0 asks Claude Code for a plain address; the reader above does not depend on it.
+    const child = spawn(claude, ["auth", "login", "--claudeai"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "", BROWSER: "true", FORCE_HYPERLINK: "0" } });
     let shown = false;
-    let buf = "";
-    const onText = (d) => {
-      buf += d.toString("utf8");
-      let i;
-      while ((i = buf.search(/[\r\n]/)) >= 0 || (!shown && URL_RE.test(buf))) {
-        const line = i >= 0 ? buf.slice(0, i) : buf;
-        buf = i >= 0 ? buf.slice(i + 1) : "";
-        const m = line.match(URL_RE);
-        if (m && !shown) {
-          shown = true;
-          out.kv("CLAUDE_LOGIN_URL", m[1]);
-        } else if (line.trim() && !m) out.log(`claude: ${line.trim().replace(/Paste code here if prompted >\s*/, "")}`);
-      }
+    // Each stream has its own reader: a line of one is never joined to a half line of the other. The address counts when its line has ended, never from a chunk that stops inside it.
+    const onLine = (line) => {
+      const m = line.match(URL_RE);
+      if (m && !shown) {
+        shown = true;
+        out.kv("CLAUDE_LOGIN_URL", m[1]);
+      } else if (line.trim() && !m) out.log(`claude: ${line.trim().replace(/Paste code here if prompted >\s*/, "")}`);
     };
-    child.stdout.on("data", onText);
-    child.stderr.on("data", onText);
+    child.stdout.on("data", lineReader(onLine));
+    child.stderr.on("data", lineReader(onLine));
     // The code: the first line on our stdin goes to claude's, once the address is out.
     let sent = false;
     let pending = "";

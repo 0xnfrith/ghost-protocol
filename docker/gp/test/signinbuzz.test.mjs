@@ -11,7 +11,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure
 const data = mkdtempSync(join(tmpdir(), "gp-signinbuzz-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { wait, codeIn, asksLogin, stateOfUrl, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, NUDGE_MS, POLL_MS } = await import("../signin.mjs");
+const { wait, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, NUDGE_MS, POLL_MS } = await import("../signin.mjs");
 const { writeJson, writeFileAtomic } = await import("../files.mjs");
 // Where the checkout is is the image's business (paths.mjs: GP_ROOT, /opt/ghost-protocol), and a test run elsewhere sets GP_ROOT.
 const { adapter } = await import("../paths.mjs");
@@ -49,13 +49,18 @@ function harness({ store, failSince = 0 } = {}) {
   };
   h.startLogin = () => {
     const rec = { n: h.logins.length + 1, submitted: [], cancelled: false, end: () => {} };
-    rec.url = `https://claude.ai/oauth/authorize?code=true&state=ST${rec.n}`;
+    rec.url = h.makeUrl?.(rec.n) ?? `https://claude.ai/oauth/authorize?code=true&state=ST${rec.n}`;
     let ok;
     let bad;
     const done = new Promise((res, rej) => ((ok = res), (bad = rej)));
     done.catch(() => {});
     rec.end = () => bad(new Error("claude-login-failed"));
     h.logins.push(rec);
+    // A sign-in that ends without showing a link, as Claude's does when it cannot start.
+    if (h.linkless?.(rec.n)) {
+      rec.end();
+      return { url: new Promise(() => {}), done, submit: (code) => rec.submitted.push(code), cancel: () => (rec.cancelled = true) };
+    }
     return {
       url: Promise.resolve(rec.url),
       done,
@@ -370,4 +375,176 @@ test("a sign-in is seen by the setup token or by Claude Code's own credentials, 
   writeFileSync(L.claudeCredentials, JSON.stringify({ claudeAiOauth: { accessToken: "tok" } }));
   assert.equal(signedInFast(), true);
   assert.equal(POLL_MS, 5000);
+});
+
+// The link the way Claude Code prints it when its terminal can show links, read as it was written: the address, a BEL, the address again, the closing escape. (Made-up values.)
+const LINK = (state) => `https://claude.example/cai/oauth/authorize?code=true&client_id=00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=https%3A%2F%2Fplatform.example%2Foauth%2Fcode%2Fcallback&scope=user%3Aprofile&code_challenge=CHALLENGE0&code_challenge_method=S256&state=${state}`;
+const GARBLED = (state) => `${LINK(state)}\u0007${LINK(state)}\u001b]8;;\u0007`;
+/** Everything the new tests wrote that a code could be in: the logs, the posts and the kept state. */
+const leaked = (h) => [...h.logs, ...h.posts, JSON.stringify(h.store.saved)].filter((t) => /GOODCODE|WRONGCODE|OTHERCODE/.test(t));
+
+test("a link with a terminal escape in it is not a link: it has no state, and a state with a character that a state cannot have is none", () => {
+  const good = LINK("STATE-ok_123");
+  assert.equal(linkState(good), "STATE-ok_123");
+  assert.equal(stateOfUrl(good), "STATE-ok_123");
+  const bad = {
+    "the address twice with a BEL between, as a terminal hyperlink reads when it is taken as it was written": GARBLED("STATE-ok_123"),
+    "a closing escape on the end": `${good}\u001b]8;;\u0007`,
+    "a BEL in another parameter": good.replace("code=true", "code=tr\u0007ue"),
+    "an escape in another parameter": good.replace("response_type=code", "response_type=co\u001bde"),
+    "a DEL in another parameter": good.replace("S256", "S2\u007f56"),
+    "a space on the end": `${good} `,
+    "a line end on the end": `${good}\n`,
+    "a character that is not ASCII": `${good}é`,
+    "no state": good.replace(/&state=.*$/, ""),
+    "an empty state": good.replace(/state=.*$/, "state="),
+    "two states": `${good}&state=OTHER`,
+    "a state with a full stop": LINK("STATE.1"),
+    "a state that is too long": LINK("a".repeat(129)),
+    "an address longer than any link": `${good}&x=${"a".repeat(5000)}`,
+    "http": good.replace("https:", "http:"),
+    "another path": good.replace("/oauth/authorize", "/oauth/token"),
+    "not a string": null,
+    "nothing": "",
+  };
+  for (const [what, url] of Object.entries(bad)) {
+    assert.equal(linkState(url), null, what);
+    assert.equal(stateOfUrl(url), "", what);
+  }
+});
+
+test("the state of a pasted code is what follows its last #, up to a character that a state cannot have, and the sign-in is given the code up to there", () => {
+  assert.equal(stateOfCode("abc#STATE_1-x"), "STATE_1-x");
+  assert.equal(stateOfCode("abc#STATE_1-x."), "STATE_1-x", "the full stop that ends the owner's sentence is not part of it");
+  assert.equal(stateOfCode("abc#STATE_1-x~"), "STATE_1-x");
+  assert.equal(stateOfCode("a#b#S1"), "S1");
+  assert.equal(stateOfCode("abc#"), "");
+  assert.equal(stateOfCode("nohash"), "");
+  assert.equal(cleanCode("abc#STATE_1-x."), "abc#STATE_1-x");
+  assert.equal(cleanCode("abc.def~"), "abc.def~", "a code with no state is given as it is");
+});
+
+test("a code the owner wrote in a sentence is given to the sign-in as the code alone, and one of an older link in a sentence is still refused", async () => {
+  const h = harness();
+  h.at(10_000, () => h.say(`It says ${"x".repeat(25)}#ST9.`));
+  h.at(30_000, () => h.say(`Here it is: ${goodCode(1)}.`));
+  await h.run();
+  assert.match(h.posts[1], /^That code is from an older sign-in link\./);
+  assert.deepEqual(h.logins[0].submitted, [goodCode(1)], "the full stop is not sent, and the older link's code never was");
+});
+
+test("a fresh link replaces the one before it: a code of the first is answered with the second and never given to a sign-in, and a code of the second finishes", async () => {
+  const h = harness();
+  h.at(10_000, () => h.say("sign in to Claude"));
+  h.at(20_000, () => h.say(goodCode(1)));
+  h.at(40_000, () => h.say(goodCode(2)));
+  await h.run();
+  assert.equal(h.logins.length, 2);
+  assert.equal(h.logins[0].cancelled, true, "the first link's sign-in is ended when it is replaced");
+  assert.match(h.posts[1], /^Here is a fresh sign-in link\..*state=ST2$/s);
+  assert.match(h.posts[2], /^That code is from an older sign-in link\. Use this one, then paste its code here:\n\n.*state=ST2$/s);
+  assert.deepEqual(h.logins[0].submitted, []);
+  assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
+  assert.ok(h.logs.includes("a code of another link: its state is 3 characters, the link's is 3"), "a mismatch says the two lengths");
+  assert.deepEqual(leaked(h), [], "no code, and no state, in a log, a post or the kept state");
+});
+
+test("the sign-in of a link that was replaced ends late, and does not end the link that replaced it", async () => {
+  const h = harness();
+  h.at(10_000, () => h.say("sign in to Claude"));
+  h.at(30_000, () => h.logins[0].end()); // the first sign-in's process is gone only now
+  h.at(40_000, () => h.say(goodCode(2)));
+  await h.run();
+  assert.equal(h.logins.length, 2, "no third sign-in was made");
+  assert.deepEqual(h.logins[1].submitted, [goodCode(2)], "the second link took its code");
+  assert.equal(h.posts.filter((p) => /older sign-in link/.test(p)).length, 0);
+});
+
+test("a restart between the link and the code makes a new link with a new sign-in: the code of the old link is refused, and the new link's code finishes", async () => {
+  const h = harness();
+  const stop = new Error("the helper was stopped");
+  let sleeps = 0;
+  await assert.rejects(h.run({ sleep: async (ms) => { h.t += ms; if (++sleeps >= 2) throw stop; } }), stop);
+  assert.match(h.posts[0], /state=ST1$/);
+  h.say(goodCode(1)); // the owner pastes the code of the link they were given before the restart
+  h.at(60_000, () => h.say(goodCode(2)));
+  await h.run();
+  assert.equal(h.logins.length, 2);
+  const after = h.posts.slice(1);
+  assert.match(after[0], /^Your agent is ready\..*state=ST2$/s, "the restart sends a new link");
+  assert.match(after[1], /^That code is from an older sign-in link\..*state=ST2$/s);
+  assert.ok(!after.some((p) => p.includes("state=ST1")), "the old link is never sent again, under a new sign-in or any other");
+  assert.deepEqual(h.logins[0].submitted, [], "the old code is given to no sign-in");
+  assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
+  assert.deepEqual(leaked(h), []);
+});
+
+test("when the sign-in gives no usable link the owner is told once and plainly, a link with an escape in it is never posted, and the wait goes on and sends the first good one", async () => {
+  const h = harness();
+  h.makeUrl = (n) => (n <= 2 * LINK_TRIES ? GARBLED(`S${n}`) : undefined);
+  h.at(60_000, () => h.say(goodCode(2 * LINK_TRIES + 1)));
+  await h.run();
+  assert.equal(h.logins.length, 2 * LINK_TRIES + 1, "each round asks LINK_TRIES times");
+  assert.match(h.posts[0], /^I could not make a Claude sign-in link, so I cannot sign in yet\. Please ask whoever set this agent up for help/);
+  assert.equal(h.posts.filter((p) => /could not make a Claude sign-in link/.test(p)).length, 1, "once, not at every round");
+  assert.match(h.posts[1], /^Your agent is ready\..*state=ST7$/s);
+  assert.ok(h.posts.every((p) => !/[\u0000-\u0008\u000b-\u001f]/.test(p)), "no escape or control byte reaches the owner");
+  assert.ok(h.logins.slice(0, 2 * LINK_TRIES).every((l) => l.cancelled), "each sign-in that gave no usable link is ended");
+  assert.deepEqual(h.logins.at(-1).submitted, [goodCode(2 * LINK_TRIES + 1)]);
+});
+
+test("a sign-in program that ends without a link is asked again at once, and the owner is told when none comes", async () => {
+  const h = harness();
+  h.linkless = (n) => n <= LINK_TRIES;
+  h.at(30_000, () => h.say(goodCode(LINK_TRIES + 1)));
+  const began = Date.now();
+  await h.run();
+  assert.ok(Date.now() - began < 5000, "a sign-in that has ended is not waited for until the time for its link is up");
+  assert.match(h.posts[0], /could not make a Claude sign-in link/);
+  assert.match(h.posts[1], new RegExp(`state=ST${LINK_TRIES + 1}$`));
+  assert.deepEqual(h.logins[LINK_TRIES].submitted, [goodCode(LINK_TRIES + 1)]);
+});
+
+test("a link the owner asked for that could not be made is made at the next round, and the owner is told meanwhile", async () => {
+  const h = harness();
+  h.linkless = (n) => n >= 2 && n <= 1 + LINK_TRIES;
+  h.at(10_000, () => h.say("sign in to Claude"));
+  h.at(60_000, () => h.say(goodCode(LINK_TRIES + 2)));
+  await h.run();
+  assert.match(h.posts[1], /could not make a Claude sign-in link/);
+  assert.match(h.posts[2], new RegExp(`^Here is a fresh sign-in link\\..*state=ST${LINK_TRIES + 2}$`, "s"));
+  assert.deepEqual(h.logins.at(-1).submitted, [goodCode(LINK_TRIES + 2)]);
+});
+
+test("a sign-in that gives a link with an escape in it twice and a good one the third time needs no word to the owner", async () => {
+  const h = harness();
+  h.makeUrl = (n) => (n < LINK_TRIES ? GARBLED(`S${n}`) : undefined);
+  h.at(30_000, () => h.say(goodCode(LINK_TRIES)));
+  await h.run();
+  assert.equal(h.logins.length, LINK_TRIES, "the third try is made in the same round");
+  assert.match(h.posts[0], new RegExp(`^Your agent is ready\\..*state=ST${LINK_TRIES}$`, "s"), "the first thing the owner is sent is the link");
+  assert.equal(h.posts.filter((p) => /could not make a Claude sign-in link/.test(p)).length, 0);
+  assert.deepEqual(h.logins.at(-1).submitted, [goodCode(LINK_TRIES)]);
+});
+
+test("the owner is told again when a link cannot be made after a link was made", async () => {
+  const h = harness();
+  h.linkless = (n) => n <= LINK_TRIES || (n >= LINK_TRIES + 2 && n <= 2 * LINK_TRIES + 1);
+  h.at(30_000, () => h.say("sign in to Claude"));
+  h.at(90_000, () => h.say(goodCode(2 * LINK_TRIES + 2)));
+  await h.run();
+  assert.equal(h.posts.filter((p) => /could not make a Claude sign-in link/.test(p)).length, 2, "one word for each time none could be made");
+  assert.deepEqual(h.logins.at(-1).submitted, [goodCode(2 * LINK_TRIES + 2)]);
+});
+
+test("a code with no # is given to the sign-in of the current link, which says whether it takes it", async () => {
+  const h = harness();
+  const bare = `NOHASHCODE${"0123456789".repeat(2)}`;
+  h.at(10_000, () => h.say(bare));
+  h.at(30_000, () => h.say("sign in to Claude"));
+  h.at(50_000, () => h.say(goodCode(2)));
+  await h.run();
+  assert.deepEqual(h.logins[0].submitted, [bare], "the current link's sign-in is given it, as Claude Code's own prompt takes a code that has no state");
+  assert.match(h.posts[1], /^The Claude sign-in did not work/);
+  assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
 });

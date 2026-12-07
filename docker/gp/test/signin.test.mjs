@@ -12,7 +12,7 @@ const { L } = await import("../layout.mjs");
 const { writeJson, writeFileAtomic } = await import("../setup.mjs");
 const { signAuthTag } = await import("../nipoa.mjs");
 const { authTag } = await import("../authtag.mjs");
-const { token, login, tokenTrialArgs } = await import("../claude.mjs");
+const { token, login, tokenTrialArgs, stripEscapes } = await import("../claude.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
 
 const hex = (b) => Buffer.from(b).toString("hex");
@@ -143,4 +143,108 @@ test("the token's trial runs without the plugin and with no MCP server, so its c
   const i = a.indexOf("--settings");
   assert.ok(i > 0);
   assert.deepEqual(JSON.parse(a[i + 1]), { enabledPlugins: { "ghost-protocol@ghost-protocol": false } });
+});
+
+// The address Claude Code prints (made-up values), and its stand-in that prints it the way a terminal that shows links makes it print it.
+const STATE = "STATE-0123456789-abcdefghijklmnopqrstuvwxyz";
+const ADDRESS = `https://claude.example/cai/oauth/authorize?code=true&client_id=00000000-0000-4000-8000-000000000000&response_type=code&scope=user%3Aprofile&code_challenge=CHALLENGE0&code_challenge_method=S256&state=${STATE}`;
+const linkFake = join(data, "fake-claude-link");
+writeFileSync(linkFake, readFileSync(new URL("./fake-claude-link.mjs", import.meta.url)));
+chmodSync(linkFake, 0o755);
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+
+/** One sign-in with the stand-in, which reads its settings from the environment that login() hands on. */
+async function linkLogin(env, code = "good-code") {
+  const keys = Object.keys(env);
+  Object.assign(process.env, { FAKE_ADDRESS: ADDRESS, ...env });
+  try {
+    const c = capture();
+    const stdin = new PassThrough();
+    const p = login(c.o, { claude: linkFake, stdin, active: () => true });
+    setTimeout(() => stdin.write(code + "\n"), 100);
+    // the code is read when the address is out, so a slow output delays it: give it the time
+    return { rc: await p, c };
+  } finally {
+    for (const k of ["FAKE_ADDRESS", ...keys]) delete process.env[k];
+  }
+}
+
+test("claude login gives the address alone when Claude Code prints it as a terminal hyperlink (BEL or ST, with parameters) or in colour, whole or one byte at a time", async () => {
+  for (const style of ["bel", "st", "colour", "plain"]) {
+    for (const piece of [0, 1]) {
+      // a pause between the pieces, so that each is a chunk of its own
+      const { rc, c } = await linkLogin({ FAKE_STYLE: style, FAKE_PIECE: String(piece), FAKE_STEP_MS: piece ? "1" : "0" });
+      assert.equal(rc, 0, `${style} ${piece}`);
+      assert.equal(c.out, `GP_CLAUDE_LOGIN_URL=${ADDRESS}\nGP_CLAUDE=active\n`, `${style} in pieces of ${piece}`);
+      assert.ok(!CONTROL.test(c.out + c.err), `${style} ${piece}: no escape or control byte is passed on`);
+      assert.match(c.err, /claude: Opening browser to sign in…\n/, `${style} ${piece}: a character that a chunk cut in two is put together again`);
+    }
+  }
+});
+
+test("claude login asks Claude Code for a plain address (FORCE_HYPERLINK=0), and reads the address alone from one that does not heed it", async () => {
+  const heeded = await linkLogin({ FAKE_STYLE: "bel", FAKE_HONORS: "1" });
+  assert.match(heeded.c.err, /claude: hyperlinks=0\n/, "Claude Code is started with the setting that turns the escape off");
+  assert.equal(heeded.c.out, `GP_CLAUDE_LOGIN_URL=${ADDRESS}\nGP_CLAUDE=active\n`);
+  const ignored = await linkLogin({ FAKE_STYLE: "bel", FAKE_HONORS: "0" });
+  assert.equal(ignored.c.out, `GP_CLAUDE_LOGIN_URL=${ADDRESS}\nGP_CLAUDE=active\n`, "the reader does not depend on it");
+});
+
+test("claude login: the address line of one stream is not joined to a half line of the other", async () => {
+  const { c } = await linkLogin({ FAKE_STYLE: "bel", FAKE_FD: "stderr", FAKE_PIECE: "7", FAKE_STEP_MS: "1" });
+  assert.equal(c.out, `GP_CLAUDE_LOGIN_URL=${ADDRESS}\nGP_CLAUDE=active\n`);
+  assert.match(c.err, /claude: Opening browser to sign in…\n/, "the greeting, half of it written before the address line of the other stream, is one line");
+});
+
+test("claude login gives the first address only: a second address line of Claude Code's is not a second link", async () => {
+  const { rc, c } = await linkLogin({ FAKE_STYLE: "bel", FAKE_SECOND: "1" });
+  assert.equal(rc, 0);
+  assert.equal(c.out, `GP_CLAUDE_LOGIN_URL=${ADDRESS}\nGP_CLAUDE=active\n`, "one address, the first");
+  assert.ok(!c.err.includes("SECONDSTATE"), "and the second is not logged either");
+});
+
+test("escapes are stripped from every place a chunk can stop, and what an escape cut in two leaves is kept for the next chunk, never passed on", () => {
+  const whole = [
+    "plain ",
+    `\x1b]8;;${ADDRESS}\x07link\x1b]8;;\x07`, // a hyperlink ended by BEL
+    `\x1b]8;id=7;${ADDRESS}\x1b\\link\x1b]8;;\x1b\\`, // with parameters, ended by ESC \
+    "\x1b[38;5;75m\x1b[4mcolour\x1b[24m\x1b[39m\x1b[2K\x1b[?25l", // CSI
+    "\x1b7\x1b(B\x1b=", // other escapes
+    "\x1bPdevice string\x1b\\\x1b_apc\x1b\\", // DCS and APC
+    "\x9b31mc1 colour\x9d8;;x\x07\x9d8;;\x9c", // C1 forms
+    "bell\x07 and bs\x08 and nul\x00 and del\x7f",
+    "tab\tcr\r\nend\n",
+  ].join("");
+  const expected = "plain linklinkcolour" + "c1 colour" + "bell and bs and nul and deltab\tcr\r\nend\n";
+  const all = stripEscapes(whole);
+  assert.equal(all.text, expected);
+  assert.equal(all.rest, "");
+  // every cut in two
+  for (let k = 0; k <= whole.length; k++) {
+    const a = stripEscapes(whole.slice(0, k));
+    const b = stripEscapes(a.rest + whole.slice(k));
+    assert.equal(a.text + b.text, expected, `cut at ${k}`);
+    assert.equal(b.rest, "", `cut at ${k}: nothing is left over at the end`);
+    assert.ok(!CONTROL.test(a.text.replace(/[\t\r\n]/g, "")), `cut at ${k}: no control byte is passed on`);
+  }
+  // one character at a time
+  let rest = "";
+  let text = "";
+  for (const ch of whole) {
+    const r = stripEscapes(rest + ch);
+    text += r.text;
+    rest = r.rest;
+  }
+  assert.equal(text + rest, expected);
+  // a sequence that never ends is dropped when it is longer than a sequence can be, and its text is not kept as an escape for ever
+  const never = stripEscapes(`\x1b]8;;${"x".repeat(5000)}`);
+  assert.equal(never.rest, "");
+  assert.ok(never.text.length > 4000, "the introducer alone is dropped");
+  // a broken sequence (an escape inside an OSC that is not the end of it) loses its introducer and no more
+  assert.equal(stripEscapes("a\x1b]8;;u\x1b[31mb").text, "a]8;;ub");
+  // an escape that is cut at the very end waits
+  assert.deepEqual(stripEscapes("ab\x1b"), { text: "ab", rest: "\x1b" });
+  assert.deepEqual(stripEscapes("ab\x1b[38;5"), { text: "ab", rest: "\x1b[38;5" });
+  assert.deepEqual(stripEscapes("ab\x1b]8;;http"), { text: "ab", rest: "\x1b]8;;http" });
+  assert.deepEqual(stripEscapes("ab\x1b]8;;http\x1b"), { text: "ab", rest: "\x1b]8;;http\x1b" });
 });

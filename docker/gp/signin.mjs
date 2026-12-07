@@ -11,6 +11,10 @@
 //
 // It talks to the relay as the agent: the DM is opened by buzz-mcp's own `dm` tool (which knows how Buzz makes one), and the messages are read and sent with the adapter's relay client.
 // A relay that does not answer is tried again, for as long as the wait lasts. The helper keeps what it has handled in the volume (signin.json), so that a restart does not answer a code twice.
+//
+// A link and the verifier that makes its code useful live in one process (the sign-in program's), so a link is only ever the current one while that program runs: a new link, whether the owner asked for
+// it or a restart made it, replaces the old, and a code that ends with the state of any other link is answered with the current one and never given to the sign-in. A link that is not one clean https
+// address with one plain state (a terminal's escape bytes in it, say) is never posted, since nothing the owner pasted could match it: the program is asked again, and when it still gives none, the owner is told.
 import { PassThrough } from "node:stream";
 import { verifyEvent } from "nostr-tools/pure";
 import { existsSync, readFileSync } from "node:fs";
@@ -28,6 +32,8 @@ export const LINK_WAIT_MS = 30 * 1000;
 export const NUDGE_MS = 5 * 60 * 1000;
 /** A code that Claude has not taken, one way or the other, in this long was not taken. */
 export const CODE_WAIT_MS = 2 * 60 * 1000;
+/** How many times a link is asked of the sign-in program before the owner is told there is none. */
+export const LINK_TRIES = 3;
 const KIND_MESSAGE = 9;
 const HANDLED_KEPT = 200;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
@@ -68,20 +74,39 @@ export const asksLogin = (text) => {
   return t.length < 200 && (/(^|\s)\/login\b/i.test(t) || /\b(sign|log)\s?in\b[^.\n]{0,20}\bclaude\b/i.test(t));
 };
 
-/** The state a sign-in link carries; a code ends with `#` and the same state when it is the link's own. */
-export const stateOfUrl = (url) => {
+// The state Claude Code makes is 43 characters of base64url; a shorter or longer one is allowed here, and no other character is.
+const STATE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * The state of a sign-in link, or null when it is not one: one https address in printable ASCII (no escape or control byte, no space), the OAuth authorize path, and exactly one `state` that is
+ * plain. A code ends with `#` and the same state when it is the link's own.
+ */
+export function linkState(url) {
+  if (typeof url !== "string" || url.length > 4096 || !/^https:\/\/[\x21-\x7e]+$/.test(url)) return null;
   try {
-    return new URL(url).searchParams.get("state") ?? "";
+    const u = new URL(url);
+    const states = u.searchParams.getAll("state");
+    return /\/oauth\/authorize$/.test(u.pathname) && states.length === 1 && STATE.test(states[0]) ? states[0] : null;
   } catch {
-    return "";
+    return null;
   }
-};
+}
+
+/** The state a sign-in link carries ("" for what is not a link). */
+export const stateOfUrl = (url) => linkState(url) ?? "";
+
+/** The state a pasted code ends with: what follows the last `#`, up to a character a state cannot have (a full stop that ends the owner's sentence, say). "" when it has no `#`. */
+export const stateOfCode = (code) => (code.includes("#") ? /^[A-Za-z0-9_-]*/.exec(code.slice(code.lastIndexOf("#") + 1))[0] : "");
+
+/** The code as the sign-in is given it: up to `#` and the state, and nothing after the state. */
+export const cleanCode = (code) => (code.includes("#") ? code.slice(0, code.lastIndexOf("#") + 1) + stateOfCode(code) : code);
 
 const FIRST = (url) => `Your agent is ready. First it needs your own Claude account, because it runs on your plan. Open this link, sign in with your Claude account, then paste the code it shows you as a reply here:\n\n${url}`;
 const FRESH = (url) => `Here is a fresh sign-in link. Open it, sign in with your Claude account, then paste the code it shows you as a reply here:\n\n${url}`;
 const STALE = (url) => `That code is from an older sign-in link. Use this one, then paste its code here:\n\n${url}`;
 const NUDGE = (url) => `I am waiting for your Claude sign-in before I can answer. Open this link, sign in, then paste the code it shows you here (or say "sign in to Claude" for a fresh link):\n\n${url}`;
 const FAILED = 'The Claude sign-in did not work: the code may be wrong, incomplete or expired. Say "sign in to Claude" for a fresh link.';
+const NO_LINK = "I could not make a Claude sign-in link, so I cannot sign in yet. Please ask whoever set this agent up for help: the program that makes the link gave me none I can use. I keep trying, and I will send the link here as soon as I have one.";
 const DONE = "You are signed in. I am starting now; what you wrote while you waited is waiting for me.";
 
 /**
@@ -97,23 +122,40 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
   const keep = () => store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
   const consumed = [];
   let channel = null;
-  let attempt = null; // { url, submit, done, cancel, settled, ok, state }
-  let greeted = false; // the first link was posted: after that a new one is made when the owner asks, or sends a code that has no link
+  let attempt = null; // { url, submit, done, cancel, settled, ok, state }: the current link, and the one sign-in program that can use a code of it
+  let owed = FIRST; // the message that a new link is still to be posted with: the first one, then what the owner asked for or a code that had no link; null while the current link is posted
+  let noLinkTold = false; // the owner was told there is no link, and has not been given one since
   let nudgedAt = 0;
   let lastError = ""; // a relay that is down is said once, not at every round
 
-  // A sign-in link: a new one replaces the one there is.
+  // A sign-in link: a new one replaces the one there is. Each link is asked of its own sign-in program, which is ended when it is replaced. One that gives no usable link is asked again (LINK_TRIES times),
+  // and the owner is told once when none comes, so that the wait is never silent about it: it goes on trying at every round, and `owed` keeps the link that is still to be posted.
   const link = async (say) => {
+    owed = say;
     attempt?.cancel();
-    const a = startLogin();
-    const url = await within(a.url, LINK_WAIT_MS);
-    if (!url) {
-      a.cancel();
-      throw new Error("the sign-in gave no link");
+    attempt = null;
+    let made = null;
+    for (let tries = 0; tries < LINK_TRIES && !made; tries++) {
+      const a = startLogin();
+      const url = await within(Promise.race([a.url, a.done.then(() => null, () => null)]), LINK_WAIT_MS);
+      const state = linkState(url);
+      if (state === null) a.cancel();
+      else made = { ...a, url, state, settled: false, ok: false };
     }
-    attempt = { ...a, url, state: stateOfUrl(url), settled: false, ok: false };
-    attempt.done.then(() => ((attempt.settled = true), (attempt.ok = true)), () => (attempt.settled = true));
-    await tools.post(channel, say(url));
+    if (!made) {
+      if (!noLinkTold) {
+        await tools.post(channel, NO_LINK);
+        noLinkTold = true;
+      }
+      throw new Error("the sign-in gave no usable link");
+    }
+    noLinkTold = false;
+    // The handlers hold this attempt itself: the sign-in of a link that was replaced ends later, and must not mark the link that replaced it.
+    const mine = made;
+    mine.done.then(() => ((mine.settled = true), (mine.ok = true)), () => (mine.settled = true));
+    attempt = mine;
+    await tools.post(channel, say(mine.url));
+    owed = null;
     nudgedAt = now();
   };
 
@@ -121,10 +163,7 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     if (signedIn()) break;
     try {
       channel ??= await tools.channel(owner);
-      if (!greeted) {
-        await link(FIRST);
-        greeted = true;
-      }
+      if (owed) await link(owed);
       const heard = await tools.since(channel, since);
       lastError = "";
       for (const m of heard) {
@@ -134,16 +173,18 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
         const code = codeIn(m.content);
         if (code) {
           consumed.push(m);
-          if (attempt && !attempt.settled && (!code.includes("#") || code.slice(code.lastIndexOf("#") + 1) === attempt.state)) {
-            attempt.submit(code);
+          if (attempt && !attempt.settled && (!code.includes("#") || stateOfCode(code) === attempt.state)) {
+            attempt.submit(cleanCode(code));
             const end = now() + CODE_WAIT_MS;
             while (!attempt.settled && !signedIn() && now() < end) await sleep(pollMs);
             if (attempt.ok || signedIn()) break;
             log("the code was not taken");
             attempt = null;
             await tools.post(channel, FAILED);
-          } else if (attempt && !attempt.settled) await tools.post(channel, STALE(attempt.url));
-          else await link(STALE);
+          } else if (attempt && !attempt.settled) {
+            log(`a code of another link: its state is ${stateOfCode(code).length} characters, the link's is ${attempt.state.length}`); // lengths only: never a value
+            await tools.post(channel, STALE(attempt.url));
+          } else await link(STALE);
         } else if (asksLogin(m.content)) {
           consumed.push(m);
           await link(FRESH);
