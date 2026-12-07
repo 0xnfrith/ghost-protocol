@@ -8,6 +8,12 @@
 // it keeps the key, so it prints the same public key, and takes the new
 // name, relay and owner. Any failure is GP_ERROR=init-failed.
 //
+//   docker run --rm -v gp-<slug>-data:/data <image> init --name <name> --relay <relay url> --owner <owner public key> --agent <agent public key>
+//
+// With --agent, the agent's key is Buzz Desktop's (the Desktop bridge: adapters/buzz/README.md, "Desktop bridge"), for a
+// community that requires NIP-FI: no key is made or kept in the volume, and the config says `bridge: true` with the
+// agent's public key. A volume that already holds a key is refused: its agent is another one.
+//
 //   gp slug <name>   prints GP_SLUG, the name's slug (lower-case letters,
 //                    digits and -), for the container and volume names
 import { existsSync, readFileSync } from "node:fs";
@@ -31,7 +37,7 @@ export async function init(argv, out) {
   const o = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (!["--name", "--relay", "--owner"].includes(a)) throw fail(`unknown argument ${a.split("=")[0]}; usage: init --name <name> --relay <relay url> --owner <owner public key>`);
+    if (!["--name", "--relay", "--owner", "--agent"].includes(a)) throw fail(`unknown argument ${a.split("=")[0]}; usage: init --name <name> --relay <relay url> --owner <owner public key> [--agent <agent public key>]`);
     if (i + 1 >= argv.length) throw fail(`${a} needs a value`);
     o[a.slice(2)] = argv[++i];
   }
@@ -51,23 +57,37 @@ export async function init(argv, out) {
     throw fail("--owner must be the owner's public key: 64 hex characters or npub1");
   }
   let pubkey;
-  try {
-    if (existsSync(L.key)) {
-      pubkey = publicKeyOf(parseSecretKey(readFileSync(L.key, "utf8")));
-    } else {
-      const { generateSecretKey } = await import("nostr-tools/pure");
-      const sk = generateSecretKey();
-      writeFileAtomic(L.key, Buffer.from(sk).toString("hex") + "\n", 0o600);
-      pubkey = publicKeyOf(sk);
-      sk.fill(0);
+  let bridged = {};
+  if (o.agent !== undefined) {
+    try {
+      pubkey = parsePublicKey(o.agent, "the agent public key");
+    } catch {
+      throw fail("--agent must be the agent's public key: 64 hex characters or npub1");
     }
-  } catch {
-    throw fail("could not read or make the agent's key in the data volume (is /data a volume?)");
+    if (existsSync(L.key)) throw fail("this volume holds an agent key already: an agent whose key Buzz Desktop holds needs a volume of its own");
+    bridged = { bridge: true, agent: pubkey };
+  } else if (readJson(L.config).bridge === true) {
+    throw fail("this volume is a Desktop bridge agent's: its key is Buzz Desktop's, so give --agent");
+  }
+  if (o.agent === undefined) {
+    try {
+      if (existsSync(L.key)) {
+        pubkey = publicKeyOf(parseSecretKey(readFileSync(L.key, "utf8")));
+      } else {
+        const { generateSecretKey } = await import("nostr-tools/pure");
+        const sk = generateSecretKey();
+        writeFileAtomic(L.key, Buffer.from(sk).toString("hex") + "\n", 0o600);
+        pubkey = publicKeyOf(sk);
+        sk.fill(0);
+      }
+    } catch {
+      throw fail("could not read or make the agent's key in the data volume (is /data a volume?)");
+    }
   }
   if (pubkey === owner) throw fail("the owner key and the agent key must differ");
   const cfg = readJson(L.config);
   try {
-    writeJson(L.config, { ...cfg, name, slug: slugOf(name), relay_url: o.relay, owner });
+    writeJson(L.config, { ...cfg, name, slug: slugOf(name), relay_url: o.relay, owner, ...bridged });
   } catch {
     throw fail("could not write the settings into the data volume");
   }

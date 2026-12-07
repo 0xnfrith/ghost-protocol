@@ -776,6 +776,27 @@ Block's buzz-mcp `repo` tool hands out a git header only through Buzz Desktop, s
 - [`src/git-credential.mjs`](src/git-credential.mjs) is git's helper on the session's side: `--socket <path> get|store|erase|probe`. On `get` it answers only a relay's own challenge (`wwwauth[]=Nostr …`), and only to a git that sends `capability[]=authtype`. It sends the key side only the protocol, host and path, then prints `authtype=Nostr` with the sign-in, marked ephemeral. It writes the sign-in to git's stdout only. `probe` prints the socket's public key.
 
 
+## Desktop bridge
+
+Some communities admit an agent only with evidence that Buzz Desktop attaches for its owner, renewed as it runs out. For such a community the agent's key stays in Buzz Desktop: the GHOST Protocol Buzz plugin registers an agent type ("key in Buzz"), Desktop makes and holds the key, and the agent's container holds none. `gp init --agent <pubkey>` makes such a volume (it refuses a volume that holds a key, and a later `gp init` without `--agent` is refused); its config says `bridge: true` and names the agent's key.
+
+**The link.** The plugin runs `docker exec -i <container> gp bridge`. `gp bridge` (`docker/gp/bridge.mjs`, with the hub in [`src/bridge.mjs`](src/bridge.mjs)) speaks lines of JSON on its stdin and stdout with the plugin, and serves the session's two servers on a Unix socket, `GP_BRIDGE_SOCKET` (default `/tmp/gp-bridge/hub.sock`, folder 0700, socket 0600). With `GP_BRIDGE_SOCKET` set, the launcher runs [`src/bridge-channel.mjs`](src/bridge-channel.mjs) for `channel` and [`src/bridge-mcp.mjs`](src/bridge-mcp.mjs) for `buzz-mcp`. It runs no key command, drops `BUZZ_KEY_COMMAND` and `BUZZ_PRIVATE_KEY` from their environment, refuses to start beside `BUZZ_KEY_SOCKET`, and refuses every other target. No credential crosses the link: Desktop signs each event itself.
+
+**What reaches the session.** Desktop hands the plugin only the messages it would act on for the agent: a mention by the owner, or by someone the owner's attestation covers, and a direct message. The bridge channel judges each one again as the channel does (signature, mention, the agent's own words, the sender allowlist, the channels), with the same meta, and with the thread the plugin read through Desktop. **Such an agent answers only mentions and direct messages.**
+
+**Its Buzz tools.** `bridge-mcp` takes each JSON-RPC message from the session and sends it through the hub to the plugin, which answers it with Desktop's own Buzz tools for the agent. Desktop offers more tools than GHOST Protocol does (plugins, apps, GitHub reviews and others), so both sides keep an allowlist: the MCP methods a session needs, and on `tools/call` only GHOST Protocol's own Buzz tools ([`src/bridge-tools.mjs`](src/bridge-tools.mjs): the names in [`buzz-mcp.tools`](buzz-mcp.tools) less `BRIDGE_EXCLUDED`, which a test holds). Under a buzz-mcp name Desktop's handler acts as Desktop, so the tools that would reach past the agent's own conversations are excluded: `agent_create`, `agent_update` and `team_update` (drafts of the owner's agents and teams), every `solo_worker_*` (the owner's Solo workers) and `self_handoff`. `tools/list` is cut down to them, and a call to any other tool is refused in the container, and again by the plugin, which decides. The server keeps the name `buzz`, so the hooks above (`destructive-deny`, the reply guard and the rest) match its tools as before.
+
+**Limits.** Lines over 1 MiB are dropped whole, a malformed line is dropped, at most 32 requests wait in the hub (8 in the plugin), and at most 100 deliveries wait for the channel. Logs (`.gp/bridge.log`, the channel's log) name what was dropped by kind, never its text.
+
+**What is off.** For such an agent:
+
+- the channel's `task` and `task_list` tools, the status line, presence and the activity dots;
+- `launch.mjs send`, `task`, `thread` and `status`, so the one-shot commands and the hooks that read a thread through them (the auto-mode guard among them) fail for it;
+- the relay check (`gp status` asks the hub whether Desktop is attached: `desktop-not-connected` when not) and the profile the image publishes;
+- the [git sign-in](#git-sign-in): it signs Nostr HTTP auth (NIP-98) for git with the agent's key, and there is none on this side, so no git credential helper is set up for the agent. Its `repo` tool goes to Desktop like every other Buzz tool.
+
+Tests: `test/bridge.test.mjs` here and `docker/gp/test/bridge.test.mjs`.
+
 ## buzz-mcp
 
 Block does not publish buzz-mcp as a package, and updates it often. This adapter therefore pins the exact `block/buzz-app` commit it is built from, in [`buzz-mcp.pin`](buzz-mcp.pin).

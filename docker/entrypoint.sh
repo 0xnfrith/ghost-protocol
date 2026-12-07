@@ -96,7 +96,18 @@ unset GP_RELAY_KEY
 # The agent's own Buzz profile, its name from init (docker/gp/profile.mjs):
 # sent once the relay takes it, again only after a new name. It runs from
 # here, before the Claude sign-in, so the name shows while that waits.
-gp profile publish --retry 2>>"$GPDIR/profile.log" >/dev/null &
+# A Desktop bridge agent (Buzz Desktop holds its key: adapters/buzz/README.md, "Desktop bridge") has no key here to sign
+# its profile with: Desktop keeps the name and picture it was made with. Its Buzz servers reach Desktop through the hub
+# that `gp bridge` serves at GP_BRIDGE_SOCKET.
+bridged=0
+[ "$(jq -r '.bridge // false' "$GPDIR/config.json" 2>/dev/null || true)" = true ] && bridged=1
+if [ "$bridged" = 1 ]; then
+    GP_BRIDGE_SOCKET=${GP_BRIDGE_SOCKET:-/tmp/gp-bridge/hub.sock}
+    export GP_BRIDGE_SOCKET
+    sleep infinity &
+else
+    gp profile publish --retry 2>>"$GPDIR/profile.log" >/dev/null &
+fi
 profile_pid=$!
 
 # The plugin, from the image's own checkout (a directory marketplace). A new

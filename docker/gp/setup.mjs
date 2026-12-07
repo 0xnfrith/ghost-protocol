@@ -64,10 +64,16 @@ export function seedFromEnv(env) {
   }
 }
 
+/** Whether the volume is a Desktop bridge agent's: Buzz Desktop holds its key (init --agent; adapters/buzz/README.md, "Desktop bridge"). */
+export const bridged = (cfg) => cfg.bridge === true && /^[0-9a-f]{64}$/.test(cfg.agent ?? "");
+
 export function pluginOptions(cfg) {
   return {
     buzz_relay_url: cfg.relay_url,
-    buzz_key_command: `cat ${L.key}`,
+    // A bridged agent has no key here: the adapter's launcher runs the bridge forms of the channel and the Buzz tools,
+    // which reach Desktop through GP_BRIDGE_SOCKET (the entrypoint sets it), and the channel watches the agent's key.
+    buzz_key_command: bridged(cfg) ? "" : `cat ${L.key}`,
+    ...(bridged(cfg) ? { buzz_watch_pubkey: cfg.agent } : {}),
     buzz_key_socket: "",
     // buzz-mcp sends files from the workspace, not only the home (the outbox attach hook checks each one).
     buzz_mcp_root: ROOT,
@@ -264,7 +270,8 @@ export function setup(env = process.env) {
   const cfg = readJson(L.config);
   if (!cfg.relay_url || !cfg.owner) return "error not set up: run init first (no relay or owner)";
   ensureAllowlist();
-  if (!existsSync(L.key)) return "error not set up: run init first (no agent key)";
+  if (!existsSync(L.key) && !bridged(cfg)) return "error not set up: run init first (no agent key)";
+  if (existsSync(L.key) && cfg.bridge === true) return "error the volume holds an agent key and says Buzz Desktop holds it: one of the two is wrong";
 
   const cj = readJson(L.claudeJson);
   cj.hasCompletedOnboarding = true;

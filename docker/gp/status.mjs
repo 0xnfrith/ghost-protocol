@@ -37,7 +37,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { INTERFACE, GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
-import { readJson, writeJson } from "./setup.mjs";
+import { bridged, readJson, writeJson } from "./setup.mjs";
 import { adapter } from "./paths.mjs";
 import { finish, updateState, FAILED_SHOWN_MS } from "./update.mjs";
 import { updateField } from "./releases.mjs";
@@ -148,7 +148,25 @@ async function relayProbe(cfg, now) {
 export const refusedMessage = (agentPubkey) =>
   `the relay refused the agent's login with the owner's attestation: the relay must have owner attestations on (BUZZ_ALLOW_NIP_OA_AUTH=true), and the owner must be a relay member there; then the agent (${agentPubkey}) gets in at its next try, within about a minute`;
 
-export async function collect({ now = Date.now(), probe = relayProbe, claude = claudeActive } = {}) {
+/** What gp status says while Buzz Desktop does not run a Desktop bridge agent: it works only while Desktop runs it. */
+export const DESKTOP_NOT_CONNECTED = "Buzz Desktop is not open, or it does not run this agent now: the agent's key is Desktop's, so it works only while Desktop runs it";
+
+/** A Desktop bridge agent's relay: connected while Desktop runs it through `gp bridge` (adapters/buzz/src/bridge.mjs). */
+async function bridgeProbe(env = process.env) {
+  const { BridgeClient, DEFAULT_SOCKET } = await import(adapter("src/bridge.mjs"));
+  const c = new BridgeClient({ socketPath: env.GP_BRIDGE_SOCKET || DEFAULT_SOCKET });
+  try {
+    await c.open();
+    const answer = await Promise.race([c.state(), new Promise((r) => setTimeout(() => r({ attached: false }), 2000))]);
+    return answer.attached === true ? "connected" : "unreachable";
+  } catch {
+    return "unreachable";
+  } finally {
+    c.close();
+  }
+}
+
+export async function collect({ now = Date.now(), probe = relayProbe, claude = claudeActive, bridge = bridgeProbe } = {}) {
   // A swap to this version is done once this container answers (the plugin
   // waits for a status with the new version).
   try {
@@ -159,9 +177,11 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
   const cfg = readJson(L.config);
   const [phase, since = ""] = read(L.agentState).split(/\s+/);
   let agentPubkey = null;
+  const isBridged = bridged(cfg);
   try {
     const { parseSecretKey, publicKeyOf } = await import(adapter("src/config.mjs"));
-    agentPubkey = existsSync(L.key) ? publicKeyOf(parseSecretKey(read(L.key))) : null;
+    // A Desktop bridge agent's key is Desktop's: init kept only its public key.
+    agentPubkey = isBridged ? cfg.agent : existsSync(L.key) ? publicKeyOf(parseSecretKey(read(L.key))) : null;
   } catch {
     agentPubkey = null;
   }
@@ -184,9 +204,10 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
     s.error = { code: "not-set-up", message: "the agent is not set up: run init" };
     return s;
   }
-  const fromLog = phase === "running" ? relayLogResult(read(L.channelLog + ".1") + "\n" + read(L.channelLog), since) : { relay: null };
-  // A probe answers {relay, refusal}; a bare string (a test's) is the relay alone.
-  const found = fromLog.relay ? fromLog : await probe(cfg, now);
+  const fromLog = phase === "running" && !isBridged ? relayLogResult(read(L.channelLog + ".1") + "\n" + read(L.channelLog), since) : { relay: null };
+  // A probe answers {relay, refusal}; a bare string (a test's) is the relay alone. A Desktop bridge agent never opens
+  // the relay itself: it is connected while Desktop runs it.
+  const found = isBridged ? await bridge() : fromLog.relay ? fromLog : await probe(cfg, now);
   s.relay = typeof found === "string" ? found : found.relay;
   const refusal = typeof found === "string" ? null : found.refusal;
   if (phase === "error") {
@@ -204,7 +225,8 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
   // A new agent: needs-auth-tag first, needs-claude after it, whichever of the
   // two is done first; then connecting, then running. An agent that the relay
   // takes without a tag (a relay member) needs none.
-  else if (!read(L.tag) && s.relay !== "connected") s.state = "needs-auth-tag";
+  // Desktop attaches the owner's attestation to what a Desktop bridge agent signs, so it needs no tag here.
+  else if (!isBridged && !read(L.tag) && s.relay !== "connected") s.state = "needs-auth-tag";
   else if (s.claude === "not-active") s.state = "needs-claude";
   else if (s.relay === "connected" && phase === "running") s.state = "running";
   else {
@@ -212,6 +234,7 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
     if (s.relay === "refused-not-member") s.error = { code: "relay-refused", message: refusedMessage(s.agent_pubkey) };
   }
   // A refused upgrade is said whatever else the agent still needs: no tag or sign-in gets past it.
+  if (isBridged && s.relay !== "connected" && !s.error) s.error = { code: "desktop-not-connected", message: DESKTOP_NOT_CONNECTED };
   if (s.relay === "refused-at-handshake" && !s.error) s.error = { code: "relay-refused-at-handshake", message: refusal ? handshakeRefusedMessage(refusal) : "The relay refused the connection" };
   return s;
 }

@@ -15,6 +15,8 @@
 //   node launch.mjs thread …   the replies in a thread, then exit
 //                              (src/thread.mjs; the auto-mode guard reads
 //                              its owner's answers with it)
+//   GP_BRIDGE_SOCKET=<socket> node launch.mjs channel|buzz-mcp
+//                              the Desktop bridge: no key here (README.md, "Desktop bridge")
 //
 // Dependencies are installed into this adapter's own folder on first run.
 //
@@ -526,6 +528,26 @@ async function serve(target) {
   // delete it themselves), so it leaves this process's environment now: a
   // child process started later would otherwise inherit it.
   delete process.env.BUZZ_PRIVATE_KEY;
+}
+
+// The Desktop bridge (README.md, "Desktop bridge"): an agent whose key Buzz Desktop holds, on a community that requires
+// NIP-FI. There is no key here, so nothing below reads one: the channel and the Buzz tools run their bridge forms, which
+// reach Desktop through the hub at GP_BRIDGE_SOCKET (src/bridge.mjs). Every other target is refused, since each needs the key.
+const BRIDGED = { channel: "bridge-channel.mjs", "buzz-mcp": "bridge-mcp.mjs" };
+if (setting("GP_BRIDGE_SOCKET")) {
+  const bridged = process.argv[2];
+  if (setting("BUZZ_KEY_SOCKET")) fail("GP_BRIDGE_SOCKET and BUZZ_KEY_SOCKET are both set: a bridged agent has no key service");
+  if (!Object.hasOwn(BRIDGED, bridged)) fail(`GP_BRIDGE_SOCKET is set, so only channel and buzz-mcp run here (Buzz Desktop holds the key), not ${String(bridged).slice(0, 20)}`);
+  ensureDeps();
+  const env = { ...process.env };
+  delete env.BUZZ_KEY_COMMAND;
+  delete env.BUZZ_PRIVATE_KEY;
+  const child = spawn(process.execPath, [join(ROOT, "src", BRIDGED[bridged]), ...process.argv.slice(3)], { stdio: "inherit", env });
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+  child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+  child.on("error", () => fail("could not start the server process"));
+  // Never settles: this process ends with its child (above), and the lines below, which read the key, never run.
+  await new Promise(() => {});
 }
 
 const target = process.argv[2];
