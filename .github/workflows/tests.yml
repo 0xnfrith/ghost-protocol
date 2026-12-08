@@ -127,11 +127,8 @@ jobs:
       actions: read
     uses: ./.github/workflows/evals.yml
     secrets:
-      GP_EVAL_EXE_TOKEN: ${{ secrets.GP_EVAL_EXE_TOKEN }}
-      GP_EVAL_OPERATOR_KEY: ${{ secrets.GP_EVAL_OPERATOR_KEY }}
+      GP_EVAL_BOAT_KEY: ${{ secrets.GP_EVAL_BOAT_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      GP_EVAL_RELAY_URL: ${{ secrets.GP_EVAL_RELAY_URL }}
-      GP_EVAL_CHANNEL_ID: ${{ secrets.GP_EVAL_CHANNEL_ID }}
 
   gates:
     name: gates
