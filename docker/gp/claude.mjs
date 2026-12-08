@@ -161,8 +161,9 @@ function lineReader(onLine) {
 
 export function login(out, { claude = CLAUDE(), stdin = process.stdin, active = claudeActive, timeoutMs = 15 * 60 * 1000 } = {}) {
   return new Promise((resolve, reject) => {
-    // FORCE_HYPERLINK=0 asks Claude Code for a plain address; the reader above does not depend on it.
-    const child = spawn(claude, ["auth", "login", "--claudeai"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "", BROWSER: "true", FORCE_HYPERLINK: "0" } });
+    // FORCE_HYPERLINK=0 asks Claude Code for a plain address; the reader above does not depend on it. CLAUDE_CODE_FULL_SIGN_IN_LINK=1 asks 2.1.337 for the full address, with its `state`, and not the compact one
+    // that it prints otherwise (a version that has no such switch ignores it, and signin.mjs reads the compact one too).
+    const child = spawn(claude, ["auth", "login", "--claudeai"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "", BROWSER: "true", FORCE_HYPERLINK: "0", CLAUDE_CODE_FULL_SIGN_IN_LINK: "1" } });
     let shown = false;
     // Each stream has its own reader: a line of one is never joined to a half line of the other. The address counts when its line has ended, never from a chunk that stops inside it.
     const onLine = (line) => {
@@ -214,8 +215,12 @@ export function login(out, { claude = CLAUDE(), stdin = process.stdin, active = 
       if (!sent) end();
     });
     const limit = setTimeout(end, timeoutMs);
-    child.on("error", () => reject(new GpError("claude-login-failed", "could not run claude auth login")));
-    child.on("exit", (code) => {
+    child.on("error", (err) => {
+      clearTimeout(limit);
+      out.log(`claude did not start: ${err?.code ?? "error"}`);
+      reject(new GpError("claude-login-failed", "could not run claude auth login"));
+    });
+    child.on("exit", (code, signal) => {
       clearTimeout(limit);
       stdin.pause?.();
       if (code === 0 && active()) {
@@ -227,7 +232,10 @@ export function login(out, { claude = CLAUDE(), stdin = process.stdin, active = 
         out.kv("CLAUDE", "active");
         if (restartAgent()) out.log("the agent restarts to use the new sign-in");
         resolve(0);
-      } else reject(new GpError("claude-login-failed", "the sign-in did not finish; the code may be wrong, incomplete or expired, so start again for a new address"));
+      } else {
+        out.log(`claude ended with ${code === null ? `signal ${signal}` : `code ${code}`}`);
+        reject(new GpError("claude-login-failed", "the sign-in did not finish; the code may be wrong, incomplete or expired, so start again for a new address"));
+      }
     });
   });
 }

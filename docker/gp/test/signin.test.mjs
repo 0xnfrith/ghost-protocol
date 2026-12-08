@@ -182,12 +182,47 @@ test("claude login gives the address alone when Claude Code prints it as a termi
   }
 });
 
+test("claude login gives the address when Claude Code prints it on the line after \"visit:\" (2.1.337's layout), in every wrapping, whole or one byte at a time", async () => {
+  for (const layout of ["nextline", "inline"]) {
+    for (const style of ["plain", "bel", "st", "colour"]) {
+      for (const piece of [0, 1]) {
+        const { rc, c } = await linkLogin({ FAKE_LAYOUT: layout, FAKE_STYLE: style, FAKE_PIECE: String(piece), FAKE_STEP_MS: piece ? "1" : "0" });
+        assert.equal(rc, 0, `${layout} ${style} ${piece}`);
+        assert.equal(c.out, `GP_CLAUDE_LOGIN_URL=${ADDRESS}\nGP_CLAUDE=active\n`, `${layout} ${style} in pieces of ${piece}`);
+        // On its own line the address is the whole line and is not logged; the words before it are.
+        if (layout === "nextline") assert.match(c.err, /claude: If the browser didn't open, visit:\n/, `${style} ${piece}: the words before the address are logged, and the address is not`);
+        assert.ok(!c.err.includes("claude.example"), `${layout} ${style} ${piece}: the address is not logged`);
+      }
+    }
+  }
+});
+
+test("claude login says why when Claude Code cannot be started at all (the word of the system, never a path)", async () => {
+  const c = capture();
+  await assert.rejects(login(c.o, { claude: join(data, "no-such-claude"), stdin: new PassThrough(), active: () => true }), (e) => e.code === "claude-login-failed");
+  assert.match(c.err, /^claude did not start: ENOENT\n$/);
+  assert.ok(!c.err.includes(data), "the path is not in the log");
+  // The sign-in's 15-minute limit is cleared when it cannot start: a timer left running keeps the process, and the test run, alive for a quarter of an hour.
+  const source = readFileSync(new URL("../claude.mjs", import.meta.url), "utf8");
+  assert.match(source, /child\.on\("error", \(err\) => \{\n\s+clearTimeout\(limit\);/);
+});
+
 test("claude login asks Claude Code for a plain address (FORCE_HYPERLINK=0), and reads the address alone from one that does not heed it", async () => {
   const heeded = await linkLogin({ FAKE_STYLE: "bel", FAKE_HONORS: "1" });
   assert.match(heeded.c.err, /claude: hyperlinks=0\n/, "Claude Code is started with the setting that turns the escape off");
   assert.equal(heeded.c.out, `GP_CLAUDE_LOGIN_URL=${ADDRESS}\nGP_CLAUDE=active\n`);
   const ignored = await linkLogin({ FAKE_STYLE: "bel", FAKE_HONORS: "0" });
   assert.equal(ignored.c.out, `GP_CLAUDE_LOGIN_URL=${ADDRESS}\nGP_CLAUDE=active\n`, "the reader does not depend on it");
+});
+
+test("claude login asks Claude Code for the full address (CLAUDE_CODE_FULL_SIGN_IN_LINK=1): a version that heeds it gives the full address with its state, one that does not gives the compact address, and the reader gives either as it is", async () => {
+  const COMPACT_ADDRESS = "https://claude.ai/oauth/authorize?Ab0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+  const heeded = await linkLogin({ FAKE_COMPACT: "honors", FAKE_COMPACT_ADDRESS: COMPACT_ADDRESS, FAKE_LAYOUT: "nextline", FAKE_STYLE: "bel" });
+  assert.match(heeded.c.err, /claude: fulllink=1\n/, "Claude Code is started with the switch for the full address");
+  assert.equal(heeded.c.out, `GP_CLAUDE_LOGIN_URL=${ADDRESS}\nGP_CLAUDE=active\n`, "a version that heeds it prints the full address");
+  const ignored = await linkLogin({ FAKE_COMPACT: "ignores", FAKE_COMPACT_ADDRESS: COMPACT_ADDRESS, FAKE_LAYOUT: "nextline", FAKE_STYLE: "bel" });
+  assert.equal(ignored.c.out, `GP_CLAUDE_LOGIN_URL=${COMPACT_ADDRESS}\nGP_CLAUDE=active\n`, "a version that does not prints the compact address, and it is read whole, with its terminal link taken out");
+  assert.ok(!CONTROL.test(ignored.c.out));
 });
 
 test("claude login: the address line of one stream is not joined to a half line of the other", async () => {

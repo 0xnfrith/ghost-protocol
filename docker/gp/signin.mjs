@@ -14,7 +14,10 @@
 //
 // A link and the verifier that makes its code useful live in one process (the sign-in program's), so a link is only ever the current one while that program runs: a new link, whether the owner asked for
 // it or a restart made it, replaces the old, and a code that ends with the state of any other link is answered with the current one and never given to the sign-in. A link that is not one clean https
-// address with one plain state (a terminal's escape bytes in it, say) is never posted, since nothing the owner pasted could match it: the program is asked again, and when it still gives none, the owner is told.
+// address (on one of Claude's own hosts, on the authorize path, with one plain state: a terminal's escape bytes in it, say, make it none) is never posted: the program is asked again, and when it still gives none,
+// the owner is told. Claude Code 2.1.337 prints a compact address instead of the full one, with no state in it (see COMPACT), and has a switch for the full one that login() sets; the compact address is the one
+// address with no state that is a link, and a code for it has no state to match, so it goes to the current link's sign-in, and Claude's own sign-in refuses a code that is not that sign-in's (the code is bound to
+// a verifier that stays in its process), which the owner is told in the words of any code that did not work.
 import { PassThrough } from "node:stream";
 import { verifyEvent } from "nostr-tools/pure";
 import { existsSync, readFileSync } from "node:fs";
@@ -76,23 +79,52 @@ export const asksLogin = (text) => {
 
 // The state Claude Code makes is 43 characters of base64url; a shorter or longer one is allowed here, and no other character is.
 const STATE = /^[A-Za-z0-9_-]{1,128}$/;
+// The hosts Claude's own sign-in sends the owner to (claude.ai and claude.com for a Claude account, the platform's and the console's for the others). Exact names, read from the text of the address (what is
+// between `https://` and the first `/`, in lower case letters, digits, dots and hyphens and nothing else) and then held to what `URL` reads as its host: a name that only starts or ends with one, a subdomain,
+// a port, user information, a backslash, a percent-encoded character and a name in capitals are all some other address, and the owner is never sent to it.
+const HOSTS = new Set(["claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com"]);
+const hostOf = (url) => /^https:\/\/([a-z0-9.-]+)\//.exec(String(url))?.[1];
+// Claude Code 2.1.337 prints its address compacted (its own `Pkt`): the origin, `/oauth/authorize`, and a query that is ONE word and no `=`: one or two characters that say which client and which scopes, then the
+// 43 characters of the PKCE challenge, which is 44 or 45 characters of base64url, and what else the address had after an `&`. The `state`, the `code_challenge` and the other fixed parameters are taken out (the site
+// puts them back), so it is 79 characters on claude.ai. A word shorter than 44 is a cut address, and one that is not base64url is not Claude's: neither is a link. CLAUDE_CODE_FULL_SIGN_IN_LINK=1 makes 2.1.337
+// print the full address (with its `state`), which login() asks for.
+const COMPACT = /^[A-Za-z0-9_-]{44,45}(?:&.*)?$/;
 
 /**
- * The state of a sign-in link, or null when it is not one: one https address in printable ASCII (no escape or control byte, no space), the OAuth authorize path, and exactly one `state` that is
- * plain. A code ends with `#` and the same state when it is the link's own.
+ * The state of a sign-in link: the one plain `state` it has, "" when it is the compact address of 2.1.337 (which has none, and is whole: see COMPACT), or null when it is not a link. A link is one https address in
+ * printable ASCII (no escape or control byte, no space, no backslash) on one of HOSTS read from its text (so no port and no user information: no `:` or `@` can come before the path), with no fragment, on the OAuth authorize path. An address with no state
+ * that is not the compact one is a cut or a strange address, and is not a link. A code ends with `#` and the same state when it is the link's own.
  */
 export function linkState(url) {
-  if (typeof url !== "string" || url.length > 4096 || !/^https:\/\/[\x21-\x7e]+$/.test(url)) return null;
+  if (typeof url !== "string" || url.length > 4096 || !/^https:\/\/[\x21-\x5b\x5d-\x7e]+$/.test(url)) return null;
+  const host = hostOf(url);
+  if (host === undefined || !HOSTS.has(host)) return null;
   try {
     const u = new URL(url);
+    if (u.hostname !== host || u.hash !== "" || !/\/oauth\/authorize$/.test(u.pathname)) return null;
     const states = u.searchParams.getAll("state");
-    return /\/oauth\/authorize$/.test(u.pathname) && states.length === 1 && STATE.test(states[0]) ? states[0] : null;
+    if (states.length > 1) return null;
+    if (states.length === 1) return STATE.test(states[0]) ? states[0] : null;
+    return COMPACT.test(u.search.slice(1)) ? "" : null;
   } catch {
     return null;
   }
 }
 
-/** The state a sign-in link carries ("" for what is not a link). */
+/** What an address that is not usable looked like, as words and counts and no value of it: for the log. */
+const shapeOf = (url) => {
+  let parts = "";
+  try {
+    // Said as yes and no, never as a name or a value: whether the host is one of Claude's, whether the path is the authorize path, how many states.
+    const u = new URL(String(url));
+    parts = `, host ${HOSTS.has(hostOf(url)) && u.hostname === hostOf(url) ? "allowed" : "not allowed"}, authorize path ${/\/oauth\/authorize$/.test(u.pathname) ? "yes" : "no"}, ${u.searchParams.getAll("state").length} state parameters, compact form ${COMPACT.test(u.search.slice(1)) ? "yes" : "no"}`;
+  } catch {
+    parts = ", not an address that can be read";
+  }
+  return `${String(url).length} characters, ${(String(url).match(/https:\/\//g) ?? []).length} addresses, control bytes ${/[\x00-\x1f\x7f]/.test(url) ? "yes" : "no"}, characters that are not ASCII ${/[^\x00-\x7f]/.test(url) ? "yes" : "no"}${parts}`;
+};
+
+/** The state a sign-in link carries ("" for what has none, and for what is not a link). */
 export const stateOfUrl = (url) => linkState(url) ?? "";
 
 /** The state a pasted code ends with: what follows the last `#`, up to a character a state cannot have (a full stop that ends the owner's sentence, say). "" when it has no `#`. */
@@ -106,7 +138,8 @@ const FRESH = (url) => `Here is a fresh sign-in link. Open it, sign in with your
 const STALE = (url) => `That code is from an older sign-in link. Use this one, then paste its code here:\n\n${url}`;
 const NUDGE = (url) => `I am waiting for your Claude sign-in before I can answer. Open this link, sign in, then paste the code it shows you here (or say "sign in to Claude" for a fresh link):\n\n${url}`;
 const FAILED = 'The Claude sign-in did not work: the code may be wrong, incomplete or expired. Say "sign in to Claude" for a fresh link.';
-const NO_LINK = "I could not make a Claude sign-in link, so I cannot sign in yet. Please ask whoever set this agent up for help: the program that makes the link gave me none I can use. I keep trying, and I will send the link here as soon as I have one.";
+const NO_LINK = (reason) =>
+  `I could not make a Claude sign-in link, so I cannot sign in yet. Please ask whoever set this agent up for help: the program that makes the link gave me none I can use. I keep trying, and I will send the link here as soon as I have one.${reason ? `\n\nFor whoever helps: ${reason}` : ""}`;
 const DONE = "You are signed in. I am starting now; what you wrote while you waited is waiting for me.";
 
 /**
@@ -135,16 +168,24 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     attempt?.cancel();
     attempt = null;
     let made = null;
+    const why = []; // what each try that gave no usable link looked like, for the log: shapes and the program's own words, never a value
+    let lastWhy = []; // the same for the last try, for the word to the owner
     for (let tries = 0; tries < LINK_TRIES && !made; tries++) {
       const a = startLogin();
       const url = await within(Promise.race([a.url, a.done.then(() => null, () => null)]), LINK_WAIT_MS);
       const state = linkState(url);
-      if (state === null) a.cancel();
-      else made = { ...a, url, state, settled: false, ok: false };
+      if (state === null) {
+        lastWhy = [url === null || url === undefined ? "no address came, within the time or before the sign-in program ended" : `an address that is not usable (${shapeOf(url)})`];
+        for (const line of a.said?.() ?? []) lastWhy.push(`the sign-in program said: ${line}`);
+        why.push(...lastWhy);
+        a.cancel();
+      } else made = { ...a, url, state, settled: false, ok: false };
     }
     if (!made) {
+      // Said once, to the log and to the owner: a wait that goes on failing does not fill the log or the DM. The owner's words are the last try's, cut short, and never hold an address.
       if (!noLinkTold) {
-        await tools.post(channel, NO_LINK);
+        for (const line of why) log(line);
+        await tools.post(channel, NO_LINK(lastWhy.join("; ").slice(0, REASON_LENGTH)));
         noLinkTold = true;
       }
       throw new Error("the sign-in gave no usable link");
@@ -173,7 +214,8 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
         const code = codeIn(m.content);
         if (code) {
           consumed.push(m);
-          if (attempt && !attempt.settled && (!code.includes("#") || stateOfCode(code) === attempt.state)) {
+          // A link with no state has none for a code to match: the code goes to its sign-in, which takes it only if it is its own (Claude's own check).
+          if (attempt && !attempt.settled && (attempt.state === "" || !code.includes("#") || stateOfCode(code) === attempt.state)) {
             attempt.submit(cleanCode(code));
             const end = now() + CODE_WAIT_MS;
             while (!attempt.settled && !signedIn() && now() < end) await sleep(pollMs);
@@ -281,16 +323,41 @@ export function buzzTools({ url, secret, authTag, owner, dm, Client }) {
   };
 }
 
-/** The sign-in over `gp claude login`'s own: a link, then the owner's code to the process that made it. */
+/** How many of the sign-in program's own lines are kept to say why no link came, and how long each may be. */
+export const SAID_KEPT = 12;
+export const SAID_LENGTH = 200;
+/** How much of the reason no link came goes into the word to the owner. */
+export const REASON_LENGTH = 400;
+
+/**
+ * The sign-in over `gp claude login`'s own: a link, then the owner's code to the process that made it. `said()` is what the program wrote before a code was given to it (its last SAID_KEPT lines,
+ * with every address taken out of them), for the log when no usable link came. A line that comes after the code went in is never kept: it could say the code back.
+ */
 export function makeLogin({ login, out = () => ({}) } = {}) {
   return () => {
     const stdin = new PassThrough();
     let resolveUrl;
+    let sent = false;
+    const said = [];
     const url = new Promise((r) => (resolveUrl = r));
-    const sink = { header() {}, kv: (k, v) => (k === "CLAUDE_LOGIN_URL" ? resolveUrl(v) : undefined), log() {}, raw() {}, error() {}, ...out() };
+    const note = (line) => {
+      if (sent) return;
+      said.push(String(line).replace(/^claude: /, "").replace(/https?:\/\/\S+/g, "<address>").slice(0, SAID_LENGTH));
+      if (said.length > SAID_KEPT) said.shift();
+    };
+    const sink = { header() {}, kv: (k, v) => (k === "CLAUDE_LOGIN_URL" ? resolveUrl(v) : undefined), log: note, raw() {}, error() {}, ...out() };
     const done = login(sink, { stdin });
     done.catch(() => {});
-    return { url, done, submit: (code) => stdin.write(`${code}\n`), cancel: () => stdin.end() };
+    return {
+      url,
+      done,
+      submit: (code) => {
+        sent = true;
+        return stdin.write(`${code}\n`);
+      },
+      cancel: () => stdin.end(),
+      said: () => said.slice(),
+    };
   };
 }
 

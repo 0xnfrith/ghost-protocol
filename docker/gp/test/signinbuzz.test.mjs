@@ -2,7 +2,7 @@
 // a script of what the owner says and when: the link first, a good code, a code of another link, a wrong code, a request for a fresh link, a stranger, and a restart in the middle.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, mkdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,8 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure
 const data = mkdtempSync(join(tmpdir(), "gp-signinbuzz-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { wait, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, NUDGE_MS, POLL_MS } = await import("../signin.mjs");
+const { login } = await import("../claude.mjs");
+const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, NUDGE_MS, POLL_MS } = await import("../signin.mjs");
 const { writeJson, writeFileAtomic } = await import("../files.mjs");
 // Where the checkout is is the image's business (paths.mjs: GP_ROOT, /opt/ghost-protocol), and a test run elsewhere sets GP_ROOT.
 const { adapter } = await import("../paths.mjs");
@@ -378,12 +379,12 @@ test("a sign-in is seen by the setup token or by Claude Code's own credentials, 
 });
 
 // The link the way Claude Code prints it when its terminal can show links, read as it was written: the address, a BEL, the address again, the closing escape. (Made-up values.)
-const LINK = (state) => `https://claude.example/cai/oauth/authorize?code=true&client_id=00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=https%3A%2F%2Fplatform.example%2Foauth%2Fcode%2Fcallback&scope=user%3Aprofile&code_challenge=CHALLENGE0&code_challenge_method=S256&state=${state}`;
+const LINK = (state) => `https://claude.com/cai/oauth/authorize?code=true&client_id=00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=https%3A%2F%2Fplatform.example%2Foauth%2Fcode%2Fcallback&scope=user%3Aprofile&code_challenge=CHALLENGE0&code_challenge_method=S256&state=${state}`;
 const GARBLED = (state) => `${LINK(state)}\u0007${LINK(state)}\u001b]8;;\u0007`;
 /** Everything the new tests wrote that a code could be in: the logs, the posts and the kept state. */
 const leaked = (h) => [...h.logs, ...h.posts, JSON.stringify(h.store.saved)].filter((t) => /GOODCODE|WRONGCODE|OTHERCODE/.test(t));
 
-test("a link with a terminal escape in it is not a link: it has no state, and a state with a character that a state cannot have is none", () => {
+test("a link with a terminal escape in it is not a link, and neither is a state with a character that a state cannot have", () => {
   const good = LINK("STATE-ok_123");
   assert.equal(linkState(good), "STATE-ok_123");
   assert.equal(stateOfUrl(good), "STATE-ok_123");
@@ -396,7 +397,6 @@ test("a link with a terminal escape in it is not a link: it has no state, and a 
     "a space on the end": `${good} `,
     "a line end on the end": `${good}\n`,
     "a character that is not ASCII": `${good}é`,
-    "no state": good.replace(/&state=.*$/, ""),
     "an empty state": good.replace(/state=.*$/, "state="),
     "two states": `${good}&state=OTHER`,
     "a state with a full stop": LINK("STATE.1"),
@@ -404,6 +404,7 @@ test("a link with a terminal escape in it is not a link: it has no state, and a 
     "an address longer than any link": `${good}&x=${"a".repeat(5000)}`,
     "http": good.replace("https:", "http:"),
     "another path": good.replace("/oauth/authorize", "/oauth/token"),
+    "a fragment": `${good}#x`,
     "not a string": null,
     "nothing": "",
   };
@@ -422,6 +423,173 @@ test("the state of a pasted code is what follows its last #, up to a character t
   assert.equal(stateOfCode("nohash"), "");
   assert.equal(cleanCode("abc#STATE_1-x."), "abc#STATE_1-x");
   assert.equal(cleanCode("abc.def~"), "abc.def~", "a code with no state is given as it is");
+});
+
+// What Claude Code 2.1.337 prints: the compact address (its own `Pkt`): the origin, /oauth/authorize, and a query of one word of 44 or 45 characters of base64url (one or two that say which client and scopes, then the
+// 43 characters of the PKCE challenge), with no `state` and no `=`; 79 characters on claude.ai. (Made-up values.)
+const CHALLENGE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ".slice(0, 43);
+const SHORT = (host = "claude.ai", word = `Ab${CHALLENGE}`) => `https://${host}/oauth/authorize?${word}`;
+
+test("the compact address of 2.1.337 is a link, with the state \"\", on each host of Claude's, and it is 79 characters on claude.ai", () => {
+  assert.equal(SHORT().length, 79, "the length that was read on the box");
+  for (const host of ["claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com"]) {
+    assert.equal(linkState(SHORT(host)), "", host);
+    assert.equal(linkState(SHORT(host).replace("/oauth/", "/cai/oauth/")), "", `${host}, on the path of a Claude account`);
+  }
+  assert.equal(linkState(SHORT("claude.ai", `A${CHALLENGE}`)), "", "one character that names the client and scopes");
+  assert.equal(linkState(`${SHORT()}&login_hint=a%40b.example`), "", "with what else the address had after an &");
+  assert.equal(linkState(`${SHORT()}&state=STATE-ok_123`), "STATE-ok_123", "with one plain state it is that state");
+});
+
+test("an address with no state that is not the compact one is not a link: a long address cut where its state would be, a compact one cut short or too long, and no query at all", () => {
+  const long = LINK("STATE-ok_123");
+  const noState = long.replace(/&state=.*$/, "");
+  assert.equal(linkState(noState), null, "a full long address with its state taken off");
+  for (const n of [40, 60, 79, 80, 100, 130, 200]) assert.equal(linkState(long.slice(0, n)), null, `the first ${n} characters of a long address`);
+  assert.equal(linkState(long.slice(0, long.indexOf("&state="))), null, "a long address cut at its state");
+  assert.equal(linkState(long.slice(0, long.indexOf("&state=") + 7)), null, "a long address cut after `state=`");
+  for (const word of ["", "Ab", `Ab${CHALLENGE}`.slice(0, 43), `Ab${CHALLENGE}`.slice(0, 20), `Ab${CHALLENGE}x`.padEnd(46, "x"), `Ab${CHALLENGE}`.replace("a", "+"), `Ab${CHALLENGE}`.replace("a", "="), `Ab${CHALLENGE}`.replace("a", ".")]) {
+    assert.equal(linkState(SHORT("claude.ai", word)), null, `a compact address with the word ${JSON.stringify(word)}`);
+  }
+  assert.equal(linkState("https://claude.ai/oauth/authorize"), null, "no query");
+  assert.equal(linkState("https://claude.ai/oauth/authorize?code=true"), null, "a query that is not the compact word");
+  assert.equal(linkState(`${SHORT()}x&a=b`), null, "a compact word that runs on into a 46th character");
+  assert.equal(linkState(`https://claude.ai/oauth/authorize?code=true&${CHALLENGE}Ab`), null, "the word is the first thing of the query, and nothing else is a compact address");
+});
+
+// The "at" of user information, written as an escape so that no line of this file reads as a mail address.
+const AT = "\u0040";
+
+test("an address on another host is no link, however much of Claude's name it has: no look-alike, no port, no user information, no backslash, no fragment, with a state and in the compact form", () => {
+  // The same table over the address with a state and the compact address, which are the two shapes of a link.
+  for (const [shape, path] of [["a state", "/oauth/authorize?code=true&state=ST1"], ["the compact form", `/oauth/authorize?Ab${CHALLENGE}`]]) {
+    const good = `https://claude.ai${path}`;
+    assert.notEqual(linkState(good), null, `${shape}: the table's own address is a link on a good host`);
+    const bad = {
+      "a host that ends with a name of Claude's": `https://evilclaude.ai${path}`,
+      "a name of Claude's with another after it": `https://claude.ai.evil.example${path}`,
+      "a subdomain of one": `https://login.claude.ai${path}`,
+      "a name of Claude's as a subdomain of another": `https://claude.com.evil.example${path}`,
+      "a trailing dot": `https://claude.ai.${path}`,
+      "capitals": `https://CLAUDE.AI${path}`,
+      "another host, with the name in the path": `https://evil.example/claude.ai${path}`,
+      "another host, with the name in the query": `https://evil.example/oauth/authorize?next=https://claude.ai&state=ST1`,
+      "user information that makes the name look like the host": `https://claude.ai${AT}evil.example${path}`,
+      "user information on a host of Claude's": `https://evil.example${AT}claude.ai${path}`,
+      "a user and a password": `https://a:b${AT}claude.ai${path}`,
+      "a password and no user": `https://:b${AT}claude.ai${path}`,
+      "a backslash that a browser reads as the end of the host, after the name of one of Claude's": `https://claude.ai\\${AT}evil.example${path}`,
+      "the same on claude.com": `https://claude.com\\${AT}evil.example${path}`,
+      "the same on the platform's": `https://platform.claude.com\\${AT}evil.example${path}`,
+      "a backslash that a browser reads as the end of the host, before it": `https://evil.example\\${AT}claude.ai${path}`,
+      "a backslash for the slash after the host": `https://claude.ai\\oauth/authorize${path.slice(path.indexOf("?"))}`,
+      "a backslash in the path": `https://claude.ai/oauth\\authorize${path.slice(path.indexOf("?"))}`,
+      "a backslash in the query": `${good}\\&x=1`,
+      "a port": `https://claude.ai:8443${path}`,
+      "the port of https written out": `https://claude.ai:443${path}`,
+      "a percent-encoded dot": `https://claude.ai%2eevil.example${path}`,
+      "a percent-encoded letter": `https://cla%75de.ai${path}`,
+      "a name that has a letter of another alphabet (punycode)": `https://xn--claud-8cd.ai${path}`,
+      "an address of numbers": `https://160.79.104.10${path}`,
+      "an address of numbers in brackets": `https://[::1]${path}`,
+      "a host with no name": `https:///${path.slice(1)}`,
+      "http": `http://claude.ai${path}`,
+      "a scheme that is not a web's": `wss://claude.ai${path}`,
+      "no scheme": `claude.ai${path}`,
+      "a fragment on a good address": `${good}#state=ST1`,
+      "something after the authorize path": `https://claude.ai/oauth/authorize/extra${path.slice(path.indexOf("?"))}`,
+      "something before it that is not a path of Claude's": `https://claude.ai/oauth/authorizeX${path.slice(path.indexOf("?"))}`,
+    };
+    for (const [what, url] of Object.entries(bad)) {
+      assert.equal(linkState(url), null, `${shape}: ${what}`);
+    }
+    // A name of another alphabet that is written as itself is not ASCII, and is refused by the first check.
+    assert.equal(linkState(`https://claude.aiе${path}`), null, `${shape}: a letter of another alphabet`);
+    assert.equal(linkState(`${good}&state=ST2&state=ST3`), null, `${shape}: two states, on a host that is allowed`);
+  }
+});
+
+test("the path of a link ends with the authorize path and nothing else may follow it", () => {
+  for (const ok of ["/oauth/authorize", "/cai/oauth/authorize"]) assert.notEqual(linkState(`https://claude.ai${ok}?state=ST1`), null, ok);
+  for (const bad of ["/oauth/authorize/extra", "/oauth/authorize/", "/oauth/authorized", "/oauth/authorizeX", "/oauth/token", "/oauth", "/authorize", "/"]) {
+    assert.equal(linkState(`https://claude.ai${bad}?state=ST1`), null, bad);
+    assert.equal(linkState(`https://claude.ai${bad}?Ab${CHALLENGE}`), null, `${bad}, compact`);
+  }
+});
+
+test("a link with no state is posted to the owner, and a code goes to its sign-in whatever it ends with: the sign-in refuses a code that is not its own, and the owner is told only that a code did not work", async () => {
+  const h = harness();
+  h.makeUrl = (n) => `${SHORT("claude.com")}&n=${n}`;
+  const other = goodCode(7); // the code of some other sign-in, as it was pasted
+  h.at(10_000, () => h.say(other));
+  h.at(30_000, () => h.say("sign in to Claude"));
+  h.at(60_000, () => h.say(goodCode(2)));
+  assert.equal(await h.run(), "signed-in");
+  assert.match(h.posts[0], /^Your agent is ready\..*\n\nhttps:\/\/claude\.com\/oauth\/authorize\?Ab[A-Za-z0-9_-]{43}&n=1$/s, "the link with no state is posted");
+  assert.deepEqual(h.logins[0].submitted, [other], "a code that ends with another state is given to the current sign-in, which is the only thing that can say it is not its own");
+  assert.match(h.posts[1], /^The Claude sign-in did not work: the code may be wrong, incomplete or expired\./);
+  assert.equal(h.posts.filter((p) => /older sign-in link/.test(p)).length, 0, "with no state there is no word for an older link: only that a code did not work");
+  assert.deepEqual(h.logins[1].submitted, [goodCode(2)], "the fresh link's own code finishes");
+  assert.equal(h.logins.length, 2);
+  assert.equal(h.signed, true);
+  assert.deepEqual(leaked(h), [], "no code in a log, a post or the kept state");
+});
+
+test("a link with no state: a code of the first link, pasted when the second is the current one, is refused by the second's sign-in and never ends the wait", async () => {
+  const h = harness();
+  h.makeUrl = (n) => SHORT() + `&n=${n}`;
+  h.at(10_000, () => h.say("sign in to Claude"));
+  h.at(20_000, () => h.say(goodCode(1))); // the code of the first link, to the second sign-in
+  h.at(400_000, () => h.say("sign in to Claude"));
+  h.at(410_000, () => h.say(goodCode(3)));
+  assert.equal(await h.run(), "signed-in");
+  assert.deepEqual(h.logins.map((l) => l.submitted), [[], [goodCode(1)], [goodCode(3)]]);
+  assert.equal(h.posts.filter((p) => /^The Claude sign-in did not work/.test(p)).length, 1, "the one answer to the code of the other sign-in");
+  assert.deepEqual(leaked(h), []);
+});
+
+test("a link with no state and a restart between the link and the code: the new link is another sign-in's, and the code of the old one is refused by it", async () => {
+  const h = harness();
+  h.makeUrl = (n) => SHORT() + `&n=${n}`;
+  const stop = new Error("the helper was stopped");
+  let sleeps = 0;
+  await assert.rejects(h.run({ sleep: async (ms) => { h.t += ms; if (++sleeps >= 2) throw stop; } }), stop);
+  h.say(goodCode(1)); // the owner pastes the code of the link they were given before the restart
+  h.at(200_000, () => h.say("sign in to Claude"));
+  h.at(260_000, () => h.say(goodCode(3)));
+  await h.run();
+  assert.deepEqual(h.logins[0].submitted, [], "the old sign-in is gone, and was given nothing");
+  assert.deepEqual(h.logins[1].submitted, [goodCode(1)], "the old code goes to the new sign-in, which is not its own and refuses it");
+  assert.equal(h.signed, true);
+  assert.deepEqual(h.logins.at(-1).submitted, [goodCode(3)]);
+  assert.deepEqual(leaked(h), []);
+});
+
+test("only the owner's code counts on a link with no state too: a stranger's is nothing, and is never given to the sign-in", async () => {
+  const h = harness();
+  h.makeUrl = (n) => SHORT() + `&n=${n}`;
+  const other = `OTHERCODE${"5".repeat(20)}`;
+  h.at(10_000, () => h.say(other, { from: STRANGER }));
+  h.at(20_000, () => h.say(other, { kind: 7 }));
+  h.at(60_000, () => h.say(goodCode(1)));
+  await h.run();
+  assert.deepEqual(h.logins[0].submitted, [goodCode(1)], "only the owner's message of the DM was given to the sign-in");
+  assert.equal(h.posts.length, 2, "no answer to the stranger");
+});
+
+test("an address that is not usable says in the log whether its host is Claude's, whether its path is the authorize path, how many states it has and whether it is the compact form, and never the address", async () => {
+  const h = harness();
+  const bads = [`https://claude.ai.evil.example/oauth/authorize?code=true&client_id=SECRETISH1&state=ST1`, `https://claude.ai.evil.example/oauth/authorize?Ab${CHALLENGE}&SECRETISH=2`, `https://claude.ai/oauth/authorize?Ab${CHALLENGE.slice(0, 20)}`];
+  h.makeUrl = (n) => (n <= LINK_TRIES ? bads[n - 1] : undefined);
+  h.at(60_000, () => h.say(goodCode(LINK_TRIES + 1)));
+  await h.run();
+  const said = h.logs.filter((l) => /an address that is not usable/.test(l));
+  assert.equal(said.length, LINK_TRIES);
+  assert.match(said[0], /host not allowed, authorize path yes, 1 state parameters, compact form no\)$/);
+  assert.match(said[1], /host not allowed, authorize path yes, 0 state parameters, compact form yes\)$/);
+  assert.match(said[2], /host allowed, authorize path yes, 0 state parameters, compact form no\)$/, "a compact address cut short is said not to be the compact form");
+  assert.ok(!h.logs.join("\n").match(/evil\.example|SECRETISH|abcdefghij/), "no name and no value of the address in the log");
+  assert.ok(!h.posts.join("\n").match(/evil\.example|SECRETISH|abcdefghij/), "and none in a word to the owner");
 });
 
 test("a code the owner wrote in a sentence is given to the sign-in as the code alone, and one of an older link in a sentence is still refused", async () => {
@@ -547,4 +715,173 @@ test("a code with no # is given to the sign-in of the current link, which says w
   assert.deepEqual(h.logins[0].submitted, [bare], "the current link's sign-in is given it, as Claude Code's own prompt takes a code that has no state");
   assert.match(h.posts[1], /^The Claude sign-in did not work/);
   assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
+});
+
+// The stand-in for Claude Code of signin.test, copied where it can be run.
+const linkFake = join(data, "fake-claude-link");
+writeFileSync(linkFake, readFileSync(new URL("./fake-claude-link.mjs", import.meta.url)));
+chmodSync(linkFake, 0o755);
+const withFake = (env, fn) => {
+  const keys = Object.keys(env);
+  Object.assign(process.env, env);
+  return fn().finally(() => keys.forEach((k) => delete process.env[k]));
+};
+
+test("when the real sign-in program ends without a link, the log says what it said and how it ended, once, and the owner is told", async () => {
+  const h = harness();
+  const startLogin = makeLogin({ login: (out, o) => login(out, { ...o, claude: linkFake, active: () => true }) });
+  const addr = "https://claude.com/cai/oauth/authorize?code=true&state=ST1";
+  const stop = new Error("the test has seen what it needs");
+  let rounds = 0;
+  const sleep = async (ms) => {
+    h.t += ms;
+    // the first two rounds fail; from the third, the program is well and gives a link, and the test ends when it is posted
+    if (++rounds === 2) delete process.env.FAKE_EXIT;
+    if (h.posts.some((p) => /^Your agent is ready/.test(p))) throw stop;
+    if (rounds > 6) throw new Error("no link came");
+  };
+  await withFake({ FAKE_EXIT: "3", FAKE_SAY: "error: cannot write /data/.claude.json (see https://docs.example/help)", FAKE_ADDRESS: addr, FAKE_STYLE: "plain", FAKE_LIFE_MS: "3000" }, () => assert.rejects(h.run({ startLogin, sleep }), stop));
+  assert.match(h.posts[0], /^I could not make a Claude sign-in link/);
+  assert.match(h.posts[0], /\n\nFor whoever helps: .*the sign-in program said: error: cannot write \/data\/\.claude\.json \(see <address>; the sign-in program said: claude ended with code 3$/s, "the owner is given the reason, with no address in it");
+  assert.ok(!/https?:\/\//.test(h.posts[0]));
+  assert.ok(h.logs.includes("the sign-in program said: error: cannot write /data/.claude.json (see <address>"), "what it said, with the address taken out (and what follows it on the line, as an address runs to the next space)");
+  assert.ok(h.logs.includes("the sign-in program said: claude ended with code 3"), "and how it ended");
+  assert.equal(h.logs.filter((l) => /cannot write/.test(l)).length, LINK_TRIES, "one line for each try of the first round, and none for the later rounds");
+  assert.equal(h.posts.filter((p) => /could not make a Claude sign-in link/.test(p)).length, 1);
+  assert.match(h.posts[1], /^Your agent is ready\..*state=ST1$/s, "the next round, with the program well, sends the link");
+  assert.deepEqual(leaked(h), []);
+});
+
+/** The wait, over the real sign-in code and the stand-in for Claude Code of fake-claude-link.mjs, whose sign-ins each accept their own code only. A sleep takes a little real time, so that a process answers within a wait. */
+function realHarness() {
+  const h = harness();
+  const startLogin = makeLogin({ login: (out, o) => login(out, { ...o, claude: linkFake, active: () => true }) });
+  const sleep = async (ms) => {
+    await new Promise((r) => setTimeout(r, 40));
+    return h.sleep(ms);
+  };
+  h.runReal = () => h.run({ startLogin, sleep });
+  /** The code of the sign-in whose link was posted `n`th (0 is the first): it ends with that sign-in's process id, which the link carries. */
+  h.codeOf = (n, tail = "") => {
+    const links = h.posts.filter((p) => /https:\/\//.test(p));
+    return `GOODCODE${"0123456789".repeat(2)}-${/nonce=(\d+)/.exec(links[n])[1]}${tail}`;
+  };
+  return h;
+}
+
+test("Claude Code 2.1.337's layout, the compact address with no state, in every wrapping and size of piece: the link is posted, and the owner's code for it, with no # or with one, finishes the sign-in", async () => {
+  for (const style of ["plain", "bel", "st", "colour"]) {
+    for (const piece of ["0", "1", "5"]) {
+      for (const [what, tail] of [["no #", ""], ["a # the page adds", "#SOMETHING_1-x"]]) {
+        const h = realHarness();
+        h.at(10_000, () => h.say(h.codeOf(0, tail)));
+        // A version that has no switch for the full address (or ignores it) prints the compact one.
+        const env = { FAKE_COMPACT: "ignores", FAKE_COMPACT_ADDRESS: SHORT(), FAKE_ADDRESS: LINK("STATE-ok_123"), FAKE_NONCE: "1", FAKE_LAYOUT: "nextline", FAKE_STYLE: style, FAKE_PIECE: piece, FAKE_LIFE_MS: "20000" };
+        assert.equal(await withFake(env, () => h.runReal()), "signed-in", `${style}, pieces of ${piece}, ${what}`);
+        assert.match(h.posts[0], /^Your agent is ready\..*\n\nhttps:\/\/claude\.ai\/oauth\/authorize\?Ab[A-Za-z0-9_-]{43}&nonce=\d+$/s, `${style}, pieces of ${piece}, ${what}: the compact address alone is posted`);
+        assert.ok(!/[\u0000-\u0008\u000b-\u001f]/.test(h.posts[0]), "no escape in the post");
+        assert.deepEqual(leaked(h), [], `${style}, ${piece}, ${what}`);
+      }
+    }
+  }
+});
+
+test("Claude Code 2.1.337 asked for the full address (it honors CLAUDE_CODE_FULL_SIGN_IN_LINK): the link posted is the full one with its state, a code of the link finishes the sign-in, and a code of another link is still refused without being given on", async () => {
+  const h = realHarness();
+  h.at(10_000, () => h.say(`${"x".repeat(25)}#STATE-of-another-link`));
+  h.at(30_000, () => h.say(h.codeOf(0, "#STATE-ok_123")));
+  const env = { FAKE_COMPACT: "honors", FAKE_COMPACT_ADDRESS: SHORT(), FAKE_ADDRESS: LINK("STATE-ok_123"), FAKE_NONCE: "1", FAKE_LAYOUT: "nextline", FAKE_STYLE: "bel", FAKE_LIFE_MS: "20000" };
+  assert.equal(await withFake(env, () => h.runReal()), "signed-in");
+  assert.match(h.posts[0], /state=STATE-ok_123&nonce=\d+$/, "the full address, with its state, is what was posted");
+  assert.match(h.posts[1], /^That code is from an older sign-in link\./, "with a state, the old word still holds");
+  assert.equal(h.posts.filter((p) => /did not work/.test(p)).length, 0, "and the code of the other link never reached the sign-in");
+  assert.deepEqual(leaked(h), []);
+});
+
+test("a link with no state, over the real sign-in code: a code of another sign-in is refused by Claude's own check and answered with the one word for a code that did not work, and the owner's own code then finishes", async () => {
+  const h = realHarness();
+  // The first link is replaced by the owner's asking for another, and its code is pasted when the second is the current one; then the owner asks again and pastes the code of the third.
+  h.at(10_000, () => h.say("sign in to Claude"));
+  h.at(60_000, () => h.say(h.codeOf(0)));
+  h.at(200_000, () => h.say("sign in to Claude"));
+  h.at(260_000, () => h.say(h.codeOf(2)));
+  const env = { FAKE_COMPACT: "ignores", FAKE_COMPACT_ADDRESS: SHORT(), FAKE_NONCE: "1", FAKE_LAYOUT: "nextline", FAKE_STYLE: "bel", FAKE_LIFE_MS: "20000" };
+  assert.equal(await withFake(env, () => h.runReal()), "signed-in");
+  assert.equal(h.posts.filter((p) => /^The Claude sign-in did not work/.test(p)).length, 1, "the one answer to the code of the first sign-in, which the second refused");
+  assert.equal(h.posts.filter((p) => /older sign-in link/.test(p)).length, 0, "no state, so no word about an older link");
+  assert.equal(h.posts.filter((p) => /^(Your agent is ready|Here is a fresh sign-in link)/.test(p)).length, 3, "three links, each of its own sign-in");
+  assert.deepEqual(leaked(h), [], "no code in a log, a post or the kept state");
+  assert.ok(!h.logs.some((l) => /nonce=|GOODCODE/.test(l)), "and no address or code in the log");
+});
+
+test("an address that is not usable is logged as a shape, with no value of it", async () => {
+  const h = harness();
+  h.makeUrl = (n) => (n <= LINK_TRIES ? GARBLED(`SECRETSTATE${n}`) : undefined);
+  h.at(30_000, () => h.say(goodCode(LINK_TRIES + 1)));
+  await h.run();
+  const shape = h.logs.filter((l) => /an address that is not usable/.test(l));
+  assert.equal(shape.length, LINK_TRIES);
+  assert.match(shape[0], /^an address that is not usable \(\d+ characters, 2 addresses, control bytes yes, characters that are not ASCII no, host allowed, authorize path yes, 2 state parameters, compact form no\)$/);
+  assert.ok(h.logs.every((l) => !/SECRETSTATE|CHALLENGE0|client_id/.test(l)), "no value of the address is in the log");
+});
+
+test("the program's own lines are kept to the last few, cut short, with addresses out, and none that comes after a code went in", () => {
+  let lines;
+  const started = makeLogin({
+    login: (out, { stdin }) =>
+      new Promise(() => {
+        lines = (...l) => l.forEach((x) => out.log(x));
+        stdin.on("data", () => {});
+      }),
+  })();
+  lines(...Array.from({ length: SAID_KEPT + 8 }, (_, i) => `claude: line ${i}`), `claude: failed to reach https://example.test/path?token=abc and gave up ${"x".repeat(400)}`);
+  const said = started.said();
+  assert.equal(said.length, SAID_KEPT);
+  assert.equal(said.at(-1).startsWith("failed to reach <address> and gave up"), true);
+  assert.ok(said.every((l) => l.length <= SAID_LENGTH && !l.startsWith("claude: ")));
+  assert.equal(said[0], `line ${8 + 1}`, "the oldest lines are the ones that go");
+  started.submit("A-CODE-THE-OWNER-PASTED#STATE");
+  lines("claude: the code A-CODE-THE-OWNER-PASTED#STATE was refused");
+  assert.ok(started.said().every((l) => !/PASTED/.test(l)), "a line written after the code went in is not kept");
+  started.cancel();
+});
+
+test("the reason in the word to the owner is cut to REASON_LENGTH, and what is long is the program's own lines", async () => {
+  const h = harness();
+  const long = Array.from({ length: 12 }, (_, i) => `line ${i} ${"y".repeat(150)}`);
+  const normal = h.startLogin;
+  h.startLogin = () => ({ ...normal(), said: () => long });
+  h.makeUrl = (n) => (n <= LINK_TRIES ? "not an address" : undefined);
+  h.at(30_000, () => h.say(goodCode(LINK_TRIES + 1)));
+  await h.run();
+  const reason = h.posts[0].split("\n\nFor whoever helps: ")[1];
+  assert.ok(reason.length > 300 && reason.length <= REASON_LENGTH, `the reason is ${reason.length} characters`);
+  assert.ok(reason.startsWith("an address that is not usable"), "it starts with the shape of what was given");
+});
+
+test("the limits are the numbers the change names: 12 lines of the program kept, 200 characters of a line, 400 characters of a reason", async () => {
+  assert.deepEqual([SAID_KEPT, SAID_LENGTH, REASON_LENGTH], [12, 200, 400]);
+  let write;
+  const started = makeLogin({
+    login: (out, { stdin }) =>
+      new Promise(() => {
+        write = (x) => out.log(x);
+        stdin.on("data", () => {});
+      }),
+  })();
+  for (let i = 1; i <= 13; i++) write(`claude: l${i}`);
+  assert.deepEqual(started.said(), Array.from({ length: 12 }, (_, i) => `l${i + 2}`), "a thirteenth line pushes the first out, and no more");
+  write(`claude: ${"z".repeat(201)}`);
+  assert.equal(started.said().at(-1).length, 200, "a line of 201 characters is cut to 200");
+  write(`claude: ${"w".repeat(200)}`);
+  assert.equal(started.said().at(-1).length, 200, "and one of 200 is whole");
+  started.cancel();
+  // A reason of more than 400 characters is cut to 400 in the word to the owner, and one of 400 is not cut.
+  const h = harness();
+  const normal = h.startLogin;
+  h.startLogin = () => ({ ...normal(), said: () => Array.from({ length: 12 }, (_, i) => `line ${i} ${"y".repeat(150)}`) });
+  h.makeUrl = (n) => (n <= LINK_TRIES ? "not an address" : undefined);
+  h.at(30_000, () => h.say(goodCode(LINK_TRIES + 1)));
+  await h.run();
+  assert.equal(h.posts[0].split("\n\nFor whoever helps: ")[1].length, 400, "a reason of more than 400 characters is cut to 400");
 });
