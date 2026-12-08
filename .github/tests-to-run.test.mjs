@@ -413,6 +413,17 @@ const evalsReads = (tree = trackedFiles()) =>
     }
   });
 
+// The evals are never public: tools/publish/export leaves evals/ out of every export, whatever the allowlist says, and in the public
+// repository evals.yml finds no evals/ci/run and passes with a notice. So a tree without the evals (an export) has no evals row to hold,
+// and the test of the row is skipped there, saying why. The internal tree is told from an export by tools/publish/internal/, which no
+// export holds either: a tree that holds it must hold the evals, so the test is never skipped there.
+const hasEvals = (tree) => tree.includes("evals/ci/run");
+const isExport = (tree) => !tree.some((file) => file.startsWith("tools/publish/internal/"));
+const NO_EVALS = "this tree has no evals/ci/run, as in an export (the evals are never public), so there is no evals row to hold";
+const evalsSkip = (tree = trackedFiles()) => (hasEvals(tree) ? false : NO_EVALS);
+const notSkipped = new Set();
+const EVALS_ROW_TEST = "the evals row names exactly what the evals read: a change to one of those files calls the evals, and a change to any other file does not";
+
 test("the derivation of what the evals read follows every spelling it names, and its comment names the spellings it cannot see", () => {
   const tree = [".github/w.yml", "evals/run", "hooks/hooks.json", "hooks/a", "hooks/lib/x.sh", "hooks/lib/y.sh", "persona/p.md", "persona/q.md", "src/m.mjs", "src/n.mjs", "src/test/m.test.mjs", "src/o.test.mjs", "docs/d.md", "tools/t/run", "tools/u", "docker/Dockerfile", "docker/gp/g.mjs", "docker/gp/test/g.test.mjs", "README.md"];
   const derive = (texts) => deriveEvalsReads(tree, (file) => texts[file] ?? "");
@@ -442,7 +453,8 @@ test("the derivation of what the evals read follows every spelling it names, and
   }
 });
 
-test("the evals row names exactly what the evals read: a change to one of those files calls the evals, and a change to any other file does not", () => {
+test(EVALS_ROW_TEST, { skip: evalsSkip() }, () => {
+  notSkipped.add("evals row");
   const tree = trackedFiles();
   const reads = evalsReads(tree);
   // The derivation must not come back short: these are files the evals read today, through each kind of reference.
@@ -473,6 +485,55 @@ test("the evals row names exactly what the evals read: a change to one of those 
   } finally {
     repo.done();
   }
+});
+
+test("this test passes in the public export of the tree, as the publish makes it, with the evals row's test skipped there", { skip: !hasEvals(trackedFiles()) && "this tree has no evals: it is an export already" }, () => {
+  notSkipped.add("export");
+  const work = mkdtempSync(join(tmpdir(), "tests-to-run-export-"));
+  try {
+    // The working tree as a commit (a scratch index, so the real one is untouched), and its export by tools/publish/export.
+    const git = (args, env = {}) => {
+      const result = spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_INDEX_FILE: join(work, "index"), ...env } });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git(["read-tree", "HEAD"]);
+    git(["add", "-A", "--", "."]);
+    const who = { GIT_AUTHOR_NAME: "test", GIT_AUTHOR_EMAIL: "test@example.com", GIT_COMMITTER_NAME: "test", GIT_COMMITTER_EMAIL: "test@example.com" };
+    const commit = git(["commit-tree", git(["write-tree"]), "-m", "the working tree"], who);
+    const dir = join(work, "export");
+    mkdirSync(dir);
+    const exported = spawnSync(join(root, "tools/publish/export"), ["--dir", commit, dir], { cwd: root, encoding: "utf8" });
+    assert.equal(exported.status, 0, exported.stderr);
+    assert.ok(!readdirSync(dir).includes("evals"), "the export holds evals/");
+    const repo = (args) => {
+      const result = spawnSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    repo(["init", "-q", "--initial-branch=main"]);
+    repo(["add", "-A"]);
+    repo(["commit", "-q", "-m", "export"]);
+    // node --test tells a child run by NODE_TEST_CONTEXT: without it, this is a run of its own, as CI makes it in the public repository.
+    const { NODE_TEST_CONTEXT, ...env } = process.env;
+    const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", ".github/tests-to-run.test.mjs"], { cwd: dir, encoding: "utf8", env, timeout: 300_000 });
+    const tap = result.stdout + result.stderr;
+    assert.equal(result.status, 0, `this test fails in the export:\n${tap.split("\n").filter((line) => /^\s*(not ok|error:)/.test(line)).join("\n")}`);
+    const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(tap, new RegExp(`^ok \\d+ - ${escaped(EVALS_ROW_TEST)} # SKIP ${escaped(NO_EVALS)}$`, "m"), "the evals row's test is not skipped in the export");
+    assert.match(tap, /^# fail 0$/m);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("the evals row's test and the export test are skipped only in a tree with no evals, and the internal tree has them", () => {
+  assert.equal(evalsSkip(["evals/ci/run", "docker/Dockerfile"]), false);
+  assert.equal(evalsSkip(["evals/test", "docker/Dockerfile"]), NO_EVALS, "evals/ci/run is what the evals job runs");
+  assert.equal(evalsSkip(["docker/Dockerfile"]), NO_EVALS);
+  const tree = trackedFiles();
+  assert.equal(evalsSkip(tree), isExport(tree) ? NO_EVALS : false, isExport(tree) ? "an export holds the evals" : "the internal tree has no evals/ci/run");
+  // And neither test above was skipped where the evals are (this test runs after them: run the whole file, as the changes job does).
+  if (hasEvals(tree)) assert.deepEqual([...notSkipped].sort(), ["evals row", "export"], "a test of the evals row or of the export was skipped in a tree with the evals");
 });
 
 test("a change to tests alone does not call the evals", () => {
