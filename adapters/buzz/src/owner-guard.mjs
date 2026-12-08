@@ -27,8 +27,15 @@ export const OFF = [
   "agent_create", "agent_update", "team_update", "solo_worker_connections", "solo_worker_create", "solo_worker_list", "solo_worker_read", "solo_worker_readiness", "solo_worker_send",
 ];
 
-/** `destructive` (the owner's word is needed), `safe`, or `off`: a tool that is on no list is off. */
-export const classify = (tool) => (DESTRUCTIVE.includes(tool) ? "destructive" : SAFE.includes(tool) ? "safe" : "off");
+/**
+ * The buzz channel's own tools (src/channel.mjs), which the hook sees as `buzz-channel__<tool>`: none deletes anything. `task_open` posts a root and a reply (as `send` does),
+ * `task_update` edits the agent's own root (as `edit` does), `task` sets a state reaction, and the rest read or set the agent's own status line. A channel tool on no list is off.
+ */
+export const CHANNEL_SAFE = ["task", "task_list", "task_open", "task_update", "status", "agent_status"];
+
+/** `destructive` (the owner's word is needed), `safe`, or `off`: a tool that is on no list is off. `channel` is true for the buzz channel's own tools. */
+export const classify = (tool, channel = false) =>
+  channel ? (CHANNEL_SAFE.includes(tool) ? "safe" : "off") : DESTRUCTIVE.includes(tool) ? "destructive" : SAFE.includes(tool) ? "safe" : "off";
 
 /**
  * What an `/allow` message gives, or null when it is not one. `/allow` alone shows the list, `/allow none` empties it, `/allow all` is every destructive tool, and `/allow` and tool names
@@ -67,8 +74,8 @@ export function allowedTools(file, owner) {
 }
 
 /** Said to the agent when a call is refused. Never an argument of the call. */
-export const refusal = (tool) =>
-  classify(tool) === "destructive"
+export const refusal = (tool, channel = false) =>
+  classify(tool, channel) === "destructive"
     ? `Refused: \`${tool}\` can delete, archive, remove or rewrite something in Buzz, and your owner has not allowed it. Nothing was changed. Don't retry and don't look for another way to do it. ` +
       `Tell your owner in the thread what you wanted to do and why. If they agree, they can allow it by sending you \`/allow ${tool}\` in their direct message with you.`
     : `Refused: \`${tool}\` is not one this machine uses, or is new and has not been checked for what it deletes, so it is off. Nothing was changed. Don't retry. Tell your owner in the thread what you wanted to do.`;

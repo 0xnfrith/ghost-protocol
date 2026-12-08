@@ -17,9 +17,13 @@
 // With BUZZ_CHANNEL_LOCK=on, only one channel listens per cursor: a second
 // one waits briefly for the first to stop, then refuses (src/lock.mjs).
 //
-// It also serves two tools, `task` and `task_list` (src/task.mjs): they set a
-// task root's state and list the open roots, signing with the key this
-// process holds, so in a key service they run on the key's side. With
+// It also serves the task tools (src/task.mjs): `task` and `task_list` set a
+// task root's state and list the roots, `task_open` posts a new task root and
+// its first reply, and `task_update` changes a root's title or staffing. They
+// sign with the key this process holds, so in a key service they run on the
+// key's side; `task_open`, `task_update` and `task` keep the task index
+// (src/task-index.mjs), one file in this channel's state folder, which this
+// process alone writes and checks. With
 // BUZZ_TASK_ROOTS=on its instructions make every top-level DM from a trusted
 // person a task root (the "DM task roots" rules below); the reply guard
 // (hooks/reply-guard) checks them when a turn ends.
@@ -60,7 +64,21 @@ import {
   watchInstance,
 } from "./status.mjs";
 import { INSTRUCTIONS, isoTime, threadBlock } from "./notify.mjs";
-import { formsLine, listTasks, listText, setTask, STATES, TaskError, taskFormsOrError, taskRootsOn } from "./task.mjs";
+import { channelSetting, indexFileFor, labelSetting, MESSAGE_LINK, messageLink, TaskIndex } from "./task-index.mjs";
+import {
+  formsLine,
+  LIST_STATES,
+  listTasks,
+  listText,
+  openTask,
+  recordState,
+  setTask,
+  STATES,
+  TaskError,
+  taskFormsOrError,
+  taskRootsOn,
+  updateTask,
+} from "./task.mjs";
 
 const VERSION = "0.3.0";
 const SLACK_SECONDS = 120;
@@ -102,16 +120,58 @@ const TOOLS = [
   {
     name: "task_list",
     description:
-      "List the open task roots, newest first: each message whose newest state from you is open or emergency, with its channel id, its event id, and its first line (shown only for roots you or a trusted person wrote). Reads your newest 500 reactions in every channel you listen in, or the one named.",
+      "List task roots, newest first: by default each message whose newest state from you is open or emergency, with its channel id, its event id, and its first line (shown only for roots you or a trusted person wrote; a root you opened with task_open shows its title, ref, staffing and origin). Reads your newest 500 reactions in every channel you listen in (or the one named) and the task index, so a root opened with task_open is never lost however old it is. The state is always the relay's reaction; a root where the index disagrees is marked (drift: ...).",
     inputSchema: {
       type: "object",
       properties: {
         channel: { type: "string", description: "Only this channel id." },
+        state: { type: "string", enum: LIST_STATES, description: "open (the default: open and emergency), emergency, done, none, or all." },
+        ref: { type: "string", description: "Only the roots opened with this ref." },
+        assignee: { type: "string", description: "Only the roots with this assignee." },
+        origin: { type: "string", description: `Only the roots opened from this Buzz message link (${MESSAGE_LINK}?channel=...&id=...).` },
         max: { type: "integer", minimum: 1, maximum: 200, description: "The most lines (default 20)." },
       },
     },
   },
+  {
+    name: "task_open",
+    description:
+      "Open a task: post a short root (the title, and with an assignee a second line `<Assignee>: <assignee> (reviewer: <reviewer>), <runs_on>`), post `detail` as the first reply in its thread (after a Ref: line and a From: line when ref and origin are given, with the mentions on it), set the root open, and record it in the task index. The channel is the task channel setting unless you name one. A ref that already has an open root is refused, and that root is returned: work there. Plain words only: text that looks like a key, a token or a path (any / or \\) is refused in the title, ref and staffing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "One line, at most 120 characters." },
+        detail: { type: "string", description: "The first reply: what the task is, in full." },
+        ref: { type: "string", description: "The work's id elsewhere, such as an issue's (letters, digits and # . _ : -, at most 64)." },
+        ref_url: { type: "string", description: "Its https:// address (at most 200 characters)." },
+        assignee: { type: "string", description: "Who does it (at most 64 characters)." },
+        reviewer: { type: "string", description: "Who reviews it; needs an assignee." },
+        runs_on: { type: "string", description: "Where it runs, such as a machine's name; needs an assignee." },
+        origin: { type: "string", description: `The Buzz message link where it was asked for: ${MESSAGE_LINK}?channel=<id>&id=<event id>.` },
+        mentions: { type: "array", items: { type: "string" }, maxItems: 20, description: "Public keys (hex or npub1) to tag on the first reply." },
+        channel: { type: "string", description: "A channel id, instead of the task channel." },
+      },
+      required: ["title", "detail"],
+    },
+  },
+  {
+    name: "task_update",
+    description:
+      "Change the title or the staffing line (assignee, reviewer, runs_on) of a root you opened with task_open: it edits the root and its task index entry. Name the root by id, or by ref. \"\" clears a staffing field; a field left out stays.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "The root's event id (64 hex)." },
+        ref: { type: "string", description: "Instead of id: the ref of its root that is not closed." },
+        title: { type: "string" },
+        assignee: { type: "string" },
+        reviewer: { type: "string" },
+        runs_on: { type: "string" },
+      },
+    },
+  },
 ];
+const TASK_TOOLS = TOOLS.map((t) => t.name);
 
 const STATUS_TOOL = {
   name: "status",
@@ -162,6 +222,9 @@ let statusConf;
 let taskRoots;
 let forms;
 let formsError;
+let taskChannel;
+let assigneeLabel;
+let openError;
 try {
   if (!rawKey) throw new ConfigError("no private key: start this server through launch.mjs with BUZZ_KEY_COMMAND set");
   secret = parseSecretKey(rawKey);
@@ -171,6 +234,14 @@ try {
   // A bad emoji setting never stops the channel (its only way in): the task
   // tools answer with the problem instead, and the log says it at start.
   ({ forms, error: formsError } = taskFormsOrError(process.env));
+  // Nor does a bad task channel or label: task_open and task_update say why.
+  try {
+    taskChannel = channelSetting(setting(process.env, "BUZZ_TASK_CHANNEL"));
+    assigneeLabel = labelSetting(setting(process.env, "BUZZ_TASK_ASSIGNEE_LABEL"));
+  } catch (err) {
+    if (!(err instanceof TaskError)) throw err;
+    openError = err.message;
+  }
 } catch (err) {
   fail(err instanceof ConfigError ? err.message : "could not read the configuration");
 }
@@ -189,6 +260,7 @@ for (const k of (setting(process.env, "BUZZ_OPERATOR_PUBKEYS") ?? "").split(/[\s
 log(
   `task roots ${taskRoots ? "on" : "off"}; ${formsError ? `the task tools are off: ${formsError}` : `task reactions: ${formsLine(forms)}`}`,
 );
+log(openError ? `task_open and task_update are off: ${openError}` : `task channel: ${taskChannel ?? "none (task_open needs a channel named)"}`);
 // The operator's keys, as the reply guard reads them: buzz_operator_pubkeys,
 // else the trusted people. Public keys: they go into the instructions.
 const operatorKeys = operators.length ? operators : config.trusted;
@@ -285,6 +357,7 @@ if (wanted.length && keyService) {
 const statusTools = [...(status ? [STATUS_TOOL] : []), ...(statusConf.on || statusConf.agents.length ? [AGENT_STATUS_TOOL] : [])];
 
 const stateFile = stateFileFor(config.stateDir, config.relayUrl, config.watchPubkey);
+const taskIndex = new TaskIndex(indexFileFor(config.stateDir, config.relayUrl, config.ownPubkey));
 const lockMode = (setting(process.env, "BUZZ_CHANNEL_LOCK") ?? "off").toLowerCase();
 if (lockMode !== "on" && lockMode !== "off") fail("BUZZ_CHANNEL_LOCK must be on or off");
 if (lockMode === "on") {
@@ -351,10 +424,27 @@ if (keyService) {
   };
 }
 
+/** The task index's entries, and a note when some were left out or it cannot be read (a list then reads the relay alone). */
+function indexEntries() {
+  try {
+    const { tasks, dropped } = taskIndex.read();
+    if (dropped) log(`task index: ${dropped} entry(ies) failed a check and were left out`);
+    return { tasks, note: dropped ? `(${dropped} entry(ies) of the task index failed a check and were left out)` : null };
+  } catch (err) {
+    if (!(err instanceof TaskError)) throw err;
+    log(`task index: ${err.message}`);
+    return { tasks: [], note: `(${err.message}: listed from the relay alone)` };
+  }
+}
+
+const toolText = (text, isError = false) => ({ content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) });
+const rootLink = (channel, id) => messageLink(channel, id);
+
 /** One task tool call, on a connection of its own; a refusal or a relay failure is a tool error. */
 async function taskTool(name, args) {
   const a = args && typeof args === "object" ? args : {};
-  if (formsError) return { content: [{ type: "text", text: `the task tools are off: ${formsError}` }], isError: true };
+  if (formsError) return toolText(`the task tools are off: ${formsError}`, true);
+  if ((name === "task_open" || name === "task_update") && openError) return toolText(`${name} is off: ${openError}`, true);
   const client = new RelayClient({ url: config.relayUrl, secret, authTag: config.authTag });
   try {
     await client.open();
@@ -362,16 +452,60 @@ async function taskTool(name, args) {
       const r = await setTask(client, { channel: a.channel, id: a.id, state: a.state, reopen: a.reopen === true, self: config.ownPubkey, forms });
       log(`task ${r.line} in ${a.channel}${r.note ? ` (${r.note})` : ""}`);
       status?.taskSet(a.id, a.state);
-      return { content: [{ type: "text", text: r.note ? `${r.line}\n(${r.note})` : r.line }] };
+      // The state is set: the index only follows it (closed_at), and a failure there is a note.
+      let note = r.note;
+      try {
+        const e = await recordState(taskIndex, { channel: a.channel, id: a.id, state: a.state });
+        if (e) log(`task index: ${e.root.slice(0, 8)} ${e.closed_at ? "closed" : "reopened"}`);
+      } catch (err) {
+        const why = err instanceof TaskError ? err.message : "the task index could not be written";
+        log(`task index: ${why}`);
+        note = note ? `${note}; ${why}` : why;
+      }
+      return toolText(note ? `${r.line}\n(${note})` : r.line);
+    }
+    if (name === "task_open") {
+      const r = await openTask(client, { index: taskIndex, args: a, self: config.ownPubkey, forms, label: assigneeLabel, defaultChannel: taskChannel });
+      if (r.duplicate) {
+        const d = r.duplicate;
+        log(`task_open: refused, the ref already has an open root, ${d.root.slice(0, 8)}`);
+        return toolText(
+          `refused: ref ${d.ref} already has an open root (${r.state}), so nothing was posted. Work in it:\nchannel=${d.channel} root=${d.root}\nlink: ${rootLink(d.channel, d.root)}`,
+          true,
+        );
+      }
+      const e = r.entry;
+      log(`task_open: ${e.root.slice(0, 8)} in ${e.channel}${r.problems.length ? ` (${r.problems.length} step(s) failed)` : ""}`);
+      if (r.line) status?.taskSet(e.root, "open");
+      const lines = [r.line ?? `${e.root.slice(0, 8)}: posted`, `channel=${e.channel} root=${e.root} reply=${e.reply ?? "(none)"}`, `link: ${rootLink(e.channel, e.root)}`];
+      if (r.problems.length) return toolText([...lines, ...r.problems.map((p) => `not done: ${p}`)].join("\n"), true);
+      return toolText(lines.join("\n"));
+    }
+    if (name === "task_update") {
+      const r = await updateTask(client, { index: taskIndex, args: a, self: config.ownPubkey, label: assigneeLabel });
+      log(`task_update: ${r.entry.root.slice(0, 8)}${r.edited ? " edited" : ", the root's text unchanged"}`);
+      return toolText(
+        `${r.entry.root.slice(0, 8)}: ${r.edited ? "root edited" : "root text unchanged"}, task index updated\nchannel=${r.entry.channel} root=${r.entry.root}`,
+      );
     }
     const max = Number.isSafeInteger(a.max) && a.max >= 1 && a.max <= 200 ? a.max : 20;
-    const channels = a.channel !== undefined ? [a.channel] : listener.channels;
-    const r = await listTasks(client, { channels, self: config.ownPubkey, forms, trusted: config.trusted });
-    return { content: [{ type: "text", text: listText(r, { max, forms }) }] };
+    const { tasks, note } = indexEntries();
+    // The channels it listens in and those of the index's roots (the task channel among them), or the one named.
+    const channels = a.channel !== undefined ? [a.channel] : [...new Set([...listener.channels, ...tasks.map((t) => t.channel)])];
+    const r = await listTasks(client, {
+      channels,
+      self: config.ownPubkey,
+      forms,
+      trusted: config.trusted,
+      index: tasks,
+      filters: { state: a.state, ref: a.ref, assignee: a.assignee, origin: a.origin },
+    });
+    const text = listText(r, { max, forms });
+    return toolText(note ? `${text}\n${note}` : text);
   } catch (err) {
     const why = err instanceof TaskError || err instanceof RelayError ? err.message : "the task tool failed";
     log(`${name}: ${why.slice(0, 200)}`);
-    return { content: [{ type: "text", text: why }], isError: true };
+    return toolText(why, true);
   } finally {
     client.close();
   }
@@ -434,7 +568,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args } = request.params;
   if (name === "status" && status) return statusTool(args);
   if (name === "agent_status" && statusTools.includes(AGENT_STATUS_TOOL)) return agentStatusTool(args);
-  if (name !== "task" && name !== "task_list") return { content: [{ type: "text", text: `no tool named ${String(name).slice(0, 40)}` }], isError: true };
+  if (!TASK_TOOLS.includes(name)) return { content: [{ type: "text", text: `no tool named ${String(name).slice(0, 40)}` }], isError: true };
   return taskTool(name, args);
 });
 

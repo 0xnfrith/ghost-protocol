@@ -350,6 +350,74 @@ test("the log names the channel and the numbers, never the text", () => {
   assert.match(r.log, new RegExp(`decision=deny why=long channel=${CH} lines=7 chars=\\d+ max_lines=5 max_chars=400`));
 });
 
+// --- Part 1c: the buzz channel's task_open, whose root the channel builds from the call ---------
+
+const TASK_OPEN = "mcp__plugin_ghost-protocol_buzz-channel__task_open";
+const taskOpen = (toolInput, options = {}) => runRaw(input(toolInput, { tool_name: TASK_OPEN }), options);
+const staffed = { channel: CH, title: "Fix the login timeout", assignee: "Ada", reviewer: "Grace", runs_on: "build box", detail: lines(40) };
+
+test("task_open: a short root passes, whatever the size of its detail (a reply)", () => {
+  const r = taskOpen(staffed);
+  verdict(r, "allow", "short");
+  assert.match(r.log, /lines=2 chars=64 /);
+});
+test("task_open: measured on the title and the staffing line, under the limits it is given", () => {
+  // "Fix the login timeout\nAssignee: Ada (reviewer: Grace), build box": 2 lines, 64 characters.
+  verdict(taskOpen(staffed, { root_limit_lines: "1" }), "deny", "long", "has 2 non-empty lines and 64 characters", "the detail goes in the first reply");
+  verdict(taskOpen(staffed, { root_limit_chars: "63" }), "deny", "long", "64 characters");
+  verdict(taskOpen(staffed, { root_limit_chars: "64" }), "allow", "short");
+  verdict(taskOpen({ ...staffed, assignee: undefined, reviewer: undefined, runs_on: undefined }, { root_limit_lines: "1" }), "allow", "short");
+  // The label is the plugin option's.
+  verdict(taskOpen(staffed, { root_limit_chars: "61", task_assignee_label: "Owner" }), "allow", "short");
+  verdict(taskOpen(staffed, { root_limit_chars: "64", task_assignee_label: "Responsible" }), "deny", "long", "67 characters");
+  // The default limit: a title of 401 characters (the channel refuses past 120 anyway).
+  verdict(taskOpen({ channel: CH, title: "t".repeat(401), detail: "d" }), "deny", "long", "401 characters");
+});
+test("task_open: always a root, even with a reply or a parent in the call; its own text and files fields are not what is posted", () => {
+  for (const extra of [{ reply: ROOT }, { parent: ROOT }, { text: "short" }, { files: [] }]) {
+    verdict(taskOpen({ ...staffed, ...extra }, { root_limit_lines: "1" }), "deny", "long");
+  }
+});
+test("task_open: the channel is the call's, else the task channel, for exemptions and a channel's own limits", () => {
+  const noChannel = { ...staffed, channel: undefined };
+  verdict(taskOpen(noChannel, { root_limit_lines: "1", task_channel: CH, root_limit_exempt: CH }), "allow", "exempt");
+  verdict(taskOpen(noChannel, { root_limit_lines: "1", task_channel: CH, root_limit_exempt: CH2 }), "deny", "long");
+  verdict(taskOpen(noChannel, { task_channel: CH, root_limit_channels: `${CH}=1:400` }), "deny", "long");
+  verdict(taskOpen({ ...staffed, channel: CH2 }, { task_channel: CH, root_limit_channels: `${CH}=1:400` }), "allow", "short");
+});
+test("task_open: unreadable input that names it is refused; the root limit's off switch lets it through", () => {
+  const at = (n, tool) => `{"tool_name":"${tool}","tool_input":{"title":"hi","x":${"[".repeat(n - 2)}${"]".repeat(n - 2)}}}`;
+  verdict(runRaw(at(65, TASK_OPEN)), "deny", "unreadable-send", "could not be read");
+  verdict(runRaw(at(65, TASK_OPEN.replace("channel__task", "channel\\u005f_task"))), "deny", "unreadable-send");
+  verdict(taskOpen(staffed, { root_limit: "off", root_limit_lines: "1" }), "allow");
+  // Another channel tool is not a send.
+  verdict(runRaw(input({ ...staffed }, { tool_name: "mcp__plugin_ghost-protocol_buzz-channel__task_update" }), { root_limit_lines: "1" }), "allow", "not-send");
+});
+test("task_open: the hook builds the same root text as the channel (src/task-index.mjs)", async () => {
+  const { checkEntry, rootText } = await import("../src/task-index.mjs");
+  const cases = [
+    [{ title: "Fix it" }, undefined],
+    [{ title: "  Fix it  ", assignee: " Ada " }, undefined],
+    [{ title: "Fix it", assignee: "Ada", reviewer: "Grace" }, "Owner"],
+    [{ title: "Fix it", assignee: "Ada", runs_on: "box" }, undefined],
+    [{ title: "Fix it", assignee: "Ada", reviewer: "Grace", runs_on: "build box" }, "Zuständig"],
+    [{ title: "字🙂é", assignee: "Ada", reviewer: "", runs_on: "" }, undefined],
+  ];
+  const script = [
+    "import importlib.util, json, sys",
+    `spec = importlib.util.spec_from_file_location("rl", ${JSON.stringify(PY)})`,
+    "rl = importlib.util.module_from_spec(spec); spec.loader.exec_module(rl)",
+    "print(json.dumps(rl.task_root_text(json.loads(sys.argv[1]))))",
+  ].join("\n");
+  for (const [fields, label] of cases) {
+    const env = { PATH: process.env.PATH, HOME: join(WORK, "home"), LANG: "C.UTF-8", ...(label ? { CLAUDE_PLUGIN_OPTION_TASK_ASSIGNEE_LABEL: label } : {}) };
+    const r = spawnSync("python3", ["-c", script, JSON.stringify(fields)], { env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const entry = checkEntry({ root: ROOT, channel: CH, reply: null, opened_at: "2026-12-07T00:00:00Z", ...fields });
+    assert.equal(JSON.parse(r.stdout), rootText(entry, label), JSON.stringify(fields));
+  }
+});
+
 // --- Part 2: the operator's pass ----------------------------------------------------------
 
 /** Runs pass_allows from the hook's module with the owner set to this user and the walk

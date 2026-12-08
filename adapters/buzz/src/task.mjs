@@ -33,7 +33,28 @@
 // custom emoji, emoji (its name and image URL). A deletion: kind 5, tags h,
 // e (each reaction) and k (7).
 import { verifyEvent } from "nostr-tools/pure";
-import { ConfigError, setting } from "./config.mjs";
+import { RelayError } from "./client.mjs";
+import { ConfigError, parsePublicKey, setting } from "./config.mjs";
+import {
+  bounded,
+  checkEntry,
+  checkRootSize,
+  detailField,
+  isoSeconds,
+  MENTIONS_MAX,
+  NAME_MAX,
+  parseOrigin,
+  plainField,
+  refField,
+  replyText,
+  rootText,
+  STAFF,
+  TaskError,
+  TITLE_MAX,
+  urlField,
+} from "./task-index.mjs";
+
+export { TaskError };
 
 export const STATES = ["open", "done", "emergency", "none"];
 export const EMERGENCY = "🚨";
@@ -50,9 +71,6 @@ const PLAIN_BYTES = 64;
 const REACTION_QUERY_LIMIT = 100;
 export const LIST_QUERY_LIMIT = 500;
 const LINE_CHARS = 80;
-
-/** A task tool's refusal: fixed words, safe to show the agent. */
-export class TaskError extends Error {}
 
 function emojiForm(env, name, fallback) {
   const raw = setting(env, name);
@@ -179,6 +197,20 @@ function checkTarget(channel, id) {
   return id.toLowerCase();
 }
 
+/** The agent's state reactions on one message, newest first. Scoped to the channel, as every read of channel content is. */
+async function reactionsOn(client, { channel, target, self, forms }) {
+  return stateReactions(
+    await client.query([{ kinds: [KIND_REACTION], authors: [self], "#h": [channel], "#e": [target], limit: REACTION_QUERY_LIMIT }]),
+    { self, forms },
+  ).filter((r) => r.target === target);
+}
+
+/** The relay's state of one root: the agent's newest state reaction on it, or none. */
+export async function rootState(client, { channel, id, self, forms }) {
+  const target = checkTarget(channel, id);
+  return (await reactionsOn(client, { channel, target, self, forms }))[0]?.state ?? "none";
+}
+
 /**
  * Sets the state of message `id` in `channel` to `state`, replacing the
  * agent's earlier state reaction there. Returns { from, to, swept, line, note },
@@ -190,11 +222,7 @@ function checkTarget(channel, id) {
 export async function setTask(client, { channel, id, state, reopen = false, self, forms, now = () => Math.floor(Date.now() / 1000) }) {
   const target = checkTarget(channel, id);
   if (!STATES.includes(state)) throw new TaskError("state must be open, done, emergency or none");
-  // Scoped to the channel, as every read of channel content is.
-  const mine = stateReactions(
-    await client.query([{ kinds: [KIND_REACTION], authors: [self], "#h": [channel], "#e": [target], limit: REACTION_QUERY_LIMIT }]),
-    { self, forms },
-  ).filter((r) => r.target === target);
+  const mine = await reactionsOn(client, { channel, target, self, forms });
   const from = mine[0]?.state ?? "none";
   const problem = moveProblem(from, state, reopen === true);
   if (problem) throw new TaskError(problem);
@@ -264,55 +292,307 @@ function roomOf(event, rooms) {
   return hs.length === 1 && typeof hs[0] === "string" && CHANNEL.test(hs[0]) && rooms.includes(hs[0]) ? hs[0] : undefined;
 }
 
+/** The states a list's `state` filter takes: open (the default: open and emergency), one state, or all. */
+export const LIST_STATES = ["open", "emergency", "done", "none", "all"];
+const ID_CHUNK = 100;
+
+/** task_list's filters, each checked: state, ref, assignee and origin (a Buzz message link). */
+export function listFilters(f = {}) {
+  const a = f && typeof f === "object" ? f : {};
+  const state = a.state === undefined || a.state === null || a.state === "" ? "open" : a.state;
+  if (!LIST_STATES.includes(state)) throw new TaskError(`state must be one of ${LIST_STATES.join(", ")}`);
+  return { state, ref: refField(a.ref), assignee: plainField(a.assignee, "assignee", NAME_MAX), origin: parseOrigin(a.origin) };
+}
+
+const wanted = (filter, state) => filter === "all" || (filter === "open" ? state === "open" || state === "emergency" : state === filter);
+
+function matches(entry, f) {
+  if (!f.ref && !f.assignee && !f.origin) return true;
+  if (!entry) return false;
+  if (f.ref && entry.ref?.toLowerCase() !== f.ref.toLowerCase()) return false;
+  if (f.assignee && entry.assignee?.toLowerCase() !== f.assignee.toLowerCase()) return false;
+  if (f.origin) {
+    const o = entry.origin ? parseOrigin(entry.origin) : undefined;
+    if (!o || o.channel !== f.origin.channel || o.id !== f.origin.id) return false;
+  }
+  return true;
+}
+
+/** How an index entry disagrees with the relay's state, or undefined. The relay's reaction is the state. */
+export function driftOf(entry, state) {
+  if (!entry) return undefined;
+  if (state === "none") return "no state reaction on the relay";
+  if (entry.closed_at && (state === "open" || state === "emergency")) return "the index has it closed, the relay open";
+  if (!entry.closed_at && state === "done") return "the relay has it done, the index has no closed_at";
+  return undefined;
+}
+
 /**
- * The open task roots in `channels`: each message whose newest state
- * reaction from the agent is open or emergency, newest first. Reads the
- * newest LIST_QUERY_LIMIT reactions of the agent's in those channels, of any
- * kind (state reactions among them). A root's
- * first line is shown only when the agent or one of `trusted` wrote it; other
- * roots, and roots older than what the relay returns, are listed by id alone.
- * Returns { roots: [{ state, channel, id, text, author }], complete }.
+ * The task roots in `channels`, newest first. Reads the newest
+ * LIST_QUERY_LIMIT reactions of the agent's in those channels (of any kind,
+ * state reactions among them), and merges the task index's entries (`index`)
+ * in those channels: an entry the window does not reach has its own
+ * reactions read by id, so an old open root is never lost. A root's state is
+ * always the relay's (its newest state reaction from the agent; none without
+ * one); an entry that disagrees carries `drift`. `filters` (listFilters):
+ * the state (open, the default, is open and emergency), and ref, assignee
+ * and origin, which only the index's roots can match. An indexed root's text
+ * is its title; any other root's first line is shown only when the agent or
+ * one of `trusted` wrote it, and roots older than what the relay returns are
+ * listed by id alone.
+ * Returns { roots: [{ state, channel, id, text, author, entry, drift }], complete, drifted, indexed }.
  */
-export async function listTasks(client, { channels, self, forms, trusted = [] }) {
+export async function listTasks(client, { channels, self, forms, trusted = [], index = null, filters = {} }) {
   const rooms = [...new Set(channels)].filter((c) => typeof c === "string" && CHANNEL.test(c));
   if (!rooms.length) throw new TaskError("no channel to read: name one, or listen in at least one");
+  const want = listFilters(filters);
+  const entries = new Map();
+  for (const e of index ?? []) if (rooms.includes(e.channel) && !entries.has(e.root)) entries.set(e.root, e);
   const reactions = await client.query([{ kinds: [KIND_REACTION], authors: [self], "#h": rooms, limit: LIST_QUERY_LIMIT }]);
   const newest = new Map();
   for (const r of stateReactions(reactions, { self, forms })) if (!newest.has(r.target)) newest.set(r.target, r);
-  const open = [...newest.values()].filter((r) => r.state === "open" || r.state === "emergency");
-  const messages = open.length
-    ? await client.query([{ kinds: [KIND_MESSAGE], "#h": rooms, ids: open.map((r) => r.target), limit: open.length }])
-    : [];
+  // The index's roots past the window: their own reactions, read by id.
+  const missing = [...entries.keys()].filter((id) => !newest.has(id));
+  for (let i = 0; i < missing.length; i += ID_CHUNK) {
+    const ids = missing.slice(i, i + ID_CHUNK);
+    const more = await client.query([{ kinds: [KIND_REACTION], authors: [self], "#h": rooms, "#e": ids, limit: LIST_QUERY_LIMIT }]);
+    for (const r of stateReactions(more, { self, forms })) if (ids.includes(r.target) && !newest.has(r.target)) newest.set(r.target, r);
+  }
+  const all = [...newest.values()].map((r) => ({ id: r.target, state: r.state, at: r.event.created_at, reaction: r }));
+  for (const [id, e] of entries) if (!newest.has(id)) all.push({ id, state: "none", at: Math.floor(Date.parse(e.opened_at) / 1000), reaction: null });
+  for (const item of all) {
+    item.entry = entries.get(item.id);
+    item.drift = driftOf(item.entry, item.state);
+  }
+  const drifted = all.filter((i) => i.drift).length;
+  const picked = all
+    .filter((i) => wanted(want.state, i.state) && matches(i.entry, want))
+    .sort((x, y) => y.at - x.at || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+  const unread = picked.filter((i) => !i.entry).map((i) => i.id);
+  const messages = unread.length ? await client.query([{ kinds: [KIND_MESSAGE], "#h": rooms, ids: unread, limit: unread.length }]) : [];
   const byId = new Map();
   for (const m of messages) if (m && typeof m.id === "string" && signed(m)) byId.set(m.id.toLowerCase(), m);
   const readable = new Set([self, ...trusted]);
-  const roots = open.map((r) => {
-    const msg = byId.get(r.target);
+  const roots = picked.map((i) => {
+    if (i.entry) return { state: i.state, channel: i.entry.channel, id: i.id, author: self, text: i.entry.title, entry: i.entry, drift: i.drift };
+    const msg = byId.get(i.id);
     // The root's own channel only when it is one asked for; else the
     // reaction's, which the agent wrote; else none.
-    const channel = (msg && roomOf(msg, rooms)) ?? roomOf(r.event, rooms) ?? "";
+    const channel = (msg && roomOf(msg, rooms)) ?? roomOf(i.reaction.event, rooms) ?? "";
     return {
-      state: r.state,
+      state: i.state,
       channel,
-      id: r.target,
+      id: i.id,
       author: msg?.pubkey,
       text: msg ? (readable.has(msg.pubkey) ? firstLine(msg.content) : null) : undefined,
     };
   });
-  return { roots, complete: reactions.length < LIST_QUERY_LIMIT };
+  return { roots, complete: reactions.length < LIST_QUERY_LIMIT, drifted, indexed: index !== null, state: want.state };
 }
 
 /** listTasks' roots as text, one line each, at most `max`. */
-export function listText({ roots, complete }, { max = 20, forms }) {
-  if (!roots.length) return `none open${complete ? "" : ` (in the agent's newest ${LIST_QUERY_LIMIT} reactions)`}`;
+export function listText({ roots, complete, drifted = 0, indexed = false, state = "open" }, { max = 20, forms }) {
+  const window = indexed
+    ? `(read the agent's newest ${LIST_QUERY_LIMIT} reactions and the task index; older roots not in the index may be ${state === "open" ? "open" : "listed"} too)`
+    : `(read the agent's newest ${LIST_QUERY_LIMIT} reactions; older roots may be open too)`;
+  const driftLine = drifted
+    ? `(${drifted} root(s) where the task index and the relay disagree: the relay's reaction is the state${state === "all" ? "" : "; state=all lists them all"})`
+    : null;
+  if (!roots.length) {
+    const none = state === "open" ? "none open" : `none ${state === "all" ? "listed" : `in state ${state}`}`;
+    const head = indexed ? `${none}${complete ? "" : ` ${window}`}` : `${none}${complete ? "" : ` (in the agent's newest ${LIST_QUERY_LIMIT} reactions)`}`;
+    return driftLine ? `${head}\n${driftLine}` : head;
+  }
   const lines = roots.slice(0, max).map((r) => {
     const what = r.text === undefined ? "(an older root, text not read)" : r.text === null ? "(text not shown: someone else's root)" : r.text || "(no text)";
     // Each value on one line, whatever reached it: a list line never splits.
     const channel = CHANNEL.test(r.channel) ? r.channel : "(unknown)";
     const id = HEX64.test(r.id) ? r.id : "(unknown)";
-    return `- ${forms[r.state].content} ${r.state} channel=${channel} id=${id}: ${oneLine(what)}`;
+    const mark = forms[r.state]?.content ?? "·";
+    const e = r.entry;
+    const facts = e
+      ? ["ref", "assignee", "reviewer", "runs_on", "origin", "closed_at"].filter((k) => e[k]).map((k) => `${k}=${oneLine(e[k])}`)
+      : [];
+    return `- ${mark} ${r.state} channel=${channel} id=${id}: ${oneLine(what)}${facts.length ? ` [${facts.join(" ")}]` : ""}${r.drift ? ` (drift: ${r.drift})` : ""}`;
   });
   if (roots.length > max) lines.push(`- and ${roots.length - max} more`);
-  if (!complete) lines.push(`(read the agent's newest ${LIST_QUERY_LIMIT} reactions; older roots may be open too)`);
+  if (!complete) lines.push(window);
+  if (driftLine) lines.push(driftLine);
   return lines.join("\n");
+}
+
+const millis = () => String(Date.now() % 1000);
+
+/** `mentions`: public keys (hex or npub1), at most MENTIONS_MAX, never the agent's own. */
+function mentionList(value, self) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MENTIONS_MAX) throw new TaskError(`mentions must be a list of at most ${MENTIONS_MAX} public keys`);
+  const out = [];
+  for (const m of value) {
+    let k;
+    try {
+      k = parsePublicKey(String(m), "mentions");
+    } catch {
+      throw new TaskError("mentions must be public keys (64 hex characters or npub1)");
+    }
+    if (k === self) throw new TaskError("a mention of yourself wakes nothing: leave your own key out of mentions");
+    if (!out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+const why = (err) => (err instanceof TaskError || err instanceof RelayError ? err.message : "it failed");
+
+/**
+ * Opens a task: posts its root (the title, and the staffing line with an
+ * assignee) in `channel` (else `defaultChannel`, the task channel setting),
+ * then the first reply in its thread (the ref and the origin, then
+ * `detail`, with a `p` tag per mention), sets the root open, and records one
+ * index entry. Every field is checked before anything is posted, and the
+ * root is held to the root limit's defaults. A ref that already has an open
+ * root (its state on the relay open or emergency) is refused: nothing is
+ * posted, and { duplicate } is that root's entry. Once the root is posted it
+ * is always recorded; a later step that fails is named in `problems`.
+ * Returns { entry, line, problems } or { duplicate, state }.
+ */
+export async function openTask(client, { index, args, self, forms, label, defaultChannel, now = () => Math.floor(Date.now() / 1000) }) {
+  const a = args && typeof args === "object" ? args : {};
+  const given = a.channel === undefined || a.channel === null || a.channel === "" ? undefined : a.channel;
+  const channel = given ?? defaultChannel;
+  if (channel === undefined) throw new TaskError("no channel: name one, or set the task channel (the task_channel setting)");
+  if (typeof channel !== "string" || !CHANNEL.test(channel)) throw new TaskError("channel must be a channel id");
+  const draft = checkEntry({
+    root: "0".repeat(64),
+    channel,
+    reply: null,
+    title: a.title ?? null,
+    ref: a.ref,
+    ref_url: a.ref_url,
+    assignee: a.assignee,
+    reviewer: a.reviewer,
+    runs_on: a.runs_on,
+    origin: a.origin,
+    opened_at: isoSeconds(now()),
+  });
+  const mentions = mentionList(a.mentions, self);
+  const detail = detailField(a.detail);
+  const root = rootText(draft, label);
+  checkRootSize(root);
+  const reply = replyText(draft, detail);
+  let posted = null;
+  try {
+    return await index.change(async (tasks) => {
+      if (draft.ref) {
+        // Every entry for the ref, closed_at or not: the relay's state decides (a root closed in the index may be open again there).
+        for (const t of tasks.filter((x) => x.ref?.toLowerCase() === draft.ref.toLowerCase())) {
+          const state = await rootState(client, { channel: t.channel, id: t.root, self, forms });
+          if (state === "open" || state === "emergency") return { duplicate: t, state };
+        }
+      }
+      bounded([...tasks, draft]); // room for one more, before anything is posted
+      const at = now();
+      const rootEvent = await client.publish({ kind: KIND_MESSAGE, created_at: at, content: root, tags: [["h", channel], ["ms", millis()]] });
+      posted = rootEvent.id;
+      const entry = { ...draft, root: rootEvent.id, opened_at: isoSeconds(at) };
+      const problems = [];
+      try {
+        const r = await client.publish({
+          kind: KIND_MESSAGE,
+          created_at: at,
+          content: reply,
+          tags: [["h", channel], ["e", rootEvent.id, "", "reply"], ...mentions.map((p) => ["p", p]), ["ms", millis()]],
+        });
+        entry.reply = r.id;
+      } catch (err) {
+        problems.push(`the first reply was not posted (${why(err)}): send it with reply=${rootEvent.id}`);
+      }
+      let line = null;
+      try {
+        line = (await setTask(client, { channel, id: rootEvent.id, state: "open", self, forms, now })).line;
+      } catch (err) {
+        problems.push(`the open state was not set (${why(err)}): set it with the task tool`);
+      }
+      return { tasks: bounded([...tasks, entry]), entry, line, problems };
+    });
+  } catch (err) {
+    if (posted) throw new TaskError(`the root ${posted} was posted, but the task index could not be written (${why(err)})`);
+    throw err;
+  }
+}
+
+const KIND_EDIT = 40003;
+
+/**
+ * Changes an indexed root's title or staffing (assignee, reviewer, runs_on;
+ * "" clears one): edits the root on the relay (kind 40003, the way Buzz's own
+ * app edits a message: tags h and e, newer than the root and every earlier
+ * edit of the agent's) when its text changes, and updates its index entry.
+ * The root is named by `id`, or by `ref` (its one root not closed). Only a
+ * root opened with task_open can be changed: its other fields are the
+ * index's. Returns { entry, edited }.
+ */
+export async function updateTask(client, { index, args, self, label, now = () => Math.floor(Date.now() / 1000) }) {
+  const a = args && typeof args === "object" ? args : {};
+  const id = a.id === undefined || a.id === null || a.id === "" ? undefined : a.id;
+  if (id !== undefined && (typeof id !== "string" || !HEX64.test(id.toLowerCase()))) throw new TaskError("id must be a message's event id (64 hex characters)");
+  const ref = id === undefined ? refField(a.ref) : undefined;
+  if (id === undefined && !ref) throw new TaskError("name the root: id (its event id) or ref");
+  const changes = {};
+  if (a.title !== undefined) {
+    const t = plainField(a.title, "title", TITLE_MAX);
+    if (!t) throw new TaskError("title cannot be cleared");
+    changes.title = t;
+  }
+  for (const k of STAFF) if (a[k] !== undefined) changes[k] = plainField(a[k], k, NAME_MAX) ?? null;
+  if (!Object.keys(changes).length) throw new TaskError("nothing to change: give title, assignee, reviewer or runs_on");
+  return index.change(async (tasks) => {
+    let entry;
+    if (id !== undefined) entry = tasks.find((t) => t.root === id.toLowerCase());
+    else {
+      const found = tasks.filter((t) => t.ref?.toLowerCase() === ref.toLowerCase() && !t.closed_at);
+      if (found.length > 1) throw new TaskError("more than one root not closed has that ref: name it by id");
+      entry = found[0];
+    }
+    if (!entry) throw new TaskError("no such root in the task index: task_update changes only roots opened with task_open");
+    const next = { ...entry };
+    for (const [k, v] of Object.entries(changes)) {
+      if (v === null) delete next[k];
+      else next[k] = v;
+    }
+    next.updated_at = isoSeconds(now());
+    const checked = checkEntry(next);
+    const before = rootText(entry, label);
+    const after = rootText(checked, label);
+    checkRootSize(after);
+    let edited = false;
+    if (after !== before) {
+      const prior = await client.query([{ kinds: [KIND_EDIT], authors: [self], "#h": [entry.channel], "#e": [entry.root], limit: REACTION_QUERY_LIMIT }]);
+      const times = prior.filter((e) => e && e.kind === KIND_EDIT && e.pubkey === self && Number.isSafeInteger(e.created_at)).map((e) => e.created_at);
+      const last = Math.max(Math.floor(Date.parse(entry.opened_at) / 1000), ...times);
+      await client.publish({ kind: KIND_EDIT, created_at: Math.max(now(), last + 1), content: after, tags: [["h", entry.channel], ["e", entry.root]] });
+      edited = true;
+    }
+    return { tasks: tasks.map((t) => (t.root === entry.root ? checked : t)), entry: checked, edited };
+  });
+}
+
+/**
+ * Keeps a root's index entry in step with a state the `task` tool set: done
+ * writes closed_at, open or emergency (a reopen) takes it away. A root the
+ * index does not hold is left alone. Resolves to the entry it changed, or null.
+ */
+export async function recordState(index, { channel, id, state, now = () => Math.floor(Date.now() / 1000) }) {
+  const r = await index.change((tasks) => {
+    const t = tasks.find((x) => x.root === String(id).toLowerCase() && x.channel === channel);
+    if (!t) return null;
+    if (state === "done") {
+      if (t.closed_at) return null;
+      t.closed_at = isoSeconds(now());
+    } else if (state === "open" || state === "emergency") {
+      if (!t.closed_at) return null;
+      delete t.closed_at;
+    } else return null;
+    return { tasks, entry: t };
+  });
+  return r?.entry ?? null;
 }

@@ -434,6 +434,20 @@ ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"
 check "the DM task roots settings: a dry run, READY" sh -c "[ $RC = 0 ] && grep -q '^READY\$' '$OUT'"
 check "the DM task roots settings: accepted, and in buzz.env" sh -c "grep -q '| BUZZ_TASK_ROOTS=on' '$OUT' && grep -q '| BUZZ_TASK_OPEN_EMOJI_URL=https://media.example.com/open.gif' '$OUT' && grep -q '| BUZZ_TASK_DONE_EMOJI=✅' '$OUT'"
 setup
+echo "BUZZ_TASK_CHANNEL=a/b" >>"$SETTINGS"
+install_ks
+refused "a task channel that is not a channel id" "BUZZ_TASK_CHANNEL must be one channel id"
+setup
+echo "BUZZ_TASK_ASSIGNEE_LABEL=Owner:" >>"$SETTINGS"
+install_ks
+refused "a task assignee label of the wrong form" "BUZZ_TASK_ASSIGNEE_LABEL must be 1 to 32 letters"
+setup
+printf 'BUZZ_TASK_CHANNEL=c89a3185-29c5-40db-8284-054536d98b09\nBUZZ_TASK_ASSIGNEE_LABEL=Owner\n' >>"$SETTINGS"
+printf '%s\n' "$STANDIN" >"$T/key-in"
+ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"
+check "the task_open settings: a dry run, READY" sh -c "[ $RC = 0 ] && grep -q '^READY\$' '$OUT'"
+check "the task_open settings: accepted, and in buzz.env" sh -c "grep -q '| BUZZ_TASK_CHANNEL=c89a3185-29c5-40db-8284-054536d98b09' '$OUT' && grep -q '| BUZZ_TASK_ASSIGNEE_LABEL=Owner' '$OUT'"
+setup
 echo "BUZZ_STATUS=on" >>"$SETTINGS"
 printf '%s\n' "$STANDIN" >"$T/key-in"
 ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"

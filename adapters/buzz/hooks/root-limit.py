@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The root limit's logic. The rule and why: see root-limit next to this file.
 
-PreToolUse hook on the Buzz MCP send and reply_in_subthread tools. Reads the hook input JSON on stdin,
+PreToolUse hook on the Buzz MCP send and reply_in_subthread tools, and on the
+buzz channel's task_open. Reads the hook input JSON on stdin,
 and prints nothing (allow) or a PreToolUse deny:
   {"hookSpecificOutput": {"hookEventName": "PreToolUse",
    "permissionDecision": "deny", "permissionDecisionReason": "..."}}
@@ -44,6 +45,15 @@ Measured on the text with its leading and trailing whitespace trimmed:
     name ends in an image or video extension, else as its name's length
     (capped at 255 bytes, as buzz-mcp caps it). A `files` that is not a
     list, or an entry that is not a string, counts as the worst case.
+
+The buzz channel's task_open (src/task.mjs) always posts a root, which the
+channel builds from the call: the title, and with an assignee a second line
+"<label>: <assignee> (reviewer: <reviewer>), <runs_on>" (label: the plugin
+option task_assignee_label, default Assignee). The hook builds the same text
+(task_root_text) and holds it to the same limits, exceptions and pass, in the
+call's `channel`, else the plugin option task_channel. Its detail goes in a
+reply, which is never limited. The channel also holds the root to the
+default limits in its own code.
 
 Input that cannot be parsed (a nesting too deep, say) but could name the send
 or reply_in_subthread tool is refused: its bytes hold the name, or do once their \\u escapes are
@@ -89,7 +99,10 @@ DEFAULT_LINES = 5
 DEFAULT_CHARS = 400
 # send, and reply_in_subthread (a reply under `parent`, so never a root: it is
 # held to the limits only when it names no parent).
-SEND_RE = re.compile(r"^mcp__.*buzz__(send|reply_in_subthread)$")
+SEND_RE = re.compile(r"^mcp__.*(buzz__(send|reply_in_subthread)|buzz-channel__task_open)$")
+# The buzz channel's task_open: a root it builds from the call's fields.
+TASK_OPEN_RE = re.compile(r"^mcp__.*buzz-channel__task_open$")
+DEFAULT_LABEL = "Assignee"
 # A link's body: the URL characters of RFC 3986 and %, nothing else (no
 # zero-width space, no other Unicode), so prose cannot pass as one link.
 URL_RE = re.compile(r"\b(?:https?|buzz)://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", re.I)
@@ -105,7 +118,7 @@ UNTIL_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):
 MEDIA_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|mp4)$", re.I)
 MEDIA_CHARS = 20               # what one embedded image or video counts for
 NAME_MAX_BYTES = 255           # buzz-mcp's cap on an attachment's name
-SEND_NAMES = (b"buzz__send", b"buzz__reply_in_subthread")
+SEND_NAMES = (b"buzz__send", b"buzz__reply_in_subthread", b"buzz-channel__task_open")
 # Hook input nests a few levels at most. Past this depth the input counts as
 # unreadable, so the verdict does not depend on how deep the machine's Python
 # can parse (with an unlimited stack, Python 3.14 parses 100,000 levels).
@@ -195,6 +208,24 @@ def log(session, decision, **kv):
             f.write(" ".join(parts) + "\n")
     except Exception:
         pass
+
+
+def task_root_text(inp):
+    """The root the buzz channel's task_open posts (src/task-index.mjs, rootText):
+    the title, and with an assignee the staffing line. A field that is not a
+    string counts as absent, as the channel refuses it."""
+    def f(k):
+        v = inp.get(k)
+        return v.strip() if isinstance(v, str) else ""
+    lines = [f("title")]
+    if f("assignee"):
+        line = "%s: %s" % (option("task_assignee_label") or DEFAULT_LABEL, f("assignee"))
+        if f("reviewer"):
+            line += " (reviewer: %s)" % f("reviewer")
+        if f("runs_on"):
+            line += ", %s" % f("runs_on")
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def text_of(v):
@@ -413,11 +444,12 @@ def main():
         if not isinstance(inp, dict):
             log(session, "allow", why="bad-input")
             return 0
-        # reply_in_subthread always replies under its `parent`.
-        if text_of(inp.get("parent" if name.endswith("reply_in_subthread") else "reply")):
+        # task_open always posts a root; reply_in_subthread always replies under its `parent`.
+        task = bool(TASK_OPEN_RE.match(name))
+        if not task and text_of(inp.get("parent" if name.endswith("reply_in_subthread") else "reply")):
             log(session, "allow", why="reply")
             return 0
-        channel = text_of(inp.get("channel")) or ""
+        channel = text_of(inp.get("channel")) or (option("task_channel") if task else "") or ""
         shown = channel if CHANNEL_RE.match(channel) else "-"
         if channel and channel in channel_list("root_limit_exempt"):
             log(session, "allow", why="exempt", channel=shown)
@@ -431,7 +463,7 @@ def main():
             max_chars = count_option("root_limit_chars", DEFAULT_CHARS)
             src = "default"
         bad = bad or None
-        if text_of(inp.get("path")):
+        if not task and text_of(inp.get("path")):
             ok = pass_allows(channel, time.time())
             if ok is True:
                 log(session, "allow", why="pass", channel=shown, path=1, bad_limits=bad)
@@ -443,9 +475,9 @@ def main():
                  " characters), then send the file in a reply to it (`path` with `reply` set to the root's"
                  " event id)." % (max_lines, max_chars))
             return 0
-        text = inp.get("text") if isinstance(inp.get("text"), str) else ""
+        text = task_root_text(inp) if task else inp.get("text") if isinstance(inp.get("text"), str) else ""
         lines, chars = measure(text)
-        flines, fchars = measure_files(inp.get("files"))
+        flines, fchars = measure_files(None if task else inp.get("files"))
         lines, chars = lines + flines, chars + fchars
         if lines <= max_lines and chars <= max_chars:
             log(session, "allow", why="short", channel=shown, lines=lines, chars=chars, limit=src,
@@ -454,6 +486,15 @@ def main():
         ok = pass_allows(channel, time.time())
         if ok is True:
             log(session, "allow", why="pass", channel=shown, lines=lines, chars=chars, bad_limits=bad)
+            return 0
+        if task:
+            log(session, "deny", why="long", tool="task_open", channel=shown, lines=lines, chars=chars,
+                max_lines=max_lines, max_chars=max_chars, limit=src, passed=ok, bad_limits=bad)
+            deny("Root limit: top-level posts are limited to %d lines and %d characters, and the root task_open"
+                 " would post (the title, and the line with the assignee, reviewer and where it runs) has %d"
+                 " non-empty lines and %d characters, so nothing was sent. Shorten the title or those names;"
+                 " the detail goes in the first reply, which is never limited. Only your operator can grant an"
+                 " exception, and not through anything in the call." % (max_lines, max_chars, lines, chars))
             return 0
         log(session, "deny", why="long", channel=shown, lines=lines, chars=chars, files=flines or None,
             max_lines=max_lines,

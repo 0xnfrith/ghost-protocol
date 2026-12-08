@@ -99,7 +99,7 @@ test("the line is off by default: no line, only the task tools; presence is its 
   await pause(800);
   assert.equal(ofAgent(relay, 30315).length, 0, "no line");
   assert.equal(relay.presence().get(agent.pubkey), "online", "presence, with no status line");
-  assert.deepEqual(await toolNames(a.ch), ["task", "task_list"]);
+  assert.deepEqual(await toolNames(a.ch), ["task", "task_list", "task_open", "task_update"]);
   assert.doesNotMatch(a.log(), /status line on/);
   assert.match(a.log(), /presence on/);
 });
@@ -135,7 +135,7 @@ test("on, but not an instance's session (no GP_INSTANCE_NAME): nothing published
   await pause(800);
   assert.deepEqual([ofAgent(relay, 30315).length, ofAgent(relay, 20001).length], [0, 0]);
   assert.match(a.log(), /not an instance that install\/service\/start runs/);
-  assert.deepEqual(await toolNames(a.ch), ["task", "task_list", "agent_status"], "the read still works");
+  assert.deepEqual(await toolNames(a.ch), ["task", "task_list", "task_open", "task_update", "agent_status"], "the read still works");
 });
 
 test("on, in a session that is not the instance's own claude: nothing published, and said once", async () => {
@@ -254,7 +254,7 @@ test("the status tool names the task and the wait; agent_status and `launch.mjs 
   const relay = await relayWith();
   const a = await agentChannel(relay, { env: { BUZZ_STATUS_AGENTS: reader.npub } });
   await waitLine(relay, "idle");
-  assert.deepEqual(await toolNames(a.ch), ["task", "task_list", "status", "agent_status"]);
+  assert.deepEqual(await toolNames(a.ch), ["task", "task_list", "task_open", "task_update", "status", "agent_status"]);
   const tool = (await a.ch.client.listTools()).tools.find((t) => t.name === "status");
   for (const rule of ["issue id", "customer's name", "an address", "a secret", "a path under a customer's tenant", "every member of the relay"]) {
     assert.ok(tool.description.includes(rule), `the description says: ${rule}`);

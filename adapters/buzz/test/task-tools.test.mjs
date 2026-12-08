@@ -44,7 +44,7 @@ test("the tools are listed, and a DM is answered in its own thread (task roots o
   const { tools } = await ch.client.listTools();
   assert.deepEqual(
     tools.map((t) => t.name),
-    ["task", "task_list"],
+    ["task", "task_list", "task_open", "task_update"],
   );
   assert.deepEqual(tools[0].inputSchema.properties.state.enum, ["open", "done", "emergency", "none"]);
   const instructions = ch.client.getInstructions();

@@ -180,6 +180,18 @@
       ],
       "default": "off"
     },
+    "task_channel": {
+      "type": "string",
+      "title": "Task channel",
+      "description": "The channel id where the Buzz channel's task_open tool posts a new task root when the agent names no channel. Empty (the default): task_open needs a channel named in each call. No tool sets or changes it. The root limit reads it too, to hold task_open's roots to that channel's limits. With a key service, also set BUZZ_TASK_CHANNEL in its settings: the channel reads it there.",
+      "default": ""
+    },
+    "task_assignee_label": {
+      "type": "string",
+      "title": "Task assignee label",
+      "description": "The word before the assignee on a task root's second line, which task_open writes as '<label>: <assignee> (reviewer: <reviewer>), <runs_on>': 1 to 32 letters, digits, spaces, _ and -. Empty (the default): Assignee. With a key service, also set BUZZ_TASK_ASSIGNEE_LABEL in its settings.",
+      "default": ""
+    },
     "task_open_emoji": {
       "type": "string",
       "title": "Task open emoji",

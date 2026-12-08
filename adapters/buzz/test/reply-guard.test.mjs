@@ -397,6 +397,36 @@ test("record: a send elsewhere does not answer", () => {
   recordCall(data, SEND, { channel: DM, reply: E1, audience: "agents", text: "x" }, "toolu_late05");
   verdict(stopIn(data, "dm-unanswered"), "block", "unanswered", E1);
 });
+const TASK_OPEN = "mcp__plugin_ghost-protocol_buzz-channel__task_open";
+test("record: a task_open is a top-level send in its channel: its mentions tag, its text never does, and none of it is kept", () => {
+  let data = dataDir();
+  verdict(stopIn(data, "ch-top-level-untagged"), "block", "unanswered", E1);
+  // The text names the operator, but the channel makes no mention of it: no answer.
+  recordCall(data, TASK_OPEN, { channel: CH, title: "zebra-canary @OpName", detail: `reply-canary nostr:${KEYS.op_npub}` }, "toolu_open01");
+  verdict(stopIn(data, "ch-top-level-untagged"), "block", "unanswered", E1);
+  // Its mentions do.
+  recordCall(data, TASK_OPEN, { channel: CH, title: "zebra-canary", detail: "reply-canary", mentions: [KEYS.op_npub] }, "toolu_open02");
+  verdict(stopIn(data, "ch-top-level-untagged"), "allow", "answered");
+  const kept = readFileSync(recordFile(data), "utf8");
+  for (const c of CANARIES) assert.ok(!kept.includes(c), `the record holds message text: ${kept}`);
+  const rec = JSON.parse(kept.trim().split("\n").at(-1));
+  assert.deepEqual([rec.kind, rec.channel, rec.reply, rec.mentions, rec.names], ["send", CH, "", [OP], ""]);
+  // With no channel named, it is the task channel's.
+  data = dataDir();
+  recordCall(data, TASK_OPEN, { title: "t", detail: "d", mentions: [OP] }, "toolu_open03", {}, { CLAUDE_PLUGIN_OPTION_TASK_CHANNEL: CH });
+  verdict(stopIn(data, "ch-top-level-untagged"), "allow", "answered");
+  data = dataDir();
+  recordCall(data, TASK_OPEN, { title: "t", detail: "d", mentions: [OP] }, "toolu_open04", {}, { CLAUDE_PLUGIN_OPTION_TASK_CHANNEL: CH2 });
+  recordCall(data, TASK_OPEN, { channel: CH2, title: "t", detail: "d", mentions: [OP] }, "toolu_open05");
+  verdict(stopIn(data, "ch-top-level-untagged"), "block", "unanswered", E1);
+  // In the operator's DM it answers as a top-level send there does; never with task roots on, where only the thread counts.
+  data = dataDir();
+  recordCall(data, TASK_OPEN, { channel: DM, title: "t", detail: "d" }, "toolu_open06");
+  verdict(stopIn(data, "dm-unanswered"), "allow", "answered");
+  data = dataDir();
+  recordCall(data, TASK_OPEN, { channel: DM, title: "t", detail: "d", mentions: [OP] }, "toolu_open07", {}, ON);
+  verdict(hookIn(data, stopInput(join(FIX, "dm-unanswered.jsonl"), false), [], ON), "block", "unanswered", E1);
+});
 test("record: a call recorded before the message arrived does not answer", () => {
   const data = dataDir();
   mkdirSync(join(data, "hooks", "reply-guard"), { recursive: true });

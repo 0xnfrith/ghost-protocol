@@ -2,7 +2,8 @@
 # hosted-guard: a Claude Code PreToolUse hook on the Buzz MCP tools of a hosted agent (an agent an order service made). An agent runs in auto mode with no one to confirm,
 # and Block's buzz-mcp registers tools that delete, archive, leave or remove something with no gate of their own, so those tools (and `repo`, a push credential for a channel's
 # repository) are refused here unless the agent's owner allowed them with a signed `/allow <tool>` message, which `gp guard watch` keeps in the file GP_GUARD_FILE names. A Buzz
-# tool that is on no list is refused too, until someone has read what it does. The wiring is hooks/hooks.json; the lists are in src/owner-guard.mjs.
+# tool that is on no list is refused too, until someone has read what it does, and so is a tool of the buzz channel's (task_open, task_update and the rest) that is not on its own
+# list. The wiring is hooks/hooks.json; the lists are in src/owner-guard.mjs.
 #
 # WHAT IT READS: the hook input's tool_name and session_id, GP_GUARD_FILE and GP_GUARD_OWNER. It acts only when GP_GUARD_FILE is set, which the entrypoint does for a hosted agent
 # alone: every other agent gets nothing from it (destructive-deny, with the plugin option, is theirs). Log: one line per decision, the tool's name only, at

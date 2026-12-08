@@ -88,11 +88,11 @@ EOF
     check "turn-state runs at UserPromptSubmit, Stop and StopFailure (a turn an API error ended)" \
         [ "$(t_env jq -r '[.hooks | to_entries[] | select(any(.value[].hooks[]; .command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/turn-state\"")) | .key] | sort | join(",")' "$SRC/hooks/hooks.json")" = "Stop,StopFailure,UserPromptSubmit" ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
-    check "the reply guard's record runs on the Buzz send, reply_in_subthread and react tools and the channel's task tool, as record" \
-        [ "$(t_env jq -r '.hooks.PostToolUse[] | select(.matcher == "^mcp__.*(buzz__(send|reply_in_subthread|react)|buzz-channel__task)$") | .hooks[].command' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/reply-guard" record' ]
+    check "the reply guard's record runs on the Buzz send, reply_in_subthread and react tools and the channel's task and task_open tools, as record" \
+        [ "$(t_env jq -r '.hooks.PostToolUse[] | select(.matcher == "^mcp__.*(buzz__(send|reply_in_subthread|react)|buzz-channel__(task|task_open))$") | .hooks[].command' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/reply-guard" record' ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
-    check "the root limit runs before the Buzz send and reply_in_subthread tools, alone" \
-        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__(send|reply_in_subthread)$") | .hooks[].command' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/root-limit"' ]
+    check "the root limit runs before the Buzz send and reply_in_subthread tools and the channel's task_open, alone" \
+        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*(buzz__(send|reply_in_subthread)|buzz-channel__task_open)$") | .hooks[].command' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/root-limit"' ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "the outbox attach runs before the Buzz tools that read a file by path, alone, with longer than its wait" \
         [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__(send|reply_in_subthread|mem_set|notes_set|canvas_set)$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/outbox-attach" 45' ]
@@ -100,8 +100,8 @@ EOF
     check "the destructive deny runs before the ten Buzz tools that delete, archive, leave or stop something, alone" \
         [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__(delete|channel_delete|channel_archive|channel_leave|channel_move|member_remove|mem_rm|notes_rm|solo_worker_archive|solo_worker_stop)$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/destructive-deny" 5' ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
-    check "the hosted guard runs before every Buzz tool, alone, and the plugin's own hooks still name the ten" \
-        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*buzz__.+$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/hosted-guard" 5' ]
+    check "the hosted guard runs before every Buzz tool and every tool of the channel's, alone, and the plugin's own hooks still name the ten" \
+        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*(buzz|buzz-channel)__.+$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/hosted-guard" 5' ]
     check "plugin.json: no Buzz tool that deletes is allowed by default" \
         [ "$(t_env jq -r '.userConfig.buzz_allow_destructive.default' "$SRC/.claude-plugin/plugin.json")" = "" ]
     v="$(t_env jq -r '[.userConfig | (.root_limit_lines, .root_limit_chars, .root_limit_exempt, .root_limit_channels) | .default] | join(",")' "$SRC/.claude-plugin/plugin.json")"

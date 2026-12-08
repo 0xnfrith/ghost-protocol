@@ -22,6 +22,8 @@
         "BUZZ_TASK_OPEN_EMOJI_URL": "${user_config.task_open_emoji_url}",
         "BUZZ_TASK_DONE_EMOJI": "${user_config.task_done_emoji}",
         "BUZZ_TASK_DONE_EMOJI_URL": "${user_config.task_done_emoji_url}",
+        "BUZZ_TASK_CHANNEL": "${user_config.task_channel}",
+        "BUZZ_TASK_ASSIGNEE_LABEL": "${user_config.task_assignee_label}",
         "BUZZ_STATUS": "${user_config.status_line}",
         "BUZZ_STATUS_AGENTS": "${user_config.status_agents}",
         "BUZZ_PRESENCE": "${user_config.presence}",

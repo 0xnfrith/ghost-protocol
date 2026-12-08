@@ -28,7 +28,11 @@ channel, structure only):
     (channel, reply, mentions, audience, text), `reply_in_subthread` (parent,
     mentions, audience, text: it counts as a send whose reply is its parent) and
     `react` (id, emoji, off),
-    the buzz channel's `task` (channel, id, state), or a Bash command running
+    the buzz channel's `task` (channel, id, state), its `task_open` (channel,
+    else the plugin option task_channel, and mentions: it counts as a top-level
+    send in that channel, tagging only its mentions, which are on its first
+    reply; the channel makes no mention of an @Name in its text),
+    or a Bash command running
     one of the reaction helpers named in reply_guard_helpers, as <helper> <id>
     [<state>]. Each is paired with its tool_result; an is_error result is not
     an answer, and a helper call counts only when its result holds a success
@@ -131,6 +135,9 @@ SEND_RE = re.compile(r"^mcp__.*buzz__(send|reply_in_subthread)$")
 REACT_RE = re.compile(r"^mcp__.*buzz__react$")
 # The buzz channel's own tool that sets a task root's state (src/task.mjs).
 TASK_RE = re.compile(r"^mcp__.*buzz-channel__task$")
+# The buzz channel's task_open: a new root in its channel (else the task channel), and a
+# first reply in the root's own thread, with the mentions. An answer as a top-level send is.
+TASK_OPEN_RE = re.compile(r"^mcp__.*buzz-channel__task_open$")
 TASK_STATES = ("open", "done", "emergency")
 # A top-level DM root of at most this many words, and characters (mentions
 # left out), only opens a topic: it needs a state only, no reply, unless it
@@ -396,6 +403,17 @@ def answers_in(d):
             if inp.get("off") is True:
                 continue
             out.append({"kind": "react", "id": tid, "event": str(inp.get("id") or "").lower(), "helper": None})
+        elif TASK_OPEN_RE.match(name):
+            # Only `mentions` tag anyone: the channel turns no @Name or nostr: in the text into one.
+            ments = inp.get("mentions") if isinstance(inp.get("mentions"), list) else []
+            tagged = set(k for k in (parse_key(str(x)) for x in ments) if k)
+            channel = inp.get("channel") if isinstance(inp.get("channel"), str) and inp.get("channel").strip() else option("task_channel")
+            out.append({"kind": "send", "id": tid,
+                        "channel": channel.strip().lower(),
+                        "reply": "",
+                        "mentions": tagged,
+                        "text": "",
+                        "audience": None})
         elif TASK_RE.match(name):
             if inp.get("state") not in TASK_STATES:
                 continue  # none is a removal, not a state
@@ -615,7 +633,7 @@ def record_path(session):
 
 
 def record(data):
-    """PostToolUse on a Buzz send or react, or the channel's task tool: append the call to the session's
+    """PostToolUse on a Buzz send or react, or the channel's task or task_open tool: append the call to the session's
     record. Claude Code runs PostToolUse only for a call that succeeded (a
     failed one runs PostToolUseFailure), before the next model call. Only the
     main thread's calls, as in the transcript check. Returns why, for the log."""

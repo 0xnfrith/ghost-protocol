@@ -169,7 +169,7 @@ KS_MIN_SYSTEMD=253
 KS_MIN_NODE=22
 # Settings buzz.env may hold, in the order it is written. The units set the
 # rest (the state folder, buzz-mcp's path and root, the lock).
-KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL BUZZ_STATUS"
+KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL BUZZ_TASK_CHANNEL BUZZ_TASK_ASSIGNEE_LABEL BUZZ_STATUS"
 
 KS_NAME=""; KS_AGENT=""; KS_AGENT_UID=""; KS_AGENT_GROUP=""; KS_AGENT_GIDS=""
 KS_KEY_USER=""; KS_KEY_EXISTS=0; KS_ME=""
@@ -1166,6 +1166,14 @@ ks_setting_problem() {   # key value
         BUZZ_TASK_OPEN_EMOJI_URL|BUZZ_TASK_DONE_EMOJI_URL)
             re='^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~/-]+$'
             [[ $v =~ $re ]] || echo "$k must be an https:// URL with a host and a path" ;;
+        BUZZ_TASK_CHANNEL)
+            # Where task_open posts when the agent names no channel (adapters/buzz/src/task-index.mjs).
+            re='^[A-Za-z0-9-]{1,64}$'
+            [[ $v =~ $re ]] || echo "BUZZ_TASK_CHANNEL must be one channel id" ;;
+        BUZZ_TASK_ASSIGNEE_LABEL)
+            # The word before the assignee on a task root's second line; here one word (a settings line has no spaces).
+            re='^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$'
+            [[ $v =~ $re ]] || echo "BUZZ_TASK_ASSIGNEE_LABEL must be 1 to 32 letters, digits, _ and -, starting with a letter or a digit" ;;
         BUZZ_PRIVATE_KEY|BUZZ_KEY_COMMAND|NOSTR_*)
             echo "$k never goes into the settings: the key comes only from the key file (--key-from-stdin or --key-generate)" ;;
         BUZZ_AUTH_TAG)
