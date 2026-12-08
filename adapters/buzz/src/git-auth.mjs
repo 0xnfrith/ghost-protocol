@@ -22,10 +22,25 @@
 // that is not one repository's, is refused, so this socket is never a way to
 // sign in to the relay's other endpoints (/events, /query, media).
 //
+// The review broker's endpoint (the service at GP_SITREP_URL that posts a
+// reviewer's GitHub review as its App). One more op, and only when setup pinned
+// the broker's address (GP_SITREP_URL in the key service's settings, buzz.env):
+//   {"op":"review-broker","method":"POST","url":"<GP_SITREP_URL>/github/review","payload":"<64 hex>"}
+//   -> {"ok":true,"event":"<base64 event>"}
+// a NIP-98 event of the agent's key for the broker's `POST /github/review` and
+// nothing else: the url must be that one address, written exactly as the
+// pinned setting gives it, and the method POST. The request names the sha256
+// of the body the session will send; the event is built here (kind 27235, the
+// tags u, method, payload and a random nonce, and no other), so this op can
+// sign for no other address, no other method and no other endpoint of the broker
+// (its /github/token among them). Without the setting, it refuses.
+//
 // launch.mjs serve has set BUZZ_PRIVATE_KEY from inside this process (and
 // BUZZ_AUTH_TAG, when there is one); it is read once here and deleted.
+import { randomBytes } from "node:crypto";
 import { finalizeEvent } from "nostr-tools/pure";
 import { ConfigError, parseAuthTag, parseSecretKey, publicKeyOf, setting } from "./config.mjs";
+import { brokerReviewUrl } from "./review-broker.mjs";
 
 export const KIND_HTTP_AUTH = 27235;
 export const REQUEST_MAX = 4096;
@@ -79,6 +94,29 @@ export function repoRoot(origin, request) {
   return { owner, repo, url: `${origin.scheme}://${origin.host}/git/${owner}/${repo}` };
 }
 
+/** The base64 NIP-98 event for the broker's review endpoint: exactly the tags u, method POST, payload and a random nonce. */
+export function brokerSign(secret, url, payload, now = Date.now()) {
+  const tags = [
+    ["u", url],
+    ["method", "POST"],
+    ["payload", payload],
+    ["nonce", randomBytes(16).toString("hex")],
+  ];
+  const event = finalizeEvent({ kind: KIND_HTTP_AUTH, created_at: Math.floor(now / 1000), content: "", tags }, secret);
+  return Buffer.from(JSON.stringify(event), "utf8").toString("base64");
+}
+
+/** The answer to a review-broker request: an event for the pinned address, or a fixed refusal. */
+function brokerAnswer(state, request) {
+  if (!state.broker) return { ok: false, error: "this key service signs for no review broker: its settings have no GP_SITREP_URL" };
+  const keys = Object.keys(request).sort().join(",");
+  if (keys !== "method,op,payload,url") return { ok: false, error: "a review-broker request has exactly the fields op, method, url and payload" };
+  if (request.method !== "POST") return { ok: false, error: "only POST to the broker's review endpoint" };
+  if (request.url !== state.broker) return { ok: false, error: "only the broker's review endpoint, at the address this key service was set up with" };
+  if (typeof request.payload !== "string" || !HEX64.test(request.payload)) return { ok: false, error: "payload must be the body's sha256, 64 lowercase hex" };
+  return { ok: true, event: brokerSign(state.secret, state.broker, request.payload) };
+}
+
 /** The base64 sign-in for `url`: kind 27235, `u` and `method` tags, the owner's tag when set. */
 export function signIn(secret, url, authTag, now = Date.now()) {
   const tags = [
@@ -93,7 +131,8 @@ export function signIn(secret, url, authTag, now = Date.now()) {
 /** One answer to one parsed request (or a fixed refusal). Never throws. */
 export function answer(state, request) {
   if (request?.op === "ping") return { ok: true, pubkey: state.pubkey };
-  if (request?.op !== "sign") return { ok: false, error: "op must be sign or ping" };
+  if (request?.op === "review-broker" && typeof request === "object" && !Array.isArray(request)) return brokerAnswer(state, request);
+  if (request?.op !== "sign") return { ok: false, error: "op must be sign, review-broker or ping" };
   const root = repoRoot(state.origin, request);
   if (root.error) return { ok: false, error: root.error };
   return { ok: true, credential: signIn(state.secret, root.url, state.authTag), owner: root.owner, repo: root.repo };
@@ -146,7 +185,19 @@ async function main() {
       pubkey,
       authTag: parseAuthTag(process.env, pubkey),
       origin: relayGitOrigin(setting(process.env, "BUZZ_RELAY_URL")),
+      broker: null,
     };
+    // A bad broker address costs the broker op, never the git sign-in (setup refuses one in any case).
+    try {
+      state.broker = brokerReviewUrl(process.env.GP_SITREP_URL);
+      // http to loopback is for the client's tests only: the key service signs for https alone.
+      if (state.broker && !state.broker.startsWith("https://")) {
+        state.broker = null;
+        say("GP_SITREP_URL must be https://");
+      }
+    } catch (err) {
+      say(typeof err?.message === "string" && err.message.startsWith("GP_SITREP_URL") ? err.message : "GP_SITREP_URL could not be read");
+    }
   } catch (err) {
     delete process.env.BUZZ_PRIVATE_KEY;
     const message = err instanceof ConfigError ? err.message : "could not read the private key";
@@ -163,6 +214,7 @@ async function main() {
   }
   const result = request === null ? { ok: false, error: "the request must be one line of JSON, at most 4096 bytes" } : answer(state, request);
   if (result.ok && result.credential) say(`signed a git sign-in for ${result.owner}/${result.repo}`);
+  else if (result.ok && result.event) say("signed a review broker request");
   else if (result.ok) say("answered a ping");
   else say(`refused: ${result.error}`);
   const { owner: _o, repo: _r, ...body } = result;

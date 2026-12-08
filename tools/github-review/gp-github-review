@@ -9,7 +9,15 @@
 //   gp-github-review [--socket <folder>] [--slot <organisation>] [--json] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
 //   gp-github-review [--socket <folder>] [--slot <organisation>] [--json] fingerprint | app
 //
-// Exit codes: 0 done; 1 refused (the reason on stderr); 2 usage.
+// With GP_SITREP_URL set, a review goes to the broker's POST /github/review
+// instead, signed with the agent's relay key (the key file where the agent holds it, the
+// key service's git.sock on exe.dev), and the broker posts it as the reviewer App
+// of the repo's organisation: no App key on this machine
+// (adapters/buzz/src/review-broker.mjs). Unset, nothing changes.
+//
+// Exit codes: 0 done; 1 refused (the reason on stderr); 2 usage; 3 posted
+// through the broker, but the pull request changed after the post (never
+// posted again).
 //
 // A plain script (no extension, so CommonJS): it loads the module beside it
 // in this checkout, also when it is reached through a link (node runs a

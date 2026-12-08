@@ -13,8 +13,11 @@
 # over HTTP to one repository on the instance's own relay (BUZZ_RELAY_URL),
 # https://<relay>/git/<owner>/<repo>, which the relay honours for about a
 # minute. It builds the event itself; the request names only the repository.
-# It never answers with the key, and never signs for another address. Each
-# sign-in leaves one line in the journal:
+# It never answers with the key, and never signs for another address. One more
+# action, only when GP_SITREP_URL is in buzz.env: a NIP-98 event for
+# the review broker's POST <GP_SITREP_URL>/github/review and nothing else (no other
+# address, method or broker endpoint), which gp-github-review sends to post a
+# review through the broker. Each sign-in leaves one line in the journal:
 #   journalctl -u 'gp-key-@NAME@-git@*'
 #
 # Signing needs no network: the unit has none.

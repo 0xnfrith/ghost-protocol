@@ -458,9 +458,21 @@ echo "BUZZ_STATUS=yes" >>"$SETTINGS"
 install_ks
 refused "a status line setting that is not on or off" "BUZZ_STATUS must be on or off"
 setup
+echo "GP_SITREP_URL=https://broker.example.com" >>"$SETTINGS"
+printf '%s\n' "$STANDIN" >"$T/key-in"
+ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"
+check "The broker's address: a dry run, READY" sh -c "[ $RC = 0 ] && grep -q '^READY\$' '$OUT'"
+check "The broker's address: accepted, and in buzz.env" grep -q '| GP_SITREP_URL=https://broker.example.com' "$OUT"
+for bad in http://broker.example.com https://user@example.com 'https://broker.example.com/?x=1' 'https://broker.example.com/#f' https://broker.example.com/base; do
+    setup
+    printf 'GP_SITREP_URL=%s\n' "$bad" >>"$SETTINGS"
+    install_ks
+    refused "a broker address that is not https with a host and port only ($bad)" "GP_SITREP_URL must be https://, a host and an optional port"
+done
+setup
 echo "BUZZ_STATUS_LINE=on" >>"$SETTINGS"
 install_ks
-refused "a setting the key service does not know" "BUZZ_STATUS_LINE is not a key service setting \\(one of: .*BUZZ_STATUS\\)"
+refused "a setting the key service does not know" "BUZZ_STATUS_LINE is not a key service setting \\(one of: .*BUZZ_STATUS GP_SITREP_URL\\)"
 setup
 echo "BUZZ_ALLOWLIST_FILE=/home/agent/allow.json" >>"$SETTINGS"
 install_ks

@@ -169,7 +169,7 @@ KS_MIN_SYSTEMD=253
 KS_MIN_NODE=22
 # Settings buzz.env may hold, in the order it is written. The units set the
 # rest (the state folder, buzz-mcp's path and root, the lock).
-KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL BUZZ_TASK_CHANNEL BUZZ_TASK_ASSIGNEE_LABEL BUZZ_STATUS"
+KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL BUZZ_TASK_CHANNEL BUZZ_TASK_ASSIGNEE_LABEL BUZZ_STATUS GP_SITREP_URL"
 
 KS_NAME=""; KS_AGENT=""; KS_AGENT_UID=""; KS_AGENT_GROUP=""; KS_AGENT_GIDS=""
 KS_KEY_USER=""; KS_KEY_EXISTS=0; KS_ME=""
@@ -1166,6 +1166,14 @@ ks_setting_problem() {   # key value
         BUZZ_TASK_OPEN_EMOJI_URL|BUZZ_TASK_DONE_EMOJI_URL)
             re='^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~/-]+$'
             [[ $v =~ $re ]] || echo "$k must be an https:// URL with a host and a path" ;;
+        GP_SITREP_URL)
+            # The broker's address: the git sign-in's review-broker op
+            # (adapters/buzz/src/git-auth.mjs) signs the agent's review
+            # requests for <this>/github/review, POST, and for no other address.
+            # https only: a host and an optional port; no path (the broker
+            # routes /github/review at its root alone), user, query or fragment.
+            re='^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$'
+            [[ $v =~ $re ]] || echo "GP_SITREP_URL must be https://, a host and an optional port (no path, user, query or fragment)" ;;
         BUZZ_TASK_CHANNEL)
             # Where task_open posts when the agent names no channel (adapters/buzz/src/task-index.mjs).
             re='^[A-Za-z0-9-]{1,64}$'

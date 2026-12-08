@@ -17,7 +17,7 @@ gp-github-review [--socket <folder>] [--slot <organisation>] [--json] app
 
 A body on stdin over 60,000 bytes is refused here, before anything is sent.
 
-Exit codes: 0 done; 1 refused (the reason on stderr); 2 usage.
+Exit codes: 0 done; 1 refused (the reason on stderr); 2 usage; 3 posted through the broker, but the pull request changed after the post (below).
 
 **A refusal is one line on stderr, `refused: <check>: <clause>`.** The checks the key service holds a review to, in the order it runs them:
 
@@ -37,4 +37,24 @@ A failure that is no limit (no token, no answer from GitHub) names no check: `re
 
 The checks cannot tell a reviewer's own commit from a builder's when they share one author, so keeping a reviewer off its own pair's work stays a matter of who is asked to review.
 
-It needs node 22 or later, and only the module beside it in this checkout ([`adapters/buzz/src/github-review.mjs`](../../adapters/buzz/src/github-review.mjs)). A link to it from a folder on `PATH` works too. The key service checks every field again, and decides alone.
+## Through the review broker (`GP_SITREP_URL`)
+
+With `GP_SITREP_URL` set (the broker's address, `https://<host>[:port]`), `review` does not use a GitHub App key on this machine at all. It sends one request to the broker's `POST <GP_SITREP_URL>/github/review`, and the broker posts the review as the reviewer App of the repo's organisation (`section9-reviewer` or `0xnfrith-reviewer`). Unset, everything above is as it was. `fingerprint` and `app` always ask the key service's GitHub slot: they are about a key on this machine.
+
+- **The body** is exactly `{"repo","pr","head_sha","event","body"}`, checked here first with the key service's own checks, so a request of the wrong form is refused before anything is signed or sent. The broker posts `APPROVE` or `REQUEST_CHANGES` only: `COMMENT` is refused here (`refused: event: ...`). `--slot` is a usage error: The broker picks the App.
+- **The signature** is `Authorization: Nostr <base64 event>`, a NIP-98 event (kind 27235) with exactly the tags `u` (the exact address), `method` (`POST`), `payload` (the sha256 of the exact body) and a random `nonce`, signed by the agent's relay key:
+  - where the agent holds its own key file, from it (`GP_KEY_FILE`, else `/data/.gp/agent.key` when it is there), as `gp-github-token` signs its `/github/token` asks;
+  - on exe.dev, by the key service's `git.sock` (`--socket <folder>` when it holds a `git.sock`, else `GP_KEY_SOCKET`, else the one key service here with a `git.sock`). Its `review-broker` action signs for the broker's `POST /github/review` at the address set up in the key service's own settings (`GP_SITREP_URL` in its settings file) and for nothing else: another address, another method or another of the broker's endpoints is refused. The two addresses must be the same, or nothing is sent.
+- **The answer**, never retried:
+  - posted: `posted: APPROVE on <repo>#<pr> at <sha> (review <id>, as <app>)`, exit 0;
+  - a refusal: `refused: <check>: <why>`, exit 1, as the key service's refusals read;
+  - `409 moved` (`"posted":true`): the review was posted, and then the head moved, the pull request became held or a draft, or the broker could not read it again. It prints `posted, but the pull request changed: review <id> ...` and exits 3. It is not posted again;
+  - a redirect, 404 or 405 with no answer of the broker's: exit 1, `refused: not posted: ...` (the request reached no review endpoint);
+  - no answer, or another one that is not the broker's: exit 1, saying that it is not known whether the review was posted.
+- `--json` prints the broker's answer as it came, except that C1 control characters and text-direction marks are written as `\u` escapes; an answer that is not JSON prints nothing on stdout.
+- `GP_SITREP_URL` is `https://<host>[:port]` and nothing more: the broker routes `/github/review` at its root alone, so an address with a path is refused here and by setup. The address is written one way on both sides: the host in lower case, a default port dropped, then `/github/review`. The broker compares the event's `u` with its own address in that form.
+- Any `GP_SITREP_URL` in the session's environment sends every `review` through the broker: `COMMENT` and `--slot` are then refused. Set it only for the reviewer's own command, not session-wide for other tools.
+
+The settings a reviewer needs: `GP_SITREP_URL` in the session's environment, and on exe.dev the same `GP_SITREP_URL` in the key service's settings file (setup writes it into `buzz.env`). Where the agent holds its own key, the key file `gp init` made. No GitHub App key, and no key service GitHub slot.
+
+It needs node 22 or later, and only the module beside it in this checkout (through the broker with the key file, also the adapter's installed `nostr-tools`, as a GHOST Protocol release has it) ([`adapters/buzz/src/github-review.mjs`](../../adapters/buzz/src/github-review.mjs)). A link to it from a folder on `PATH` works too. The key service (or, with `GP_SITREP_URL` set, the broker) checks every field again, and decides alone.

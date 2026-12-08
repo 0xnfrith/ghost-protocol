@@ -30,7 +30,9 @@
 //   node github-review.mjs [--socket <folder>] [--json] review <owner/repo> <pr> <head-sha> <event> [<body> | -]
 //   node github-review.mjs [--socket <folder>] [--json] fingerprint|app
 //       the session's side (tools/github-review/gp-github-review): it holds
-//       no key, and only sends the request and prints the answer.
+//       no key, and only sends the request and prints the answer. With
+//       GP_SITREP_URL set, a review goes to the broker instead, signed with the
+//       agent's relay key (review-broker.mjs, loaded only then).
 //
 // The socket answers three requests, each one JSON object on one line:
 //   {"action":"review","repo":"<owner>/<repo>","pr":<n>,"head_sha":"<40 hex>",
@@ -1342,7 +1344,8 @@ export function call(folder, request, { timeoutMs = CALL_MS, slot = "" } = {}) {
 
 const USAGE = `usage: gp-github-review [--socket <folder>] [--slot <organisation>] [--json] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
        gp-github-review [--socket <folder>] [--slot <organisation>] [--json] fingerprint | app
-       (COMMENT only where the key service allows it; a review goes to the slot named like the repo's owner when the key service has one, else to its first slot)`;
+       (COMMENT only where the key service allows it; a review goes to the slot named like the repo's owner when the key service has one, else to its first slot)
+       (with GP_SITREP_URL set, every review goes through the broker at that address instead: COMMENT and --slot are refused)`;
 
 /** The body from stdin, or null when it is longer than MAX_BODY bytes. */
 function readStdinText() {
@@ -1366,7 +1369,7 @@ function readStdinText() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** The session's command line. Returns the exit code: 0 done, 1 refused, 2 usage. */
+/** The session's command line. Returns the exit code: 0 done, 1 refused, 2 usage, 3 posted through the broker but the pull request changed after the post (review-broker.mjs). */
 export async function main(argv, { out = (s) => process.stdout.write(s), err = (s) => process.stderr.write(s) } = {}) {
   const usage = (why) => {
     err(why ? `gp-github-review: ${why}\n` : `${USAGE}\n`);
@@ -1393,6 +1396,12 @@ export async function main(argv, { out = (s) => process.stdout.write(s), err = (
     const body = text === "-" ? readStdinText() : text;
     if (body === null) return usage(`the body on stdin is longer than ${MAX_BODY} bytes`);
     request = { action, repo, pr: Number(pr), head_sha: sha, event, body };
+    // GP_SITREP_URL set: the review goes to the broker, signed with the agent's relay key (review-broker.mjs), and no App key is used.
+    if (process.env.GP_SITREP_URL) {
+      if (slot !== null) return usage("--slot names a key service's App slot; with GP_SITREP_URL set, the broker picks the App by the repo's organisation");
+      const { reviewViaBroker } = await import("./review-broker.mjs");
+      return reviewViaBroker(request, { socket: given, json, out, err });
+    }
   } else if ((action === "fingerprint" || action === "app") && rest.length === 0) {
     request = { action };
   } else {

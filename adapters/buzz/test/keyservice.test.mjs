@@ -1345,7 +1345,7 @@ test("serve git: one sign-in for one repository on the relay, signed by the key 
     [{ op: "sign", protocol: "https", host: "relay.example.com", path: `git/${owner.pubkey}/..` }, /name must be/],
     [{ op: "sign", protocol: "https", host: "relay.example.com", path: `git/${owner.pubkey}/.hidden` }, /name must be/],
     [{ op: "sign", protocol: "https", host: "relay.example.com", path: "git/NOTHEX/repo" }, /owner must be/],
-    [{ op: "event", kind: 1, content: "hi" }, /op must be sign or ping/],
+    [{ op: "event", kind: 1, content: "hi" }, /op must be sign, review-broker or ping/],
   ]) {
     const r = ask(request);
     leakTexts.push(r.stdout, r.stderr);
@@ -1361,6 +1361,43 @@ test("serve git: one sign-in for one repository on the relay, signed by the key 
   const long = serveOnce("git", { home, input: `${"x".repeat(5000)}\n`, env: { BUZZ_RELAY_URL: "wss://relay.example.com" } });
   assert.equal(long.status, 1);
   assert.match(JSON.parse(long.stdout).error, /at most 4096 bytes/);
+});
+
+test("serve git, review-broker: with GP_SITREP_URL in its settings, the real key service signs the broker's POST /github/review there and nothing else", async () => {
+  const { verifyEvent } = await import("nostr-tools/pure");
+  const home = keyHome("serve-git-broker");
+  const url = "https://broker.example.com/github/review";
+  const payload = "c".repeat(64);
+  const ask = (request, env) => serveOnce("git", { home, input: `${JSON.stringify(request)}\n`, env: { BUZZ_RELAY_URL: "wss://relay.example.com", ...env } });
+  const pinned = { GP_SITREP_URL: "https://broker.example.com" };
+  const r = ask({ op: "review-broker", method: "POST", url, payload }, pinned);
+  leakTexts.push(r.stdout, r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  const answer = JSON.parse(r.stdout);
+  assert.deepEqual(Object.keys(answer).sort(), ["event", "ok"]);
+  const event = JSON.parse(Buffer.from(answer.event, "base64").toString("utf8"));
+  assert.ok(verifyEvent(event));
+  assert.equal(event.pubkey, agent.pubkey);
+  assert.deepEqual(event.tags.map((t) => t[0]), ["u", "method", "payload", "nonce"]);
+  assert.deepEqual(event.tags.slice(0, 3), [["u", url], ["method", "POST"], ["payload", payload]]);
+  assert.match(r.stderr, /signed a review broker request/);
+  assert.ok(keyAbsent(agent, [r.stdout, r.stderr]));
+  for (const [request, env, why] of [
+    [{ op: "review-broker", method: "POST", url: "https://broker.example.com/github/token", payload }, pinned, /only the broker's review endpoint/],
+    [{ op: "review-broker", method: "GET", url, payload }, pinned, /only POST/],
+    [{ op: "review-broker", method: "POST", url, payload }, {}, /signs for no review broker/],
+    // A pin that is not https (only setup's check stands before it otherwise): no the broker at all, and the git sign-in still works.
+    [{ op: "review-broker", method: "POST", url: "http://127.0.0.1:9/github/review", payload }, { GP_SITREP_URL: "http://127.0.0.1:9" }, /signs for no review broker/],
+    [{ op: "review-broker", method: "POST", url, payload }, { GP_SITREP_URL: "https://u@example.com" }, /signs for no review broker/],
+  ]) {
+    const no = ask(request, env);
+    leakTexts.push(no.stdout, no.stderr);
+    assert.equal(no.status, 1, JSON.stringify(request));
+    assert.equal(JSON.parse(no.stdout).event, undefined);
+    assert.match(JSON.parse(no.stdout).error, why);
+  }
+  const git = ask({ op: "sign", protocol: "https", host: "relay.example.com", path: `git/${owner.pubkey}/ops-notes` }, { GP_SITREP_URL: "https://u@example.com" });
+  assert.equal(git.status, 0, git.stderr);
 });
 
 test("launch.mjs git: the sign-in runs only on the key service's side", () => {
