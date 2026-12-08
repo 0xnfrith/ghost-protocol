@@ -19,9 +19,11 @@
 // (src/bridge-mcp.mjs) send their requests through it and get their replies back. Neither side trusts the other's lines:
 // a line over MAX_LINE bytes is dropped whole, and one that is not a JSON object of a known shape is dropped and logged
 // by its type only, never its text.
+// A request for a method or a tool the bridge does not carry is refused here, whoever sent it (src/bridge-tools.mjs, `refusal`).
 import { createServer, connect } from "node:net";
 import { chmodSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
+import { refusal } from "./bridge-tools.mjs";
 
 export const BRIDGE_VERSION = 1;
 /** The longest line either side takes, in bytes: a longer one is dropped whole. */
@@ -213,7 +215,14 @@ export async function startHub({ input, output, socketPath = DEFAULT_SOCKET, log
           for (const m of queue.splice(0)) deliver(m);
           return;
         }
-        // An `mcp` request: to the plugin, under an id of the hub's own, so two clients' ids never meet.
+        // An `mcp` request. What the tools' MCP server would refuse is refused here too, so a client that skipped that server gets no more through (the log says
+        // that one was refused, never what it asked for).
+        const why = refusal(msg.message);
+        if (why) {
+          drop("a local client", "an mcp request outside the allowlist");
+          return toClient(client, { t: "mcp-reply", id: msg.id, message: rpcError(msg.message, why, -32601) ?? {} });
+        }
+        // Otherwise: to the plugin, under an id of the hub's own, so two clients' ids never meet.
         if (ended) return toClient(client, { t: "mcp-reply", id: msg.id, message: rpcError(msg.message, DESKTOP_GONE) ?? {} });
         if (msg.message.id !== undefined && pending.size >= inFlightMax) {
           return toClient(client, { t: "mcp-reply", id: msg.id, message: rpcError(msg.message, "too many Buzz requests at once; try again") });

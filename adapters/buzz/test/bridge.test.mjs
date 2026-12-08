@@ -2,6 +2,7 @@
 // hub's stdio and real local clients on its socket. Keys are made at run time; no event here is a real one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { connect } from "node:net";
 import { PassThrough } from "node:stream";
 import { mkdtempSync, rmSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -109,6 +110,56 @@ test("a local client's request that is not JSON-RPC never reaches Desktop", asyn
   await h.done;
 });
 
+test("a local client that skips the tools' MCP server gets no more through the hub: a method outside MCP_METHODS and a tool outside GP_TOOLS are refused there and never reach Desktop", async () => {
+  const h = await hub();
+  h.toHub(hello);
+  const c = await client(h.socketPath);
+  const method = await c.request({ jsonrpc: "2.0", id: 1, method: "resources/list" });
+  assert.equal(method.error.code, -32601);
+  assert.match(method.error.message, /the method resources\/list is not carried to Buzz Desktop/);
+  const tool = await c.request({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "plugin_install", arguments: {} } });
+  assert.equal(tool.error.code, -32601);
+  assert.match(tool.error.message, /no Buzz tool named plugin_install here/);
+  const nameless = await c.request({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { arguments: {} } });
+  assert.equal(nameless.error.code, -32601);
+  // A refused notification is answered with the empty message, never an error: a notification has no id to answer. BridgeClient drops that reply, so the raw lines of the socket are read.
+  const raw = connect(h.socketPath);
+  const got = [];
+  let buf = "";
+  raw.on("data", (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      got.push(JSON.parse(buf.slice(0, i)));
+      buf = buf.slice(i + 1);
+    }
+  });
+  await new Promise((resolve) => raw.once("connect", resolve));
+  raw.write(line({ t: "mcp", id: "n1", message: { jsonrpc: "2.0", method: "sampling/createMessage" } }));
+  await until(() => got.length === 1);
+  assert.deepEqual(got[0], { t: "mcp-reply", id: "n1", message: {} }, "the notification's answer is the empty message");
+  raw.destroy();
+  await tick(50);
+  assert.deepEqual(h.fromHub.map((m) => m.t), ["hello"], "only the hub's own hello went to Desktop");
+  // Four requests were refused. The log says so once for the kind, whatever the number of the line, and never what they asked for.
+  const said = h.logs.filter((l) => /dropped a line from a local client \(an mcp request outside the allowlist; \d+ so far\)/.test(l));
+  assert.equal(said.length, 1, h.logs.join("\n"));
+  assert.match(said[0], /; 1 so far\)/);
+  for (const l of h.logs) assert.doesNotMatch(l, /resources|plugin_install|sampling/, l);
+  // What the lists carry still goes, under the hub's own ids.
+  const pa = c.request({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "send", arguments: {} } });
+  const pb = c.request({ jsonrpc: "2.0", id: 5, method: "tools/list" });
+  await until(() => h.fromHub.length === 3);
+  assert.deepEqual(h.fromHub.slice(1).map((m) => m.message.method), ["tools/call", "tools/list"]);
+  h.toHub({ t: "mcp-reply", id: h.fromHub[1].id, message: { jsonrpc: "2.0", id: 4, result: { content: [] } } });
+  h.toHub({ t: "mcp-reply", id: h.fromHub[2].id, message: { jsonrpc: "2.0", id: 5, result: { tools: [] } } });
+  assert.deepEqual(await pa, { jsonrpc: "2.0", id: 4, result: { content: [] } });
+  assert.deepEqual(await pb, { jsonrpc: "2.0", id: 5, result: { tools: [] } });
+  c.close();
+  h.input.end();
+  await h.done;
+});
+
 test("deliveries wait for a channel to listen, the oldest dropped past the cap", async () => {
   const h = await hub({ queueMax: 2 });
   for (const id of ["d1", "d2", "d3"]) h.toHub({ t: "delivery", id, event: { id } });
@@ -146,7 +197,7 @@ test("when Desktop's side closes, every waiting request is answered that Desktop
   const c = await client(h.socketPath);
   let gone = false;
   c.onGone = () => (gone = true);
-  const waiting = c.request({ jsonrpc: "2.0", id: "w", method: "tools/call" });
+  const waiting = c.request({ jsonrpc: "2.0", id: "w", method: "tools/call", params: { name: "send" } });
   await until(() => h.fromHub.length === 2);
   h.input.end();
   await h.done;

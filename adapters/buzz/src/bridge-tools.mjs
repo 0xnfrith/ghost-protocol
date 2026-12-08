@@ -75,3 +75,18 @@ export const MCP_METHODS = Object.freeze(["initialize", "notifications/initializ
 
 const allowed = new Set(GP_TOOLS);
 export const toolAllowed = (name) => typeof name === "string" && allowed.has(name);
+
+/**
+ * Why `message`, a JSON-RPC message for Desktop's Buzz tools, must not go to Desktop, or null. A message with a method
+ * outside MCP_METHODS, or a tools/call of a tool outside GP_TOOLS, never leaves the container: the tools' MCP server
+ * (src/bridge-mcp.mjs) refuses it first, and the hub (src/bridge.mjs) refuses it again, so a process that opens the
+ * hub's socket itself gets no more through than that server does.
+ */
+export function refusal(message) {
+  if (!message || message.jsonrpc !== "2.0" || typeof message.method !== "string") return "not a JSON-RPC request";
+  if (!MCP_METHODS.includes(message.method)) return `the method ${message.method.slice(0, 60)} is not carried to Buzz Desktop`;
+  if (message.method === "tools/call" && !toolAllowed(message.params?.name)) {
+    return `no Buzz tool named ${String(message.params?.name).slice(0, 60)} here: a GHOST Protocol agent has only its own Buzz tools`;
+  }
+  return null;
+}

@@ -10,26 +10,16 @@
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { BridgeClient, DEFAULT_SOCKET, MAX_LINE, readLines, parseLine, rpcError } from "./bridge.mjs";
-import { MCP_METHODS, toolAllowed } from "./bridge-tools.mjs";
+import { refusal, toolAllowed } from "./bridge-tools.mjs";
+
+// `refusal` is in src/bridge-tools.mjs, beside the lists it checks, so that the hub can hold it too; it stays importable from here.
+export { refusal };
 
 /** The tools/list answer cut down to the allowed tools. */
 export function filterToolList(answer) {
   const tools = answer?.result?.tools;
   if (!Array.isArray(tools)) return answer;
   return { ...answer, result: { ...answer.result, tools: tools.filter((t) => toolAllowed(t?.name)) } };
-}
-
-/**
- * Why `message` from the agent's claude must not go to Desktop, or null. A JSON-RPC message with a method outside
- * MCP_METHODS, or a tools/call of a tool outside GP_TOOLS, never leaves the container.
- */
-export function refusal(message) {
-  if (!message || message.jsonrpc !== "2.0" || typeof message.method !== "string") return "not a JSON-RPC request";
-  if (!MCP_METHODS.includes(message.method)) return `the method ${message.method.slice(0, 60)} is not carried to Buzz Desktop`;
-  if (message.method === "tools/call" && !toolAllowed(message.params?.name)) {
-    return `no Buzz tool named ${String(message.params?.name).slice(0, 60)} here: a GHOST Protocol agent has only its own Buzz tools`;
-  }
-  return null;
 }
 
 /** One message from the agent's claude: its answer, or undefined for a notification. `ask` sends it to Desktop. */
