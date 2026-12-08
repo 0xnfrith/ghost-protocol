@@ -4,9 +4,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "tests-to-run.sh");
@@ -101,14 +101,15 @@ test("a change to one part calls only the tests that read it, and the gates", ()
   assert.deepEqual(pullRequest({ "adapters/buzz/index.ts": "changed\n" }), ["install-test", "adapter-tests", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/load-proof": "changed\n" }), ["install-test", "adapter-tests", "rollout-check-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/lib/hook.sh": "changed\n" }), ["install-test", "adapter-tests", "rollout-check-test", "evals", "gates"]);
-  assert.deepEqual(pullRequest({ "install/lib/instance.sh": "changed\n" }), ["install-test", "adapter-tests", "rollout-check-test", "evals", "gates"]);
+  assert.deepEqual(pullRequest({ "install/lib/instance.sh": "changed\n" }), ["install-test", "adapter-tests", "rollout-check-test", "tool-tests", "evals", "gates"], "quickstart.sh reads it");
   assert.deepEqual(pullRequest({ "hooks/session-id": "changed\n" }), ["install-test", "rollout-check-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "install/install": "changed\n" }), ["install-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "bin/gp-attach": "changed\n" }), ["install-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "tools/ruleset/ruleset": "changed\n" }), ["install-test", "tool-tests", "gates"]);
   assert.deepEqual(pullRequest({ "README.md": "changed\n" }), ["install-test", "tool-tests", "gates"]);
-  // tools/release/t/quickstart.sh reads the quick start, README.md and AGENTS.md; the other docs stay untested.
+  // tools/release/t/quickstart.sh reads the quick start, docs/hosted.md, README.md and AGENTS.md; the other docs stay untested.
   assert.deepEqual(pullRequest({ "docs/quick-start.md": "changed\n" }), ["tool-tests", "gates"]);
+  assert.deepEqual(pullRequest({ "docs/hosted.md": "changed\n" }), ["tool-tests", "gates"]);
   assert.deepEqual(pullRequest({ "AGENTS.md": "new\n" }), ["tool-tests", "gates"]);
   assert.deepEqual(pullRequest({ "VOCABULARY.md": "changed\n" }), ["install-test", "gates"]);
   assert.deepEqual(pullRequest({}, ["VOCABULARY.md"]), ["install-test", "gates"]);
@@ -124,6 +125,97 @@ test("the tests found by name run for the tools, the image, what the image carri
   assert.deepEqual(pullRequest({ "LICENSE": "x\n" }), ["tool-tests", "gates"]);
   assert.deepEqual(pullRequest({ "NOTICE": "x\n" }), ["tool-tests", "gates"]);
   assert.deepEqual(pullRequest({ "persona/agent.md": "x\n" }), ["tool-tests", "evals", "gates"]);
+});
+
+// The files tools/release/t/quickstart.sh reads, taken from the script and the tree and not from a list kept beside them: a file of the tree whose path the script
+// writes (after a variable such as $ROOT/ or ${ROOT}/, or on its own), and what its globs expand to, with the star inside or after the closing quote:
+// "$ROOT"/dir/*, "$ROOT/dir/"*, "${ROOT}"/dir/*.sh. A path that only names a longer name (docker/gp/gp in docker/gp/gp.mjs) is not one.
+// WHAT IT CANNOT SEE, because it reads the script's text: a path built from a variable (EV=$ROOT/evals/ci; cat "$EV/run"), a brace set (dir/{a,b}), and a folder read
+// whole (find, a loop over ls). A read written one of those ways has to be added to the tool-tests row by hand, and the test of the unseen spellings below holds this comment true.
+const deriveInputs = (text, tree) => {
+  const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const inputs = new Set();
+  for (const file of tree) {
+    if (file === "tools/release/t/quickstart.sh") continue;
+    if (new RegExp(`(?:^|[^A-Za-z0-9_./-]|\\$\\{?[A-Za-z0-9_]+\\}?"?/)${escaped(file)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`).test(text)) inputs.add(file);
+  }
+  for (const glob of text.matchAll(/\$(?:ROOT|\{ROOT\})"?\/([A-Za-z0-9_./-]*)"?(\*[A-Za-z0-9_./*-]*)/g)) {
+    const pattern = new RegExp(`^${escaped(glob[1] + glob[2]).replace(/\\\*/g, "[^/]*")}$`);
+    for (const file of tree) if (pattern.test(file)) inputs.add(file);
+  }
+  return [...inputs].sort();
+};
+
+const quickstartInputs = () => {
+  const root = join(dirname(script), "..");
+  const text = readFileSync(join(root, "tools/release/t/quickstart.sh"), "utf8");
+  const tree = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      if (name === ".git" || name === "node_modules") continue;
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else tree.push(relative(root, path));
+    }
+  };
+  walk(root);
+  return deriveInputs(text, tree);
+};
+
+test("the derivation sees a glob and a path however the script spells them, and its comment names the spellings it cannot see", () => {
+  const tree = ["hooks/lib/a.sh", "hooks/lib/b.txt", "hooks/other/c.sh", "docs/x.md"];
+  const both = ["hooks/lib/a.sh", "hooks/lib/b.txt"];
+  for (const spelling of ['for f in "$ROOT"/hooks/lib/*; do', 'for f in "$ROOT/hooks/lib/"*; do', 'for f in "${ROOT}"/hooks/lib/*; do', 'for f in "${ROOT}/hooks/lib/"*; do', "for f in $ROOT/hooks/lib/*; do", "for f in ${ROOT}/hooks/lib/*; do"]) {
+    assert.deepEqual(deriveInputs(spelling, tree), both, spelling);
+  }
+  assert.deepEqual(deriveInputs('ls "$ROOT"/hooks/lib/*.sh', tree), ["hooks/lib/a.sh"], "a glob with a suffix");
+  assert.deepEqual(deriveInputs('ls "$ROOT/hooks/lib/"*.sh', tree), ["hooks/lib/a.sh"], "a glob with a suffix, the star after the quote");
+  for (const spelling of ['cat "$ROOT/hooks/lib/a.sh"', 'cat "${ROOT}/hooks/lib/a.sh"', 'cat "${ROOT}"/hooks/lib/a.sh', "cat $ROOT/hooks/lib/a.sh", 'cat "$1/hooks/lib/a.sh"']) {
+    assert.deepEqual(deriveInputs(spelling, tree), ["hooks/lib/a.sh"], spelling);
+  }
+  // A name that only starts a longer one is not read: hooks/lib/a.sh is not read by a script that writes hooks/lib/a.sh.bak.
+  assert.deepEqual(deriveInputs('cat "$ROOT/hooks/lib/a.sh.bak"', tree), []);
+  // What it cannot see, as its comment says: a path built from a variable, a brace set, and a folder read whole.
+  for (const unseen of ['EV="$ROOT/hooks/lib"; cat "$EV/a.sh"', 'cat "$ROOT"/hooks/lib/{a.sh,b.txt}', 'find "$ROOT/hooks/lib" -type f']) {
+    assert.deepEqual(deriveInputs(unseen, tree), [], `${unseen}: written down as unseen, so the row is kept by hand for it`);
+  }
+});
+
+test("the tool-tests row names every file tools/release/t/quickstart.sh reads, so a change to one of them calls it", () => {
+  const inputs = quickstartInputs();
+  // The derivation must not come back empty or short: these are files the script reads today, and so many that a pattern that stopped matching would show.
+  for (const known of ["AGENTS.md", "README.md", "docs/quick-start.md", "docs/hosted.md", "hooks/hooks.json", "adapters/buzz/hooks/hosted-guard.mjs", "adapters/buzz/src/owner-guard.mjs", "docker/gp/gp.mjs", "install/pins.env", "install/lib/keyservice.sh", "tools/publish/scan", "persona/agent-workspace.md"]) {
+    assert.ok(inputs.includes(known), `${known} is not among the files the script reads, as derived: ${inputs.length} files`);
+  }
+  assert.ok(inputs.length >= 40, `only ${inputs.length} files derived from the script`);
+  // One commit for each file, so that a file the row misses is not hidden by another that it names. A file the row does not name fails the script with its own error: also a miss.
+  const repo = repository();
+  try {
+    let before = repo.commit({ ...base, ...Object.fromEntries(inputs.map((file) => [file, "x\n"])) });
+    const missed = [];
+    for (const [n, file] of inputs.entries()) {
+      const after = repo.commit({ [file]: `changed ${n}\n` });
+      const result = run(repo.dir, "pull_request", before, after);
+      if (result.status !== 0 || result.outputs["tool-tests"] !== "true") missed.push(file);
+      before = after;
+    }
+    assert.deepEqual(missed, [], `tools/release/t/quickstart.sh reads ${missed.length} file(s) that a change does not call tool-tests for: add each path to the tool-tests row of .github/tests-to-run.sh`);
+  } finally {
+    repo.done();
+  }
+});
+
+test("a change to the hosted guard, its wiring or the owner guard calls tool-tests, as the change that made main red should have", () => {
+  // That change touched the hook, the wiring and the owner guard, and its tool-tests was skipped.
+  assert.deepEqual(
+    pullRequest({ "adapters/buzz/hooks/hosted-guard.mjs": "changed\n", "hooks/hooks.json": "{}\n", "adapters/buzz/src/owner-guard.mjs": "changed\n" }),
+    ["install-test", "adapter-tests", "tool-tests", "evals", "gates"],
+  );
+  assert.deepEqual(pullRequest({ "adapters/buzz/hooks/hosted-guard.mjs": "changed\n" }), ["install-test", "adapter-tests", "tool-tests", "evals", "gates"]);
+  assert.deepEqual(pullRequest({ "hooks/hooks.json": "{}\n" }), ["install-test", "tool-tests", "evals", "gates"]);
+  // What the script does not read stays as it was: another adapter file, and another hook.
+  assert.deepEqual(pullRequest({ "adapters/buzz/src/task.mjs": "changed\n" }), ["install-test", "adapter-tests", "evals", "gates"]);
+  assert.deepEqual(pullRequest({ "hooks/turn-state": "changed\n" }), ["install-test", "rollout-check-test", "evals", "gates"]);
 });
 
 test("the evals run for what the agent runs, and for the evals themselves; not for the docs, the backlog or the tools", () => {

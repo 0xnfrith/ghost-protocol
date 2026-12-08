@@ -28,7 +28,9 @@ set -euo pipefail
 #   tool-tests     the tests that live beside what they test, found by name: every tools/<name>/test that is a file, and
 #                  docker/test. docker/test builds the image, which carries LICENSE, NOTICE and persona/; .dockerignore decides
 #                  what goes into it
-#                  (tools/release/t/quickstart.sh reads AGENTS.md, README.md and docs/quick-start.md)
+#                  (tools/release/t/quickstart.sh reads the docs, the docker/ files, the hosted guard and the hooks' wiring it greps, the
+#                  installer's key service files and pins; tests-to-run.test.mjs derives the files it reads from the script and holds that
+#                  this row names every one, so a file the script starts reading fails there until its path is added here)
 #   evals          the evals of a real agent (evals/ci/run): what the agent runs, the adapter, the hooks, the installer, the
 #                  image, the plugin manifest and its MCP settings, and the persona, and the evals themselves
 #   gates          the secret scan of every commit, and the scan of the tree for internal names, stray keys and email addresses:
@@ -39,12 +41,12 @@ rows=(
   "adapter-tests  adapters/buzz/ hooks/load-proof hooks/lib/ install/lib/ install/test/fixtures/manifests/good-v1.toml"
   "rollout-check-test  tools/rollout-check/ hooks/session-id hooks/turn-state hooks/load-proof hooks/lib/ install/lib/ install/test/fixtures/manifests/"
   "backlog-test   backlog/ .claude-plugin/plugin.json"
-  "tool-tests     tools/ docker/ .dockerignore LICENSE NOTICE persona/ AGENTS.md README.md docs/quick-start.md"
+  "tool-tests     tools/ docker/ .dockerignore LICENSE NOTICE persona/ AGENTS.md README.md docs/quick-start.md docs/hosted.md hooks/hooks.json adapters/buzz/hooks/hosted-guard adapters/buzz/hooks/hosted-guard.mjs adapters/buzz/hooks/destructive-deny.py adapters/buzz/src/github-review.mjs adapters/buzz/src/owner-guard.mjs install/keyservice/setup install/lib/instance.sh install/lib/keyservice.sh install/pins.env install/service/"
   "evals          adapters/ bin/ hooks/ install/ docker/ .dockerignore .claude-plugin/plugin.json .mcp.json persona/ evals/"
   "gates          *"
 )
 # The paths that no test reads, on purpose (the gates still scan them):
-#   docs/  the specs, read by people (except docs/quick-start.md, read by tools/release/t/quickstart.sh)
+#   docs/  the specs, read by people (except docs/quick-start.md and docs/hosted.md, read by tools/release/t/quickstart.sh)
 untested=(docs/)
 
 : "${GITHUB_OUTPUT:?GITHUB_OUTPUT is not set}"
