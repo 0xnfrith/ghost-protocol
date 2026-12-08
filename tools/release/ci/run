@@ -179,7 +179,7 @@ prev=$(git -c versionsort.suffix=- tag --list 'v[0-9]*' --sort=-version:refname 
   if git merge-base --is-ancestor "$t" "$commit" 2>/dev/null; then echo "$t"; break; fi
 done || true)
 {
-  echo "GHOST Protocol $tag. A pre-release until one of our own agents has run it cleanly."
+  echo "GHOST Protocol $tag. A pre-release until the release check has run it cleanly."
   echo
   echo "## The image"
   echo

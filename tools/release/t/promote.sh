@@ -49,7 +49,9 @@ chmod +x "$T/bin/docker" "$T/bin/gh"
 export PATH="$T/bin:$PATH"
 
 # The line tools/release/mark promote puts first in a promoted release's notes.
-PROMOTED="Promoted on 2026-11-20, after one of our own agents had run it cleanly for 75 minutes."
+PROMOTED="Promoted on 2026-11-20, after the release check had run it cleanly on GitHub's runner for 75 minutes."
+# The line of a release promoted before there was a release check, which still counts.
+PROMOTED_BEFORE="Promoted on 2026-11-20, after one of our own agents had run it cleanly for 75 minutes."
 # world <pre|full|draft|withdrawn> [pinned reference] [notes]: a release of v1.2.3 whose get.sh pins the reference, and a
 # registry that holds $DIGEST under pre-1.2.3. A full release's notes lead with mark's line unless notes are given.
 world() {
@@ -129,9 +131,15 @@ world full "" "GHOST Protocol v1.2.3. $PROMOTED"$'\r\n\r\nnotes'
 run
 check_eq "mark's line after the release's own words, CRLF: exit 0" "$rc" "0"
 check_eq "mark's line after other words: tagged" "$(tagged)" "$DIGEST"
+world full "" "$PROMOTED_BEFORE"$'\n\nnotes'
+run
+check_eq "the line of a release promoted before the check: exit 0" "$rc" "0"
+world full "" "${PROMOTED%.}; Claude and the channel were not checked."$'\n\nnotes'
+run
+check_eq "the line of a check without Claude: exit 0" "$rc" "0"
 # shellcheck disable=SC2016 # the line as mark holds it, unexpanded
 check_has "mark promote still writes the line ci/promote looks for" \
-  'line="Promoted on $(date -u +%Y-%m-%d), after one of our own agents had run it cleanly for $for_how_long."' "$(cat "$ROOT/tools/release/mark")"
+  'line="Promoted on $(date -u +%Y-%m-%d), after the release check had run it cleanly on GitHub'"'"'s runner for $for_how_long."' "$(cat "$ROOT/tools/release/mark")"
 
 # The pin is the image under pre-<version>, the one the release run pushed.
 world full

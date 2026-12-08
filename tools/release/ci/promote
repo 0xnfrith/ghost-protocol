@@ -17,7 +17,8 @@
 #
 # It refuses (exit 2) when the release is still a pre-release, a draft or withdrawn; when the first line of its notes, read live,
 # lacks the line `tools/release/mark promote` writes (so a re-run, or a release hand-edited to a full one, cannot skip the
-# ran-clean judgement); when its get.sh does not pin <image>:<version>@<digest>; when that image is not in the registry; when
+# release check's judgement; the line of a release promoted before there was a check, after one of our own agents had run it,
+# still counts); when its get.sh does not pin <image>:<version>@<digest>; when that image is not in the registry; when
 # <image>:pre-<version>, the tag the release run pushed, is not that same digest; and when <image>:<version> is there already
 # for another digest: a tag is never moved. When the tag is there for this digest, there is nothing to do (exit 0).
 # Needs jq and Docker with buildx; gh unless GP_RELEASE_GITHUB=0.
@@ -51,13 +52,13 @@ else
   rel=$(gh release view "$tag" --repo "$repo" --json isPrerelease,isDraft,body 2>/dev/null) || die "no release $tag in $repo"
   [ "$(jq -r .isDraft <<<"$rel")" = false ] || die "$tag is a draft"
   [ "$(jq -r .isPrerelease <<<"$rel")" = false ] ||
-    die "$tag is still a pre-release: it is promoted (tools/release/mark promote) once one of our agents has run it cleanly"
+    die "$tag is still a pre-release: it is promoted (tools/release/mark promote) once the release check has run it cleanly"
   notes=$(jq -r .body <<<"$rel")
   case $notes in "WITHDRAWN:"*) die "$tag was withdrawn" ;; esac
   # The line mark promote writes (tools/release/mark), first in the notes; after other words on that line is fine.
   first=${notes%%$'\n'*}
-  [[ $first =~ Promoted\ on\ [0-9]{4}-[0-9]{2}-[0-9]{2},\ after\ one\ of\ our\ own\ agents\ had\ run\ it\ cleanly\ for\ [0-9] ]] ||
-    die "the notes of $tag lack, in their first line, the line tools/release/mark promote writes: promote it with mark, after one of our own agents has run it cleanly"
+  [[ $first =~ Promoted\ on\ [0-9]{4}-[0-9]{2}-[0-9]{2},\ after\ (the\ release\ check|one\ of\ our\ own\ agents)\ had\ run\ it\ cleanly\  ]] ||
+    die "the notes of $tag lack, in their first line, the line tools/release/mark promote writes: promote it with mark, after the release check has run it cleanly"
   getsh=$(gh release download "$tag" --repo "$repo" --pattern get.sh --output - 2>/dev/null) || die "cannot read the get.sh of $tag"
   pins=$(grep -oE '[a-z0-9][a-z0-9.:/_-]*:[0-9A-Za-z.-]+@sha256:[0-9a-f]{64}' <<<"$getsh" | sort -u || true)
   [ "$(grep -c . <<<"$pins")" = 1 ] || die "the get.sh of $tag does not pin one image"

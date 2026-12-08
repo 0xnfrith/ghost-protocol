@@ -159,7 +159,7 @@ An agent made by an older version gets all of these at its first start on the ne
 
 A release is a new image. Your data (the key, the sign-in, the agent's memory) lives in the volume, so it is kept.
 
-A new release starts as a pre-release, and stays one until one of our own agents has run it cleanly. Until then neither `latest/download` nor the agent's update check offers it; you can still install it by its exact version.
+A new release starts as a pre-release, and stays one until the release check has run it cleanly: installed with its own `get.sh` and watched on GitHub's runner. Until then neither `latest/download` nor the agent's update check offers it; you can still install it by its exact version.
 
 - **With the update helper** (a second container, `gp-my-agent.updater`, which holds the Docker socket and is started only if you said yes at install): `docker exec gp-my-agent gp update request`. The agent finishes what it is doing, then the helper swaps in the new version. `gp status` shows `updating`, then `running` with the new `GP_VERSION`. For a few seconds the container may be missing: that is the swap.
 - **By hand**, with no helper. Take the new release's image (the release page names it), and run:

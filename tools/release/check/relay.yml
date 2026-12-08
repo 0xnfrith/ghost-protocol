@@ -1,0 +1,107 @@
+# The Buzz relay that the release check runs on GitHub's runner, for the one run, as a throwaway: Block's relay with the services
+# and settings of Block's own compose file (github.com/block/buzz), each image named by its digest in the environment (the release
+# workflow pins them), and the settings a community relay that GHOST Protocol supports must have: a login for every client
+# (NIP-42), membership required, owner attestations on (NIP-OA), and the owner a member from the start. Nothing is published on
+# the host: the agent joins this network and reaches the relay as ws://relay:3000, the name it signs its login to.
+# Started and stopped by tools/release/ci/check, with an environment file it writes for the run (keys and passwords made there).
+name: gp-release-check
+
+services:
+  relay:
+    image: ${GP_CHECK_RELAY_IMAGE:?the relay image, by digest}
+    env_file:
+      - ${GP_CHECK_RELAY_ENV:?the relay's settings file}
+    environment:
+      BUZZ_BIND_ADDR: 0.0.0.0:3000
+      BUZZ_HEALTH_PORT: "8080"
+      BUZZ_METRICS_PORT: "9102"
+      BUZZ_DOMAIN: relay:3000
+      RELAY_URL: ws://relay:3000
+      BUZZ_MEDIA_BASE_URL: http://relay:3000/media
+      BUZZ_MEDIA_SERVER_DOMAIN: relay:3000
+      BUZZ_REQUIRE_AUTH_TOKEN: "true"
+      BUZZ_REQUIRE_RELAY_MEMBERSHIP: "true"
+      BUZZ_ALLOW_NIP_OA_AUTH: "true"
+      BUZZ_AUTO_MIGRATE: "true"
+      BUZZ_PUSH_ENABLED: "false"
+      BUZZ_GIT_CONFORMANCE_PROBE: "true"
+      BUZZ_CORS_ORIGINS: ""
+      BUZZ_S3_ENDPOINT: http://minio:9000
+      BUZZ_S3_ADDRESSING_STYLE: path
+      BUZZ_S3_BUCKET: buzz-media
+      BUZZ_GIT_REPO_PATH: /data/git
+      RUST_LOG: info
+    volumes:
+      - git:/data/git
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    networks: [net]
+
+  postgres:
+    image: ${GP_CHECK_POSTGRES_IMAGE:?the Postgres image, by digest}
+    env_file:
+      - ${GP_CHECK_RELAY_ENV}
+    environment:
+      POSTGRES_DB: buzz
+      POSTGRES_USER: buzz
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    # Over TCP: pg_isready with no host passes on the image's first-start server, which is not the one the relay talks to.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U buzz -d buzz"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    networks: [net]
+
+  redis:
+    image: ${GP_CHECK_REDIS_IMAGE:?the Redis image, by digest}
+    env_file:
+      - ${GP_CHECK_RELAY_ENV}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --save '' --appendonly no"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    networks: [net]
+
+  minio:
+    image: ${GP_CHECK_MINIO_IMAGE:?the MinIO image, by digest}
+    platform: linux/amd64
+    command: server /data
+    env_file:
+      - ${GP_CHECK_RELAY_ENV}
+    volumes:
+      - minio:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    networks: [net]
+
+  minio-init:
+    image: ${GP_CHECK_MINIO_IMAGE}
+    platform: linux/amd64
+    depends_on:
+      minio:
+        condition: service_healthy
+    env_file:
+      - ${GP_CHECK_RELAY_ENV}
+    entrypoint: ["/bin/sh", "-euc", "mc alias set local http://minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\" >/dev/null && mc mb --ignore-existing local/buzz-media >/dev/null && mc anonymous set none local/buzz-media >/dev/null"]
+    restart: "no"
+    networks: [net]
+
+volumes:
+  git:
+  postgres:
+  minio:
+
+networks:
+  net:

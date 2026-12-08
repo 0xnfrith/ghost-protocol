@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# The release check: the step between the release run and the promotion. It installs the release the way a person does, with the
+# release's own get.sh (which pulls the image by the digest it pins), on GitHub's runner, against a throwaway Buzz relay that runs
+# on the same runner (tools/release/check/relay.yml: Block's relay, with a login for every client, membership required and owner
+# attestations on). The agent's owner is a key made for the run, the relay's owner and so a member from its start; the agent's own
+# key is made by the install, in the agent's volume, as on any machine. The owner signs the agent's attestation and the agent takes
+# it (gp attest, gp auth-tag set). Then it watches the agent for GP_CHECK_MINUTES and writes what it saw as a record, which
+# tools/release/mark promote judges before it promotes the release.
+#
+# Two ways, chosen by the one secret:
+#   - with GP_RELEASE_CHECK_CLAUDE_TOKEN (a Claude setup token, given to `gp claude token` on stdin, never in an argument, never
+#     printed): the full check. The agent must reach gp status state running, relay connected, claude active and no error, and stay
+#     there for the whole watch: its channel is up on the relay and Claude Code runs.
+#   - without it: the agent cannot start its session (it waits in needs-claude), so the check holds what can be held without one:
+#     state needs-claude, relay connected (the agent's own login to the relay with its key and its owner's attestation, which the
+#     relay admits only as a member's agent) and no error. The run's summary says, in one line, that Claude and the channel were not
+#     checked, and so does the record.
+# Either way: the container runs the image the release's get.sh pins (its digest), it is never started again (restarts 0), and
+# it runs for the whole watch. Anything else is a failed check (exit 1), and the release stays a pre-release.
+#
+# In its environment:
+#   GP_RELEASE_TAG             the release's tag (v<x.y.z> or v<x.y.z>-<pre-release>)
+#   GH_TOKEN                   read access to the repository's releases, to read get.sh; given to those two gh calls alone,
+#                              and to no other program (get.sh, docker). Not needed with GP_CHECK_GET_SH
+#   GITHUB_REPOSITORY          owner/name (or GP_RELEASE_REPO)
+#   GP_CHECK_RELAY_IMAGE, GP_CHECK_POSTGRES_IMAGE, GP_CHECK_REDIS_IMAGE, GP_CHECK_MINIO_IMAGE
+#                              the relay's four images, each <name>@sha256:<64 hex> (the release workflow pins them)
+#   GP_RELEASE_CHECK_CLAUDE_TOKEN  optional: the full check
+#   GP_CHECK_MINUTES           how long the agent is watched once it has settled (default 10)
+#   GP_CHECK_SETTLE_SECONDS    how long it may take to settle after the install (default 300)
+#   GP_CHECK_EVERY             seconds between two looks (default 20)
+#   GP_CHECK_OUT               where the record goes (default release-check.json)
+#   GP_CHECK_GET_SH            a get.sh file to use in place of the release's (a local proof, or a test)
+#   GITHUB_STEP_SUMMARY        where the summary goes, when set
+# Needs Docker with compose, openssl, jq, and gh unless GP_CHECK_GET_SH is set. Nothing here prints a key or the token.
+set -euo pipefail
+
+die() { echo "::error title=Release check::$*" >&2; exit 1; }
+say() { echo "check: $*"; }
+
+# Never traced (bash -x, or SHELLOPTS=xtrace from outside): a trace prints each assignment, the token's too.
+{ set +x; } 2>/dev/null
+# The token is taken out of the environment at once: no program this starts (docker, gh, get.sh) inherits it.
+claude_token=${GP_RELEASE_CHECK_CLAUDE_TOKEN:-}
+unset GP_RELEASE_CHECK_CLAUDE_TOKEN
+# The run's token, likewise: it reads the release's get.sh through gh and nothing else (not docker, get.sh or the watch).
+gh_token=${GH_TOKEN:-}
+unset GH_TOKEN GITHUB_TOKEN
+if [ -n "$claude_token" ]; then arm=full; else arm=no-claude; fi
+
+tag=${GP_RELEASE_TAG:-}
+semver='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?'
+[[ $tag =~ ^v$semver$ ]] || die "GP_RELEASE_TAG '$tag' is not v<x.y.z> or v<x.y.z>-<pre-release>"
+version=${tag#v}
+digest_ref='^[a-z0-9][a-z0-9.:/_-]*@sha256:[0-9a-f]{64}$'
+for v in GP_CHECK_RELAY_IMAGE GP_CHECK_POSTGRES_IMAGE GP_CHECK_REDIS_IMAGE GP_CHECK_MINIO_IMAGE; do
+  [[ ${!v:-} =~ $digest_ref ]] || die "$v is not an image by its digest (<name>@sha256:<64 hex>)"
+done
+minutes=${GP_CHECK_MINUTES:-10} settle=${GP_CHECK_SETTLE_SECONDS:-300} every=${GP_CHECK_EVERY:-20}
+for v in minutes settle every; do [[ ${!v} =~ ^[0-9]+$ ]] || die "the $v setting is not a whole number"; done
+out=${GP_CHECK_OUT:-release-check.json}
+for tool in docker openssl jq; do command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"; done
+docker compose version >/dev/null 2>&1 || die "docker compose is not installed"
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+COMPOSE=$HERE/check/relay.yml
+[ -f "$COMPOSE" ] || die "no $COMPOSE"
+
+work=$(mktemp -d)
+chmod 700 "$work"
+project=gp-release-check
+net=${project}_net
+container=""
+cleanup() {
+  set +e
+  if [ -n "$container" ]; then
+    docker rm -f "$container" >/dev/null 2>&1
+    docker volume rm -f "$container-data" >/dev/null 2>&1
+  fi
+  [ ! -f "$work/relay.env" ] || GP_CHECK_RELAY_ENV=$work/relay.env docker compose -p "$project" -f "$COMPOSE" down -v --remove-orphans >/dev/null 2>&1
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+# --- 1. The release's get.sh, and the one image it pins ---------------------------------------------------------------------
+if [ -n "${GP_CHECK_GET_SH:-}" ]; then
+  cp "$GP_CHECK_GET_SH" "$work/get.sh"
+else
+  command -v gh >/dev/null 2>&1 || die "gh is not installed"
+  repo=${GP_RELEASE_REPO:-${GITHUB_REPOSITORY:-}}
+  [[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$ ]] || die "cannot tell the repository (GITHUB_REPOSITORY)"
+  assets=$(GH_TOKEN=$gh_token gh api "repos/$repo/releases/tags/$tag") || die "cannot read the release $tag of $repo"
+  asset=$(jq -r '[.assets[]? | select(.name == "get.sh") | .id] | if length == 1 then .[0] else empty end' <<<"$assets")
+  [[ $asset =~ ^[0-9]+$ ]] || die "the release $tag has no get.sh"
+  GH_TOKEN=$gh_token gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" >"$work/get.sh" || die "cannot read the get.sh of $tag"
+fi
+pinned=$(grep -oE '[a-z0-9][a-z0-9.:/_-]*:[0-9A-Za-z.-]+@sha256:[0-9a-f]{64}' "$work/get.sh" | sort -u || true)
+[ -n "$pinned" ] && [ "$(grep -c . <<<"$pinned")" = 1 ] || die "the get.sh of $tag does not pin one image"
+pin_tag=${pinned%@*}; pin_tag=${pin_tag##*:}
+[ "$pin_tag" = "$version" ] || die "the get.sh of $tag pins $pinned, not version $version"
+digest=${pinned##*@}
+say "the release's get.sh pins $pinned"
+
+# --- 2. Keys for the run: the owner's (the relay's owner), and the relay's own ------------------------------------------
+# newkey <file>: a new secp256k1 key in <file> (0600), 64 hex; <file>.pub holds its x coordinate, as Nostr uses it.
+newkey() {
+  local t priv pub
+  t=$(openssl ecparam -name secp256k1 -genkey -noout 2>/dev/null | openssl ec -text -noout 2>/dev/null) || die "openssl could not make a secp256k1 key"
+  priv=$(printf '%s\n' "$t" | sed -n '/^priv:$/,/^pub:$/{/^priv:$/d;/^pub:$/d;p;}' | tr -d ' :\n')
+  while [ ${#priv} -gt 64 ] && [ "${priv:0:2}" = 00 ]; do priv=${priv:2}; done
+  while [ ${#priv} -lt 64 ]; do priv=0$priv; done
+  pub=$(printf '%s\n' "$t" | sed -n '/^pub:$/,/^ASN1/{/^pub:$/d;/^ASN1/d;p;}' | tr -d ' :\n')
+  [ ${#priv} = 64 ] && [ ${#pub} = 130 ] && [ "${pub:0:2}" = 04 ] || die "openssl's key text was not as expected"
+  (umask 077; printf '%s\n' "$priv" >"$1")
+  printf '%s\n' "${pub:2:64}" >"$1.pub"
+}
+newkey "$work/owner.key"
+newkey "$work/relay.key"
+owner=$(cat "$work/owner.key.pub")
+pw() { openssl rand -hex 16; }
+pg=$(pw) redis=$(pw) s3user=$(pw) s3key=$(pw)
+(umask 077; cat >"$work/relay.env" <<EOF
+RELAY_OWNER_PUBKEY=$owner
+BUZZ_RELAY_PRIVATE_KEY=$(cat "$work/relay.key")
+BUZZ_GIT_HOOK_HMAC_SECRET=$(pw)
+POSTGRES_PASSWORD=$pg
+DATABASE_URL=postgres://buzz:$pg@postgres:5432/buzz
+REDIS_PASSWORD=$redis
+REDIS_URL=redis://:$redis@redis:6379
+BUZZ_S3_ACCESS_KEY=$s3user
+BUZZ_S3_SECRET_KEY=$s3key
+MINIO_ROOT_USER=$s3user
+MINIO_ROOT_PASSWORD=$s3key
+EOF
+)
+export GP_CHECK_RELAY_ENV=$work/relay.env
+
+# --- 3. The relay -------------------------------------------------------------------------------------------------------
+say "starting the relay ($GP_CHECK_RELAY_IMAGE)"
+docker compose -p "$project" -f "$COMPOSE" up -d --quiet-pull >/dev/null 2>"$work/compose.err" || { tail -n 20 "$work/compose.err" >&2; die "the relay did not start"; }
+ready=false
+for _ in $(seq 1 90); do
+  if docker run --rm --network "$net" --entrypoint curl "$GP_CHECK_MINIO_IMAGE" -fsS -o /dev/null http://relay:3000/_readiness >/dev/null 2>&1; then ready=true; break; fi
+  sleep 2
+done
+$ready || { docker compose -p "$project" -f "$COMPOSE" logs --tail 30 relay >&2 || true; die "the relay did not answer /_readiness within 3 minutes"; }
+say "the relay answers at ws://relay:3000, with a login for every client, membership required and owner attestations on"
+
+# --- 4. The install, as a person runs it ------------------------------------------------------------------------------
+name="release check"
+say "installing with the release's get.sh"
+installed=$(sh "$work/get.sh" --name "$name" --relay ws://relay:3000 --owner "$owner" --updater no --no-folders --yes 2>"$work/get.err") || { tail -n 20 "$work/get.err" >&2; die "get.sh failed"; }
+agent=$(sed -n 's/^GP_AGENT_PUBKEY=\([0-9a-f]\{64\}\)$/\1/p' <<<"$installed" | tail -n 1)
+[ -n "$agent" ] || die "get.sh did not print the agent's public key"
+slug=$(docker run --rm "$pinned" gp slug "$name" | sed -n 's/^GP_SLUG=//p')
+container=gp-$slug
+docker container inspect "$container" >/dev/null 2>&1 || die "get.sh made no container $container"
+docker network connect "$net" "$container" || die "the agent's container could not join the relay's network"
+
+# The owner's attestation: signed with the owner's key on stdin, after the owner's own login to the relay (a member's).
+attest=$(docker exec -i "$container" gp attest "$agent" --relay ws://relay:3000 <"$work/owner.key") || die "gp attest failed"
+grep -qx 'GP_RELAY_OWNER=connected' <<<"$attest" || die "the relay did not admit the owner's own login ($(grep '^GP_RELAY_OWNER=' <<<"$attest" || echo 'no answer'))"
+set_tag=$(grep '^GP_AUTH_TAG=' <<<"$attest" | sed 's/^GP_AUTH_TAG=//' | docker exec -i "$container" gp auth-tag set) || die "gp auth-tag set failed"
+grep -qx 'GP_AUTH_TAG=accepted' <<<"$set_tag" || die "the agent did not take its owner's attestation"
+rm -f "$work/owner.key"
+say "the agent $agent has its owner's attestation"
+
+if [ "$arm" = full ]; then
+  rc=0
+  signin=$(printf '%s' "$claude_token" | docker exec -i "$container" gp claude token 2>&1) || rc=$?
+  claude_token=""
+  # Only the error's name is shown: whatever else gp printed stays out of the log.
+  [ "$rc" = 0 ] || die "gp claude token refused the secret GP_RELEASE_CHECK_CLAUDE_TOKEN ($(grep -o 'GP_ERROR=[a-z-]*' <<<"$signin" | head -n 1 || echo 'no reason given'))"
+  say "the agent is signed in to Claude with the check's token"
+fi
+claude_token=""
+
+# --- 5. The watch ------------------------------------------------------------------------------------------------------
+# look: one look at the container and at gp status; sets $sample (JSON) and $clean (true or false) and $why.
+look() {
+  local st insp
+  st=$(docker exec "$container" gp status --json 2>/dev/null) && jq -e 'objects' <<<"$st" >/dev/null 2>&1 || st='{}'
+  insp=$(docker inspect "$container" 2>/dev/null | jq -c '.[0] | {running: .State.Running, restarts: .RestartCount, image: .Image}' 2>/dev/null) || insp='{}'
+  sample=$(jq -cn --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson s "$st" --argjson c "$insp" \
+    '{at: $at, running: ($c.running // false), restarts: ($c.restarts // null), state: ($s.state // null), relay: ($s.relay // null), claude: ($s.claude // null), error: ($s.error // null), version: ($s.version // null)}')
+  if [ "$arm" = full ]; then
+    want='.running == true and .restarts == 0 and .state == "running" and .relay == "connected" and .claude == "active" and .error == null'
+  else
+    want='.running == true and .restarts == 0 and .state == "needs-claude" and .relay == "connected" and .error == null'
+  fi
+  if jq -e "$want" <<<"$sample" >/dev/null; then clean=true; why=""; else
+    clean=false
+    why=$(jq -r '"running \(.running), restarts \(.restarts // "?"), state \(.state // "?"), relay \(.relay // "?"), claude \(.claude // "?"), error \(.error // "none")"' <<<"$sample")
+  fi
+}
+samples=$work/samples.jsonl
+: >"$samples"
+started=$(date -u +%s)
+started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+settled_at="" result=clean reason=""
+say "waiting up to $settle seconds for the agent to settle ($([ "$arm" = full ] && echo 'running, relay connected, Claude active' || echo 'needs-claude, relay connected'))"
+while :; do
+  look
+  echo "$sample" >>"$samples"
+  if $clean; then settled_at=$(date -u +%s); break; fi
+  # A restart or a stopped container is never waited out.
+  if ! jq -e '.running == true and .restarts == 0' <<<"$sample" >/dev/null; then result="not clean"; reason="before it settled: $why"; break; fi
+  if [ $(($(date -u +%s) - started)) -ge "$settle" ]; then result="not clean"; reason="it did not settle within $settle seconds: $why"; break; fi
+  sleep "$every"
+done
+if [ "$result" = clean ]; then
+  say "settled; watching for $minutes minutes"
+  until_t=$((settled_at + minutes * 60))
+  while [ "$(date -u +%s)" -lt "$until_t" ]; do
+    sleep "$every"
+    look
+    echo "$sample" >>"$samples"
+    if ! $clean; then result="not clean"; reason="after it settled: $why"; break; fi
+  done
+fi
+ended=$(date -u +%s)
+watched=0
+[ -z "$settled_at" ] || watched=$((ended - settled_at))
+
+# --- 6. The image it ran, and the record ---------------------------------------------------------------------------------
+image_id=$(docker inspect "$container" --format '{{.Image}}' 2>/dev/null || echo "")
+repo_digests=$(docker image inspect "$image_id" --format '{{json .RepoDigests}}' 2>/dev/null || echo '[]')
+# The image it ran: its id (Docker's containerd store gives the digest as the id) or one of its registry digests.
+[ "$image_id" = "$digest" ] || jq -e --arg d "$digest" 'any(.[]; endswith("@" + $d))' <<<"$repo_digests" >/dev/null || {
+  [ "$result" != clean ] || reason="the container's image is not the one get.sh pins ($digest)"
+  result="not clean"
+}
+last=$(tail -n 1 "$samples")
+jq -n --arg tag "$tag" --arg version "$version" --arg arm "$arm" --arg pinned "$pinned" --arg id "$image_id" --argjson rd "$repo_digests" \
+  --arg started "$started_at" --arg ended "$(date -u -d "@$ended" +%Y-%m-%dT%H:%M:%SZ)" --argjson watched "$watched" --argjson minutes "$minutes" \
+  --arg result "$result" --arg reason "$reason" --argjson last "$last" --slurpfile samples "$samples" \
+  '{record: "gp-release-check/1", tag: $tag, version: $version, arm: $arm, runner: (if env.GITHUB_ACTIONS == "true" then "github" else "local" end),
+    image: {pinned: $pinned, id: $id, repo_digests: $rd},
+    started_at: $started, ended_at: $ended, watched_seconds: $watched, minutes: $minutes,
+    restarts: $last.restarts, status: {state: $last.state, relay: $last.relay, claude: $last.claude, error: $last.error, version: $last.version},
+    result: $result, reason: (if $reason == "" then null else $reason end), samples: $samples}' >"$out"
+
+summary() { if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$@" >>"$GITHUB_STEP_SUMMARY"; fi; printf '%s\n' "$@"; }
+summary "## Release check of $tag" "" \
+  "- Image: \`$pinned\`" \
+  "- Watched: $((watched / 60)) minutes after it settled, $(wc -l <"$samples" | tr -d ' ') looks, restarts $(jq -r '.restarts // "?"' <<<"$last")" \
+  "- Last status: $(jq -r '"state \(.state // "?"), relay \(.relay // "?"), claude \(.claude // "?"), error \(.error // "none")"' <<<"$last")" \
+  "- Result: $result${reason:+ ($reason)}"
+if [ "$arm" = no-claude ]; then
+  summary "" "Claude and the channel were not checked: the repository has no GP_RELEASE_CHECK_CLAUDE_TOKEN secret, so the agent was not signed in to Claude and never started its session; the check held the image, the restarts and the agent's own login to the relay."
+fi
+[ "$result" = clean ] || die "$tag stays a pre-release: $reason"
+say "clean: $tag ran for $((watched / 60)) minutes on the runner; the record is $out"

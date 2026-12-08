@@ -34,7 +34,6 @@ case "$1 $2" in
     echo "gh $*" >>"$READS"
     [ "$3 $4" = "Accept: application/octet-stream repos/acme/widget/releases/assets/7" ] && [ -f "$GETSH" ] && cat "$GETSH" || exit 1 ;;
   "release download") exit 1 ;; # the download does not work through GH_HOST: mark must not need it
-  "api repos/acme/widget/commits/"*) [ -n "${TAG_COMMIT:-}" ] && echo "$TAG_COMMIT" || exit 1 ;;
   "release edit")
     echo "gh $*" >>"$CALLS"
     prev=""
@@ -93,148 +92,164 @@ releases v1.0.0:pre
 run withdraw v1.0.0 --reason "bad"
 check_has "no other full release: said so" "there is no other full release" "$out"
 
-# Promote: only with the record of one of our agents running the release cleanly (tools/release/ran-clean's).
+# Promote: only with the record of the release check running the release cleanly (tools/release/ci/check's).
 DIGEST=sha256:$(printf 'd%.0s' $(seq 64))
 OTHER=sha256:$(printf 'e%.0s' $(seq 64))
-COMMIT=$(printf 'a%.0s' $(seq 40))
-export TAG_COMMIT=$COMMIT
+PINNED="ghcr.io/acme/widget:1.1.0@$DIGEST"
 getsh() { printf '#!/bin/sh\nIMAGE="${GP_IMAGE:-ghcr.io/acme/widget:%s@%s}"\n' "$1" "${2:-$DIGEST}" >"$GETSH"; }
-# rec <image|checkout> [jq filter]: a clean record of version 1.1.0, up 90 minutes, changed by the filter.
+# rec <full|no-claude> [jq filter]: a clean record of the check of v1.1.0, watched 12 minutes, changed by the filter.
 rec() {
   local base
-  if [ "$1" = image ]; then
-    base='{"record":"gp-ran-clean/1","taken_at":"2026-11-19T12:30:00Z","install":"image","version":"1.1.0","up_since":"2026-11-19T11:00:00Z","running":true,"restarts":0,"image":{"reference":"ghcr.io/acme/widget:1.1.0@'$DIGEST'","id":"sha256:'$(printf 'f%.0s' $(seq 64))'","repo_digests":["ghcr.io/acme/widget@'$DIGEST'"]},"status":{"state":"running","relay":"connected","claude":"active","error":null},"commit":null,"changed":null,"unit":null}'
-  else
-    base='{"record":"gp-ran-clean/1","taken_at":"2026-11-19T12:30:00Z","install":"checkout","version":"1.1.0","up_since":"2026-11-19T11:00:00Z","running":true,"restarts":0,"image":null,"status":null,"commit":"'$COMMIT'","changed":false,"unit":{"active_state":"active","sub_state":"running"}}'
-  fi
+  base='{"record":"gp-release-check/1","tag":"v1.1.0","version":"1.1.0","arm":"full","runner":"github","image":{"pinned":"'$PINNED'","id":"sha256:'$(printf 'f%.0s' $(seq 64))'","repo_digests":["ghcr.io/acme/widget@'$DIGEST'"]},"started_at":"2026-11-19T12:00:00Z","ended_at":"2026-11-19T12:14:00Z","watched_seconds":720,"minutes":10,"restarts":0,"status":{"state":"running","relay":"connected","claude":"active","error":null,"version":"1.1.0"},"result":"clean","reason":null,"samples":[]}'
+  [ "$1" = full ] || base=$(jq -c '.arm = "no-claude" | .status.state = "needs-claude" | .status.claude = "not-active"' <<<"$base")
   jq "${2:-.}" <<<"$base" >"$T/rec.json"
 }
-PRE="GHOST Protocol v1.1.0. A pre-release until one of our own agents has run it cleanly.\n\n## The image"
+PRE="GHOST Protocol v1.1.0. A pre-release until the release check has run it cleanly.\n\n## The image"
+TODAY=$(date -u +%Y-%m-%d)
 getsh 1.1.0
 
 releases v1.0.0:full "v1.1.0:pre:$PRE"
-rec image
+rec full
 run promote v1.1.0
 check_eq "promote without a record: refused" "$rc" "2"
-check_has "promote without a record: says why" "promote needs --ran <record>" "$out"
+check_has "promote without a record: says why" "promote needs --check <record>" "$out"
 check_eq "promote without a record: nothing changed" "$calls" ""
 run promote v1.1.0 --apply
 check_eq "promote --apply without a record: refused" "$rc" "2"
 check_eq "promote --apply without a record: nothing changed" "$calls" ""
-run promote v1.1.0 --ran "$T/rec.json"
+run promote v1.1.0 --ran "$T/rec.json" --apply
+check_eq "the old --ran is gone: refused" "$rc" "2"
+check_eq "the old --ran is gone: nothing changed" "$calls" ""
+run promote v1.1.0 --check "$T/rec.json"
 check_eq "promote, dry run, a clean record: exit 0" "$rc" "0"
-check_has "promote, dry run: the record ran cleanly" "ran cleanly: 1.1.0, up 90 minutes, no restarts" "$out"
+check_has "promote, dry run: the record ran cleanly" "ran cleanly: 1.1.0, watched 12 minutes, no restarts" "$out"
 check_has "promote, dry run: says it would make it the latest" "would: clear the pre-release mark of v1.1.0, and make it the latest release" "$out"
 check_eq "promote, dry run: changes nothing" "$calls" ""
-run promote v1.1.0 --ran "$T/rec.json" --apply
+run promote v1.1.0 --check "$T/rec.json" --apply
 check_eq "promote: exit 0" "$rc" "0"
 check_has "promote: clears the mark and sets the latest" "gh release edit v1.1.0 --repo acme/widget --prerelease=false --latest --notes-file" "$calls"
-check_has "promote: the notes say when, in place of the pre-release line" "notes: GHOST Protocol v1.1.0. Promoted on $(date -u +%Y-%m-%d), after one of our own agents had run it cleanly for 90 minutes.||## The image|" "$calls"
+check_has "promote: the notes say when, in place of the pre-release line" "notes: GHOST Protocol v1.1.0. Promoted on $TODAY, after the release check had run it cleanly on GitHub's runner for 12 minutes.||## The image|" "$calls"
 check_has "promote: says the image's version tag comes next" "the release workflow now adds the image's version tag" "$out"
+# The check without Claude: promoted, and the line says what was not checked.
+releases v1.0.0:full "v1.1.0:pre:$PRE"
+rec no-claude
+run promote v1.1.0 --check "$T/rec.json" --apply
+check_eq "promote, a check without Claude: exit 0" "$rc" "0"
+check_has "promote, a check without Claude: the line says so" "notes: GHOST Protocol v1.1.0. Promoted on $TODAY, after the release check had run it cleanly on GitHub's runner for 12 minutes; Claude and the channel were not checked.||## The image|" "$calls"
+check_has "promote, a check without Claude: the dry part says so too" "no restarts; Claude and the channel were not checked" "$out"
+# A release made before the check, with the pre-release line of then: that line is replaced too.
+releases v1.0.0:full "v1.1.0:pre:GHOST Protocol v1.1.0. A pre-release until one of our own agents has run it cleanly.\n\n## The image"
+rec full
+run promote v1.1.0 --check "$T/rec.json" --apply
+check_has "promote: the older pre-release line is replaced" "notes: GHOST Protocol v1.1.0. Promoted on $TODAY, after the release check had run it cleanly on GitHub's runner for 12 minutes.||## The image|" "$calls"
 releases v1.0.0:full "v1.1.0:pre:Other notes"
-rec image '.taken_at = "2026-11-19T14:00:00Z"'
-run promote v1.1.0 --ran "$T/rec.json" --apply
-check_has "promote: other notes keep their text, under the line" "notes: Promoted on $(date -u +%Y-%m-%d), after one of our own agents had run it cleanly for 3 hours.||Other notes|" "$calls"
+rec full '.watched_seconds = 10800'
+run promote v1.1.0 --check "$T/rec.json" --apply
+check_has "promote: other notes keep their text, under the line" "notes: Promoted on $TODAY, after the release check had run it cleanly on GitHub's runner for 3 hours.||Other notes|" "$calls"
 releases v1.2.0:full v1.1.0:pre
-rec image
-run promote v1.1.0 --ran "$T/rec.json" --apply
+rec full
+run promote v1.1.0 --check "$T/rec.json" --apply
 check_has "promote an older one: the higher stays the latest" "--prerelease=false --latest=false" "$calls"
 releases v1.0.0:full "v1.1.0:pre:WITHDRAWN: bad\n\nnotes"
-run promote v1.1.0 --ran "$T/rec.json" --apply
+run promote v1.1.0 --check "$T/rec.json" --apply
 check_eq "promote a withdrawn one: refused" "$rc" "2"
 check_eq "promote a withdrawn one: nothing changed" "$calls" ""
 releases v1.0.0:full v1.1.0:full
-run promote v1.1.0 --ran "$T/rec.json" --apply
+run promote v1.1.0 --check "$T/rec.json" --apply
 check_eq "promote a full release: nothing to do (exit 0)" "$rc" "0"
 check_has "promote a full release: says so" "is a full release already: nothing to do" "$out"
 check_eq "promote a full release: nothing changed" "$calls" ""
 
 # What the record must show, each alone: the release refused and left as it is.
-refused() { # name kind filter wanted [extra args]
+refused() { # name arm filter wanted [extra args]
   releases v1.0.0:full v1.1.0:pre
   rec "$2" "$3"
-  run promote v1.1.0 --ran "$T/rec.json" --apply "${@:5}"
+  run promote v1.1.0 --check "$T/rec.json" --apply "${@:5}"
   check_eq "$1: refused" "$rc" "2"
   check_has "$1: says why" "$4" "$out"
   check_eq "$1: nothing changed" "$calls" ""
 }
-refused "another version" image '.version = "1.0.0"' "the agent runs 1.0.0, not 1.1.0"
-refused "no version" image '.version = null' "the agent runs an unknown version, not 1.1.0"
-refused "not running" image '.running = false' "it is not running"
-refused "started again" image '.restarts = 1' "it was started again (1 restarts)"
-refused "restarts unknown" checkout '.restarts = null' "it was started again (unknown restarts)"
-refused "up too short" image '.up_since = "2026-11-19T12:00:00Z"' "it was up 30 minutes, under 60"
-refused "no start time" image '.up_since = null' "the record has no time it was taken or started"
-refused "no time taken" image '.taken_at = ""' "the record has no time it was taken or started"
-refused "a longer --min-up" image '.' "it was up 90 minutes, under 120" --min-up 120
-refused "state not running" image '.status.state = "connecting"' "gp status is not clean: state connecting"
-refused "relay refused" image '.status.relay = "refused-not-member"' "relay refused-not-member"
-refused "Claude not active" image '.status.claude = "not-active"' "claude not-active"
-refused "an error" image '.status.error = "relay-refused"' "error relay-refused"
-refused "no status" image '.status = {}' "gp status is not clean"
-refused "another image" image '.image.reference = "ghcr.io/acme/widget:1.1.0" | .image.repo_digests = ["ghcr.io/acme/widget@'"$OTHER"'"]' "its image is not the release's ($DIGEST)"
-refused "another commit" checkout ".commit = \"$(printf 'b%.0s' $(seq 40))\"" "the checkout is at bbbbbbbbbbbb, not v1.1.0's commit aaaaaaaaaaaa"
-refused "changed files" checkout '.changed = true' "the checkout has changed files"
-refused "the unit is not running" checkout '.unit = {"active_state":"activating","sub_state":"auto-restart"}' "its unit is activating/auto-restart"
-refused "another kind of record" image '.record = "something-else"' "is not one ran-clean made"
-refused "an unknown install" image '.install = "other"' "neither image nor checkout"
+refused "another version" full '.version = "1.0.0"' "the check ran 1.0.0, not 1.1.0"
+refused "no version" full '.version = null' "the check ran an unknown version, not 1.1.0"
+refused "the agent said another version" full '.status.version = "1.0.0"' "the agent said it runs 1.0.0, not 1.1.0"
+refused "a failed check" full '.result = "failed" | .reason = "the container stopped"' "the check's result is failed (the container stopped)"
+refused "no result" full 'del(.result)' "the check's result is none"
+refused "started again" full '.restarts = 1' "it was started again (1 restarts)"
+refused "restarts unknown" full '.restarts = null' "it was started again (unknown restarts)"
+refused "watched too short" full '.watched_seconds = 300' "it was watched 5 minutes, under 10"
+refused "watched a second short" full '.watched_seconds = 599' "it was watched 9 minutes, under 10"
+refused "no watch time" full '.watched_seconds = null' "the record does not say how long it was watched"
+refused "a watch time that is not seconds" full '.watched_seconds = "10m"' "the record does not say how long it was watched"
+refused "a longer --min-up" full '.' "it was watched 12 minutes, under 20" --min-up 20
+refused "state not running" full '.status.state = "connecting"' "gp status is not clean: state connecting"
+refused "relay refused" full '.status.relay = "refused-not-member"' "relay refused-not-member"
+refused "Claude not active" full '.status.claude = "not-active"' "claude not-active"
+refused "an error" full '.status.error = "relay-refused"' "error relay-refused"
+refused "no status" full '.status = {}' "gp status is not clean"
+refused "without Claude: running is not its state" no-claude '.status.state = "running"' "gp status is not clean for a check without Claude: state running"
+refused "without Claude: relay not connected" no-claude '.status.relay = "unreachable"' "relay unreachable"
+refused "without Claude: an error" no-claude '.status.error = "relay-refused"' "error relay-refused"
+refused "an unknown arm" full '.arm = "other"' "the record's arm is neither full nor no-claude"
+refused "no arm" full 'del(.arm)' "the record's arm is neither full nor no-claude"
+refused "another image ran" full '.image.id = "sha256:0" | .image.repo_digests = ["ghcr.io/acme/widget@'"$OTHER"'"]' "its image is not the release's ($DIGEST)"
+refused "no image ran" full '.image.id = null | .image.repo_digests = []' "its image is not the release's ($DIGEST)"
+refused "the check read another get.sh" full '.image.pinned = "ghcr.io/acme/widget:1.1.0@'"$OTHER"'"' "its image is not the release's ($DIGEST)"
+refused "another kind of record" full '.record = "gp-ran-clean/1"' "is not one the release check made"
 printf 'not json' >"$T/bad.json"
 releases v1.0.0:full v1.1.0:pre
-run promote v1.1.0 --ran "$T/bad.json" --apply
+run promote v1.1.0 --check "$T/bad.json" --apply
 check_eq "a record that is not JSON: refused" "$rc" "2"
-run promote v1.1.0 --ran "$T/nowhere.json" --apply
+run promote v1.1.0 --check "$T/nowhere.json" --apply
 check_eq "a record that is not there: refused" "$rc" "2"
-run promote v1.1.0 --ran "$T/rec.json" --min-up 1h
+rec full
+run promote v1.1.0 --check "$T/rec.json" --min-up 1h
 check_eq "--min-up that is not minutes: refused" "$rc" "2"
-rec image '.up_since = "2026-11-19T12:00:00Z"'
-run promote v1.1.0 --ran "$T/rec.json" --min-up 30
-check_eq "--min-up 30 lets 30 minutes through" "$rc" "0"
+rec full '.watched_seconds = 300'
+run promote v1.1.0 --check "$T/rec.json" --min-up 5
+check_eq "--min-up 5 lets 5 minutes through" "$rc" "0"
+rec full '.watched_seconds = 600'
+run promote v1.1.0 --check "$T/rec.json"
+check_eq "the default 10 minutes, exactly: ok" "$rc" "0"
 # Every reason at once is listed.
-rec image '.version = "1.0.0" | .restarts = 2 | .status.relay = "unreachable"'
-run promote v1.1.0 --ran "$T/rec.json"
-check_has "several reasons: the version" "not clean: the agent runs 1.0.0" "$out"
+rec full '.version = "1.0.0" | .restarts = 2 | .status.relay = "unreachable"'
+run promote v1.1.0 --check "$T/rec.json"
+check_has "several reasons: the version" "not clean: the check ran 1.0.0" "$out"
 check_has "several reasons: the restarts" "not clean: it was started again (2 restarts)" "$out"
 check_has "several reasons: the status" "relay unreachable" "$out"
-# The image matched three ways: the reference, the id (the containerd store's), a registry digest.
-for how in '.image.repo_digests = [] | .image.id = "sha256:0"' '.image.reference = "x" | .image.id = "sha256:0"' '.image.reference = "x" | .image.repo_digests = [] | .image.id = "'$DIGEST'"'; do
-  rec image "$how"
-  run promote v1.1.0 --ran "$T/rec.json"
+# The image the container ran, matched by either field alone: its id (the containerd store's) or a registry digest.
+for how in '.image.repo_digests = [] | .image.id = "'$DIGEST'"' '.image.id = "sha256:0"'; do
+  rec full "$how"
+  run promote v1.1.0 --check "$T/rec.json"
   check_eq "the release's image found by one field alone ($how)" "$rc" "0"
 done
-rec checkout
-run promote v1.1.0 --ran "$T/rec.json"
-check_eq "a clean checkout at the tag's commit: ok" "$rc" "0"
-rec image
+rec full
 getsh 1.1.0 "$OTHER"
-run promote v1.1.0 --ran "$T/rec.json"
+run promote v1.1.0 --check "$T/rec.json"
 check_eq "the get.sh pins another digest: refused" "$rc" "2"
 rm -f "$GETSH"
-run promote v1.1.0 --ran "$T/rec.json"
+run promote v1.1.0 --check "$T/rec.json"
 check_eq "no get.sh in the release: refused" "$rc" "2"
 check_has "no get.sh: says so" "cannot read the one image the get.sh of v1.1.0 pins" "$out"
 getsh 1.1.0
 : >"$READS"
-run promote v1.1.0 --ran "$T/rec.json"
+run promote v1.1.0 --check "$T/rec.json"
 check_eq "get.sh read through the API: ok" "$rc" "0"
 check_has "get.sh read through the API: the release by its tag" "gh api repos/acme/widget/releases/tags/v1.1.0" "$(cat "$READS")"
 check_has "get.sh read through the API: the asset's bytes" "gh api -H Accept: application/octet-stream repos/acme/widget/releases/assets/7" "$(cat "$READS")"
-ASSETS='[{"id":7,"name":"get.sh"},{"id":9,"name":"get.sh"}]' run promote v1.1.0 --ran "$T/rec.json"
+ASSETS='[{"id":7,"name":"get.sh"},{"id":9,"name":"get.sh"}]' run promote v1.1.0 --check "$T/rec.json"
 check_eq "two assets named get.sh: refused" "$rc" "2"
 check_has "two assets named get.sh: says so" "the release has no get.sh" "$out"
-API_DOWN=1 run promote v1.1.0 --ran "$T/rec.json"
+API_DOWN=1 run promote v1.1.0 --check "$T/rec.json"
 check_eq "the release cannot be read through the API: refused" "$rc" "2"
 check_has "the release cannot be read: says so, not that get.sh is missing" "cannot read the release v1.1.0 of acme/widget through the API" "$out"
-ASSETS='null' run promote v1.1.0 --ran "$T/rec.json"
+ASSETS='null' run promote v1.1.0 --check "$T/rec.json"
 check_eq "a release with no asset list: refused" "$rc" "2"
 check_has "a release with no asset list: no get.sh" "the release has no get.sh" "$out"
-ASSETS='[{"id":7,"name":"get.sh.bak"},{"id":9,"name":"xget.sh"}]' run promote v1.1.0 --ran "$T/rec.json"
+ASSETS='[{"id":7,"name":"get.sh.bak"},{"id":9,"name":"xget.sh"}]' run promote v1.1.0 --check "$T/rec.json"
 check_eq "only look-alike names: refused" "$rc" "2"
-ASSETS='[{"id":9,"name":"get.sh"}]' run promote v1.1.0 --ran "$T/rec.json"
+ASSETS='[{"id":9,"name":"get.sh"}]' run promote v1.1.0 --check "$T/rec.json"
 check_eq "get.sh's bytes cannot be read: refused" "$rc" "2"
 check_eq "get.sh's bytes cannot be read: nothing changed" "$calls" ""
-TAG_COMMIT="" rec checkout
-TAG_COMMIT="" run promote v1.1.0 --ran "$T/rec.json"
-check_eq "the tag's commit cannot be read: refused" "$rc" "2"
 
 # Refusals.
 releases v1.0.0:full

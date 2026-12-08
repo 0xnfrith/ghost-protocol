@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # mark: promotes a release, or withdraws a bad one and moves the "latest" release back. A dry run unless --apply is given.
 #
-#   mark promote  <tag> --ran <record> [--min-up <minutes>] [--apply] [--repo <owner/name>]
+#   mark promote  <tag> --check <record> [--min-up <minutes>] [--apply] [--repo <owner/name>]
 #   mark withdraw <tag> --reason <words> [--apply] [--repo <owner/name>]
 #
-# A release is made as a pre-release (tools/release/ci/run), and stays one until one of our own agents has run it cleanly.
-# `promote` is the hand step taken then. It refuses without the record of that run, made by tools/release/ran-clean on the
-# agent's machine, and judges it against the release:
-#   - the agent runs this release: the record's version is the tag's; an agent from the image runs the image the release's
-#     get.sh pins (its digest), and one from a checkout runs the tag's commit with no tracked file changed;
-#   - cleanly: it is running and was never started again (restarts 0); from the image, gp status says running, relay
-#     connected, Claude active and no error; from a checkout, its unit is active and running;
-#   - long enough: up for --min-up minutes (60 by default) when the record was taken.
+# A release is made as a pre-release (tools/release/ci/run), and stays one until the release check has run it cleanly
+# (tools/release/ci/check: the release installed with its own get.sh on GitHub's runner, against a throwaway relay of the run's
+# own, and watched). The release workflow runs `promote` itself, in the same run, when the check passes. It refuses without the
+# check's record, and judges it against the release:
+#   - the check ran this release: the record's version is the tag's, and the container ran the image the release's get.sh pins
+#     (its digest);
+#   - cleanly: the check's own result is clean, the container was never started again (restarts 0), and gp status said, at the
+#     end, state running, relay connected, Claude active and no error; or, for a check run without a Claude token, state
+#     needs-claude, relay connected and no error, and the promotion line then says that Claude and the channel were not checked;
+#   - long enough: watched for --min-up minutes (10 by default) once it had settled.
 # Then it clears the pre-release mark, makes the release the "latest" one when it is the highest full release, and puts at the
 # top of its notes when it was promoted. The release workflow then adds the image's plain version tag (tools/release/ci/promote),
 # which is when every install's release check offers it. `withdraw`
@@ -26,17 +28,17 @@ set -euo pipefail
 
 die() { echo "mark: $*" >&2; exit 2; }
 
-[ $# -ge 1 ] || die "usage: mark promote <tag> --ran <record> | withdraw <tag> --reason <words>, [--apply] [--repo <owner/name>]"
+[ $# -ge 1 ] || die "usage: mark promote <tag> --check <record> | withdraw <tag> --reason <words>, [--apply] [--repo <owner/name>]"
 action=$1
 shift
 case $action in promote | withdraw) ;; -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d;s/^# \{0,1\}//'; exit 0 ;; *) die "the action is promote or withdraw" ;; esac
-tag="" reason="" repo="" apply=false ran="" min_up=60
+tag="" reason="" repo="" apply=false check="" min_up=10
 while [ $# -gt 0 ]; do
   case $1 in
     --apply) apply=true; shift ;;
     --reason) [ $# -ge 2 ] || die "--reason needs a value"; reason=$2; shift 2 ;;
     --repo) [ $# -ge 2 ] || die "--repo needs a value"; repo=$2; shift 2 ;;
-    --ran) [ $# -ge 2 ] || die "--ran needs a value"; ran=$2; shift 2 ;;
+    --check) [ $# -ge 2 ] || die "--check needs a value"; check=$2; shift 2 ;;
     --min-up) [ $# -ge 2 ] || die "--min-up needs a value"; min_up=$2; shift 2 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$tag" ] || die "one tag only"; tag=$1; shift ;;
@@ -46,8 +48,8 @@ for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || die "$tool is not in
 semver='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?'
 [[ $tag =~ ^v$semver$ ]] || die "the tag '$tag' is not v<x.y.z> or v<x.y.z>-<pre-release>"
 if [ "$action" = promote ]; then
-  [ -n "$ran" ] || die "promote needs --ran <record>: a release is promoted only once one of our own agents has run it cleanly (tools/release/ran-clean)"
-  [ -f "$ran" ] || die "no record $ran"
+  [ -n "$check" ] || die "promote needs --check <record>: a release is promoted only once the release check has run it cleanly (tools/release/ci/check)"
+  [ -f "$check" ] || die "no record $check"
   [[ $min_up =~ ^[0-9]+$ ]] || die "--min-up is a whole number of minutes"
 fi
 if [ "$action" = withdraw ]; then
@@ -89,57 +91,52 @@ highest_full() {
   printf '%s' "$best"
 }
 
-# judge_record: the record of --ran against this release; sets up (seconds). Refuses (exit 2) with every reason it finds.
+# judge_record: the record of --check against this release; sets up (seconds) and arm. Refuses (exit 2) with every reason it finds.
 judge_record() {
-  local r why=() taken since want assets asset pinned digest commit
-  r=$(jq -ec 'objects' "$ran" 2>/dev/null) || die "the record $ran is not a JSON object"
-  [ "$(jq -r .record <<<"$r")" = gp-ran-clean/1 ] || die "the record $ran is not one ran-clean made (gp-ran-clean/1)"
+  local r why=() want assets asset pinned digest
+  r=$(jq -ec 'objects' "$check" 2>/dev/null) || die "the record $check is not a JSON object"
+  [ "$(jq -r .record <<<"$r")" = gp-release-check/1 ] || die "the record $check is not one the release check made (gp-release-check/1)"
   want=${tag#v}
-  echo "  record: $(jq -r '"\(.install) \(.version // "?"), taken \(.taken_at // "?")"' <<<"$r")"
-  [ "$(jq -r '.version // ""' <<<"$r")" = "$want" ] || why+=("the agent runs $(jq -r '.version // "an unknown version"' <<<"$r"), not $want")
-  [ "$(jq -r .running <<<"$r")" = true ] || why+=("it is not running")
+  arm=$(jq -r '.arm // ""' <<<"$r")
+  echo "  record: the release check of $(jq -r '.tag // "?"' <<<"$r"), $(jq -r '"\(.arm // "?"), \(.started_at // "?") to \(.ended_at // "?")"' <<<"$r")"
+  [ "$(jq -r '.version // ""' <<<"$r")" = "$want" ] || why+=("the check ran $(jq -r '.version // "an unknown version"' <<<"$r"), not $want")
+  [ "$(jq -r '.status.version // ""' <<<"$r")" = "$want" ] || why+=("the agent said it runs $(jq -r '.status.version // "an unknown version"' <<<"$r"), not $want")
+  [ "$(jq -r .result <<<"$r")" = clean ] || why+=("the check's result is $(jq -r '.result // "none"' <<<"$r")$(jq -r 'if .reason then " (\(.reason))" else "" end' <<<"$r")")
   [ "$(jq -r .restarts <<<"$r")" = 0 ] || why+=("it was started again ($(jq -r '.restarts // "unknown"' <<<"$r") restarts)")
-  taken=$(jq -r '.taken_at // ""' <<<"$r") since=$(jq -r '.up_since // ""' <<<"$r")
-  # An empty time is none: date would take it as midnight.
-  [ -z "$taken" ] || taken=$(date -u -d "$taken" +%s 2>/dev/null) || taken=""
-  [ -z "$since" ] || since=$(date -u -d "$since" +%s 2>/dev/null) || since=""
-  if [ -z "$taken" ] || [ -z "$since" ]; then
-    why+=("the record has no time it was taken or started"); up=0
+  up=$(jq -r '.watched_seconds // ""' <<<"$r")
+  if ! [[ $up =~ ^[0-9]+$ ]]; then
+    why+=("the record does not say how long it was watched"); up=0
   else
-    up=$((taken - since))
-    [ "$up" -ge $((min_up * 60)) ] || why+=("it was up $((up / 60)) minutes, under $min_up")
+    [ "$up" -ge $((min_up * 60)) ] || why+=("it was watched $((up / 60)) minutes, under $min_up")
   fi
-  case $(jq -r .install <<<"$r") in
-    image)
+  case $arm in
+    full)
       jq -e '.status.state == "running" and .status.relay == "connected" and .status.claude == "active" and .status.error == null' <<<"$r" >/dev/null ||
-        why+=("gp status is not clean: $(jq -r '"state \(.status.state // "?"), relay \(.status.relay // "?"), claude \(.status.claude // "?"), error \(.status.error // "none")"' <<<"$r")")
-      # get.sh is read through the API (the asset's id, then its bytes, which the API sends on from the signed storage address),
-      # not `gh release download`: the download asks the public API host for the asset, so it fails where gh reaches GitHub
-      # through GH_HOST.
-      assets=$(gh api "repos/$repo/releases/tags/$tag" 2>/dev/null) || die "cannot read the release $tag of $repo through the API"
-      asset=$(jq -r '[.assets[]? | select(.name == "get.sh") | .id] | if length == 1 then .[0] else empty end' <<<"$assets" 2>/dev/null) || asset=""
-      [[ $asset =~ ^[0-9]+$ ]] || die "cannot read the one image the get.sh of $tag pins: the release has no get.sh"
-      pinned=$(gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" 2>/dev/null |
-        grep -oE '[a-z0-9][a-z0-9.:/_-]*:[0-9A-Za-z.-]+@sha256:[0-9a-f]{64}' | sort -u) || pinned=""
-      if [ -z "$pinned" ] || [ "$(grep -c . <<<"$pinned")" != 1 ]; then die "cannot read the one image the get.sh of $tag pins"; fi
-      digest=${pinned##*@}
-      jq -e --arg d "$digest" '.image.id == $d or ((.image.reference // "") | endswith("@" + $d)) or any((.image.repo_digests // [])[]; endswith("@" + $d))' <<<"$r" >/dev/null ||
-        why+=("its image is not the release's ($digest)")
-      ;;
-    checkout)
-      commit=$(gh api "repos/$repo/commits/$tag" --jq .sha 2>/dev/null) || die "cannot read the commit of $tag in $repo"
-      [ "$(jq -r .commit <<<"$r")" = "$commit" ] || why+=("the checkout is at $(jq -r '.commit // "?"' <<<"$r" | cut -c1-12), not $tag's commit ${commit:0:12}")
-      [ "$(jq -r .changed <<<"$r")" = false ] || why+=("the checkout has changed files")
-      jq -e '.unit.active_state == "active" and .unit.sub_state == "running"' <<<"$r" >/dev/null ||
-        why+=("its unit is $(jq -r '"\(.unit.active_state // "?")/\(.unit.sub_state // "?")"' <<<"$r")")
-      ;;
-    *) why+=("the record's install is neither image nor checkout") ;;
+        why+=("gp status is not clean: $(jq -r '"state \(.status.state // "?"), relay \(.status.relay // "?"), claude \(.status.claude // "?"), error \(.status.error // "none")"' <<<"$r")") ;;
+    no-claude)
+      jq -e '.status.state == "needs-claude" and .status.relay == "connected" and .status.error == null' <<<"$r" >/dev/null ||
+        why+=("gp status is not clean for a check without Claude: $(jq -r '"state \(.status.state // "?"), relay \(.status.relay // "?"), error \(.status.error // "none")"' <<<"$r")") ;;
+    *) why+=("the record's arm is neither full nor no-claude") ;;
   esac
+  # get.sh is read through the API (the asset's id, then its bytes, which the API sends on from the signed storage address),
+  # not `gh release download`: the download asks the public API host for the asset, so it fails where gh reaches GitHub
+  # through GH_HOST.
+  assets=$(gh api "repos/$repo/releases/tags/$tag" 2>/dev/null) || die "cannot read the release $tag of $repo through the API"
+  asset=$(jq -r '[.assets[]? | select(.name == "get.sh") | .id] | if length == 1 then .[0] else empty end' <<<"$assets" 2>/dev/null) || asset=""
+  [[ $asset =~ ^[0-9]+$ ]] || die "cannot read the one image the get.sh of $tag pins: the release has no get.sh"
+  pinned=$(gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" 2>/dev/null |
+    grep -oE '[a-z0-9][a-z0-9.:/_-]*:[0-9A-Za-z.-]+@sha256:[0-9a-f]{64}' | sort -u) || pinned=""
+  if [ -z "$pinned" ] || [ "$(grep -c . <<<"$pinned")" != 1 ]; then die "cannot read the one image the get.sh of $tag pins"; fi
+  digest=${pinned##*@}
+  # The check read the release's own get.sh (pinned), and the container ran that image: its id (Docker's containerd store gives
+  # the digest as the id) or one of its registry digests.
+  jq -e --arg p "$pinned" --arg d "$digest" '.image.pinned == $p and (.image.id == $d or any((.image.repo_digests // [])[]; endswith("@" + $d)))' <<<"$r" >/dev/null ||
+    why+=("its image is not the release's ($digest)")
   if [ ${#why[@]} -gt 0 ]; then
     printf '  not clean: %s\n' "${why[@]}" >&2
-    die "$tag stays a pre-release: the record does not show one of our own agents running it cleanly"
+    die "$tag stays a pre-release: the record does not show the release check running it cleanly"
   fi
-  echo "  ran cleanly: $want, up $((up / 60)) minutes, no restarts"
+  echo "  ran cleanly: $want, watched $((up / 60)) minutes, no restarts$([ "$arm" = no-claude ] && echo '; Claude and the channel were not checked')"
 }
 
 echo "mark: $action $tag in $repo"
@@ -153,13 +150,16 @@ case $action in
     if [ -n "$top" ] && [[ $(semver_key "$top") > $(semver_key "$tag") ]]; then latest_flag=--latest=false; fi
     echo "  would: clear the pre-release mark of $tag$([ "$latest_flag" = --latest ] && echo ', and make it the latest release' || echo " (the latest stays $top, which is higher)")"
     if [ "$up" -ge 7200 ]; then for_how_long="$((up / 3600)) hours"; else for_how_long="$((up / 60)) minutes"; fi
-    line="Promoted on $(date -u +%Y-%m-%d), after one of our own agents had run it cleanly for $for_how_long."
+    line="Promoted on $(date -u +%Y-%m-%d), after the release check had run it cleanly on GitHub's runner for $for_how_long."
+    [ "$arm" != no-claude ] || line="${line%.}; Claude and the channel were not checked."
     echo "  would: put at the top of its notes: $line"
     $apply || { echo "mark: dry run, nothing changed (--apply does it)"; exit 0; }
     notes=$(mktemp)
     trap 'rm -f "$notes"' EXIT
     first=${body%%$'\n'*}
-    if [[ $first == *"A pre-release until one of our own agents has run it cleanly." ]]; then
+    # The pre-release line ci/run writes; and the one it wrote before there was a check, on a release made then.
+    if [[ $first == *"A pre-release until the release check has run it cleanly." ||
+      $first == *"A pre-release until one of our own agents has run it cleanly." ]]; then
       rest=""; [ "$first" = "$body" ] || rest=${body#*$'\n'}
       printf '%s\n%s\n' "${first%A pre-release until*}$line" "$rest" >"$notes"
     else

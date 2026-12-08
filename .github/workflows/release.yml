@@ -6,13 +6,20 @@
 # the PATH, and these in its environment:
 #   GH_TOKEN        this run's own token: write access to the repository's releases and packages, nothing else
 #   GP_RELEASE_TAG  the tag being released
-# No other secret: the image goes to this repository's own package registry, with this run's token.
+# No other secret: the image goes to this repository's own package registry, with this run's token. (The check job's optional
+# Claude token is the one other secret, and only its check step has it.)
 #
-# On a release that is promoted (tools/release/mark promote clears its pre-release mark, which GitHub reports as "released"), the
-# promote job runs tools/release/ci/promote, which adds the plain <version> tag to the image digest the release's get.sh pins. Only
-# then does an agent's update check offer the release. The job refuses a pre-release, a draft, a withdrawn release and one whose
-# notes do not carry the line mark promote writes once one of our own agents has run it cleanly; ci/promote then reads the release
-# again and makes its own checks. Its token reads the repository and writes its packages, nothing else.
+# Then the check job runs the release check (tools/release/ci/check): the release installed with its own get.sh on this runner,
+# against a throwaway relay, and watched. With the repository secret GP_RELEASE_CHECK_CLAUDE_TOKEN the agent also signs in to
+# Claude and must run its session; without it, the run's summary says that Claude and the channel were not checked. On a clean
+# check the job promotes the release (tools/release/mark promote) and runs tools/release/ci/promote, which adds the plain <version>
+# tag to the image digest the release's get.sh pins. Only then does an agent's update check offer the release. On a failed check
+# the release stays a pre-release, and the job fails with the reason.
+#
+# On a release promoted by hand (tools/release/mark promote clears its pre-release mark, which GitHub reports as "released"), the
+# promote job runs tools/release/ci/promote. The job refuses a pre-release, a draft, a withdrawn release and one whose notes do not
+# carry the line mark promote writes; ci/promote then reads the release again and makes its own checks. Its token reads the
+# repository and writes its packages, nothing else.
 name: release
 
 on:
@@ -73,6 +80,57 @@ jobs:
           fi
           exec ./tools/release/ci/run
 
+  check:
+    # The release check (tools/release/ci/check), right after the release job: the release installed with its own get.sh on
+    # GitHub's runner, against a throwaway relay on the same runner, and watched. On a clean check this job promotes the release
+    # (tools/release/mark promote) and adds the image's plain version tag (tools/release/ci/promote) itself: a release edited with
+    # this run's own token starts no new run, so the promote job below never sees it. On a failed check the release stays a
+    # pre-release, and this job fails with the check's reason.
+    needs: release
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # mark promote: the release's pre-release mark and notes
+      packages: write # ci/promote: the plain version tag
+    env:
+      # The relay of the check, by digest: Block's relay and the three services it needs.
+      GP_CHECK_RELAY_IMAGE: ghcr.io/block/buzz@sha256:7edcf85bd33ba2bfb6f1203db321393541b7d8c6a0794aa85f7814b910f383de
+      GP_CHECK_POSTGRES_IMAGE: docker.io/library/postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+      GP_CHECK_REDIS_IMAGE: docker.io/library/redis@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+      GP_CHECK_MINIO_IMAGE: ghcr.io/block/buzz-minio@sha256:b8470bbeafbf57b20c86cf63804682b714bdcfdbb517f3770247e321e623f48f
+    steps:
+      # The default branch, not the tag, as the promote job: the newest checks run, whatever the tag's tree holds.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+      - name: tools/release/ci/check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GP_RELEASE_TAG: ${{ github.ref_name }}
+          # Optional. Without it the check runs without Claude, and its summary says that Claude and the channel were not checked.
+          GP_RELEASE_CHECK_CLAUDE_TOKEN: ${{ secrets.GP_RELEASE_CHECK_CLAUDE_TOKEN }}
+          GP_CHECK_OUT: ${{ runner.temp }}/release-check.json
+        run: |
+          set -euo pipefail
+          if [ ! -x tools/release/ci/check ]; then
+            echo "::error file=tools/release/ci/check::tools/release/ci/check is missing or not executable"
+            exit 1
+          fi
+          exec ./tools/release/ci/check
+      - name: tools/release/mark promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GP_RELEASE_TAG: ${{ github.ref_name }}
+          GP_CHECK_OUT: ${{ runner.temp }}/release-check.json
+        run: ./tools/release/mark promote "$GP_RELEASE_TAG" --check "$GP_CHECK_OUT" --repo "$GITHUB_REPOSITORY" --apply
+      - name: tools/release/ci/promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GP_RELEASE_TAG: ${{ github.ref_name }}
+        run: ./tools/release/ci/promote
+
   promote:
     # GitHub's runner, as the release job: a release is promoted on the public copy (and its staging copy), and its token writes
     # the public image's tags.
@@ -108,8 +166,8 @@ jobs:
               ;;
           esac
           first=${RELEASE_NOTES%%$'\n'*}
-          if ! [[ $first =~ Promoted\ on\ [0-9]{4}-[0-9]{2}-[0-9]{2},\ after\ one\ of\ our\ own\ agents\ had\ run\ it\ cleanly\ for\ [0-9] ]]; then
-            echo "::error title=Not promoted::The notes of $GP_RELEASE_TAG lack, in their first line, the line tools/release/mark promote writes: promote it with mark, after one of our own agents has run it cleanly."
+          if ! [[ $first =~ Promoted\ on\ [0-9]{4}-[0-9]{2}-[0-9]{2},\ after\ (the\ release\ check|one\ of\ our\ own\ agents)\ had\ run\ it\ cleanly\  ]]; then
+            echo "::error title=Not promoted::The notes of $GP_RELEASE_TAG lack, in their first line, the line tools/release/mark promote writes: promote it with mark, after the release check has run it cleanly."
             exit 1
           fi
           if [ ! -e tools/release/ci/promote ]; then

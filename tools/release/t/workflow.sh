@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The tests of the release workflow's promote job (.github/workflows/release.yml): its trigger, its token's permissions, its pins,
-# and its step's own script, run here against a stand-in tools/release/ci/promote (no network, no secret). Then the script with
-# one guard broken at a time: each broken copy must fail a check.
+# and its step's own script, run here against a stand-in tools/release/ci/promote (no network, no secret). Then the check job: its
+# order, token, pins and the one secret. Then the promote script with one guard broken at a time: each broken copy must fail a check.
 # The checks and the mutants hold literal $ and ${{ }} (SC2016).
 # shellcheck disable=SC2016
 set -u
@@ -46,7 +46,8 @@ check_eq "the workflow's default token reads the repository, nothing else" "$(gr
 promote_perm=$(block <(printf '%s\n' "$promote_job") '^    permissions:$' '    ' | sed 's/ *#.*//')
 check_eq "the promote job's token: contents read, packages write, nothing else" "$promote_perm" $'      contents: read\n      packages: write'
 check_eq "the promote job uses the run's own token" "$(grep -c '^          GH_TOKEN: \${{ github.token }}$' <<<"$promote_job")" "1"
-check_not "no secret in the release workflow" 'secrets.' "$(cat "$WF")"
+# The one secret: the check's optional Claude token, in the check step alone (see 6).
+check_eq "one secret in the release workflow" "$(grep -c 'secrets\.' "$WF")" "1"
 check_not "no job token for writes beyond the release job's" "write-all" "$(cat "$WF")"
 
 # 3. Pins: the checkout is the release job's, by commit; it keeps no credential and takes the default branch.
@@ -63,7 +64,7 @@ check_has "the release's tag reaches ci/promote" '          GP_RELEASE_TAG: ${{ 
 check_has "the script ends by running ci/promote" "exec ./tools/release/ci/promote" "$script"
 # The line mark promote writes, as mark writes it, is what the script looks for.
 check_has "mark promote still writes the line the script looks for" \
-  'line="Promoted on $(date -u +%Y-%m-%d), after one of our own agents had run it cleanly for $for_how_long."' "$(cat "$MARK")"
+  'line="Promoted on $(date -u +%Y-%m-%d), after the release check had run it cleanly on GitHub'"'"'s runner for $for_how_long."' "$(cat "$MARK")"
 
 # 5. The script, run. A stand-in ci/promote records its environment and exits $STUB_RC.
 mkdir -p "$T/tree/tools/release/ci" "$T/empty"
@@ -74,7 +75,8 @@ exit "${STUB_RC:-0}"
 STUB
 chmod +x "$T/tree/tools/release/ci/promote"
 export RAN=$T/ran
-PROMOTED="Promoted on 2026-11-20, after one of our own agents had run it cleanly for 75 minutes."
+PROMOTED="Promoted on 2026-11-20, after the release check had run it cleanly on GitHub's runner for 75 minutes."
+PROMOTED_BEFORE="Promoted on 2026-11-20, after one of our own agents had run it cleanly for 75 minutes."
 # run_step <script> <dir> <pre-release> <draft> <notes>: rc, out and whether ci/promote ran.
 run_step() {
   rm -f "$RAN"
@@ -89,6 +91,9 @@ cases() {
   local s=$1
   run_step "$s" "$T/tree" false false "$PROMOTED"$'\n\nnotes'; echo "promoted: $rc $ran"
   run_step "$s" "$T/tree" false false "Release 1.2.3. $PROMOTED"$'\r\n\r\nnotes'; echo "promoted, after other words, CRLF: $rc $ran"
+  run_step "$s" "$T/tree" false false "${PROMOTED%.}; Claude and the channel were not checked."; echo "promoted without Claude: $rc $ran"
+  run_step "$s" "$T/tree" false false "$PROMOTED_BEFORE"; echo "promoted before the check: $rc $ran"
+  run_step "$s" "$T/tree" false false "Promoted on 2026-11-20, after a check had run it cleanly for 75 minutes."; echo "a near miss: $rc $ran"
   run_step "$s" "$T/tree" true false "$PROMOTED"; echo "pre-release: $rc $ran"
   run_step "$s" "$T/tree" false true "$PROMOTED"; echo "draft: $rc $ran"
   run_step "$s" "$T/tree" '' false "$PROMOTED"; echo "pre-release unknown: $rc $ran"
@@ -102,6 +107,9 @@ cases() {
 }
 want="promoted: 0 tag=v1.2.3 token=set
 promoted, after other words, CRLF: 0 tag=v1.2.3 token=set
+promoted without Claude: 0 tag=v1.2.3 token=set
+promoted before the check: 0 tag=v1.2.3 token=set
+a near miss: 1 no
 pre-release: 1 no
 draft: 1 no
 pre-release unknown: 1 no
@@ -129,7 +137,37 @@ run_step "$T/script.sh" "$T/tree" false false "$PROMOTED"
 check_eq "run: ci/promote not executable: refused" "$rc $ran" "1 no"
 chmod +x "$T/tree/tools/release/ci/promote"
 
-# 6. Mutants: the script with one guard broken; each must change a case's result.
+# 6. The check job: after the release job, on a tag push or by hand; the check, then mark promote, then ci/promote.
+check_job=$(block "$WF" '^  check:$' '  ')
+check_has "the check job needs the release job" "    needs: release" "$check_job"
+check_has "the check job does not run on a release event" "    if: github.event_name != 'release'" "$check_job"
+check_eq "the check job has one if" "$(grep -c '^    if:' <<<"$check_job")" "1"
+check_has "the check job runs on GitHub's runner" "    runs-on: ubuntu-latest" "$check_job"
+check_perm=$(block <(printf '%s\n' "$check_job") '^    permissions:$' '    ' | sed 's/ *#.*//')
+check_eq "the check job's token: contents write (the release), packages write (the tag), nothing else" "$check_perm" $'      contents: write\n      packages: write'
+check_eq "the check job's checkout pin is the release job's" "$(pin_of "$check_job")" "$(pin_of "$release_job")"
+check_has "the check job's checkout keeps no credential" "          persist-credentials: false" "$check_job"
+check_has "the check job checks out the default branch" '          ref: ${{ github.event.repository.default_branch }}' "$check_job"
+check_eq "the check job uses only the checkout" "$(grep -c 'uses:' <<<"$check_job")" "1"
+for img in RELAY POSTGRES REDIS MINIO; do
+  check_eq "the relay's $img image is pinned by digest" "$(grep -cE "^      GP_CHECK_${img}_IMAGE: [a-z0-9./_-]+@sha256:[0-9a-f]{64}\$" <<<"$check_job")" "1"
+done
+# The steps, in order, and the secret in the first alone.
+steps=$(grep -E '^      - (name|uses):' <<<"$check_job" | sed 's/^      - //')
+check_eq "the check job's steps, in order" "$steps" $'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\nname: tools/release/ci/check\nname: tools/release/mark promote\nname: tools/release/ci/promote'
+step() { awk -v n="$1" '$0 == "      - name: " n { f = 1; next } f && /^      - / { f = 0 } f' <<<"$check_job"; }
+check_has "the secret goes to the check step, by the environment" '          GP_RELEASE_CHECK_CLAUDE_TOKEN: ${{ secrets.GP_RELEASE_CHECK_CLAUDE_TOKEN }}' "$(step tools/release/ci/check)"
+check_not "the secret is not in mark's step" 'secrets.' "$(step 'tools/release/mark promote')"
+check_not "the secret is not in ci/promote's step" 'secrets.' "$(step tools/release/ci/promote)"
+check_not "the secret is never in a run line" 'secrets.' "$(grep -E '^ +(run:|exec|\./)' <<<"$check_job")"
+check_has "the check step runs ci/check" "exec ./tools/release/ci/check" "$(step tools/release/ci/check)"
+check_has "mark promotes with the check's record, for real" 'run: ./tools/release/mark promote "$GP_RELEASE_TAG" --check "$GP_CHECK_OUT" --repo "$GITHUB_REPOSITORY" --apply' "$(step 'tools/release/mark promote')"
+check_eq "the record is where the check wrote it" "$(step tools/release/ci/check | grep -c '^          GP_CHECK_OUT: ${{ runner.temp }}/release-check.json$')$(step 'tools/release/mark promote' | grep -c '^          GP_CHECK_OUT: ${{ runner.temp }}/release-check.json$')" "11"
+check_has "then ci/promote" "run: ./tools/release/ci/promote" "$(step tools/release/ci/promote)"
+check_eq "every step of the check job uses the run's own token" "$(grep -c '^          GH_TOKEN: \${{ github.token }}$' <<<"$check_job")" "3"
+check_eq "every step of the check job takes the pushed tag" "$(grep -c '^          GP_RELEASE_TAG: \${{ github.ref_name }}$' <<<"$check_job")" "3"
+
+# 7. Mutants: the script with one guard broken; each must change a case's result.
 mutant() { # name, sed program
   local f
   f="$T/mutant-$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '-')"

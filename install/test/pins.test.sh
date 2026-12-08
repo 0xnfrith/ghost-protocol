@@ -107,8 +107,8 @@ unpinned="$(printf '%s\n' "$uses_lines" | grep . | grep -vE '^\./' | grep -vE '^
 if [ -z "$unpinned" ]; then ok "every action from outside the repository is pinned to a commit"
 else bad "actions not pinned to a commit: $(printf '%s' "$unpinned" | tr '\n' ' ')"; fi
 rel_checkouts="$(grep -oE '^      - uses: actions/checkout@[0-9a-f]{40}' "$SRC/.github/workflows/release.yml" || true)"
-check "the release workflow's two jobs (release, promote) each take the checkout" [ "$(printf '%s\n' "$rel_checkouts" | grep -c .)" -eq 2 ]
-check "the release workflow's two checkouts are one commit" [ "$(printf '%s\n' "$rel_checkouts" | sort -u | grep -c .)" -eq 1 ]
+check "the release workflow's three jobs (release, check, promote) each take the checkout" [ "$(printf '%s\n' "$rel_checkouts" | grep -c .)" -eq 3 ]
+check "the release workflow's three checkouts are one commit" [ "$(printf '%s\n' "$rel_checkouts" | sort -u | grep -c .)" -eq 1 ]
 
 # 7. No Homebrew; no write to the global git config.
 # shellcheck disable=SC2086
