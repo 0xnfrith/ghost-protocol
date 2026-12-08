@@ -121,6 +121,23 @@ check "the toolchain: Pillow, pandas, openpyxl, python-docx and pypdf" run_in "$
 check "the toolchain: pip and ffmpeg" run_in "$v" sh -c 'pip --version >/dev/null && ffmpeg -version >/dev/null'
 # shellcheck disable=SC2016 # expands in the container
 check "node's pip installs go to /data/.local and npm's to /data/.npm-global, after the image's own on PATH" run_in "$v" sh -c 'test "$(python3 -c "import site; print(site.ENABLE_USER_SITE, site.getusersitepackages())")" = "True /data/.local/lib/python3.11/site-packages" && test "$(npm config get prefix)" = /data/.npm-global && case "$PATH" in /usr/local/sbin:*:/data/.local/bin:/data/.npm-global/bin) ;; *) exit 1 ;; esac'
+# What pip installs, as node, on a fresh volume: a tiny wheel the container writes itself (no package index is asked). With no
+# venv, a plain pip install and a pip install --user land in the user site in /data; in a venv, made by python3 -m venv and used
+# by its own pip or activated, it lands in the venv (PIP_USER=1 in the environment would make pip refuse there).
+# shellcheck disable=SC2016 # expands in the container
+make_wheel='python3 -c "import zipfile; n=\"gpprobe\"; d=n+\"-1.0.dist-info\"; f={n+\".py\": \"OK = 1\n\", d+\"/METADATA\": \"Metadata-Version: 2.1\nName: gpprobe\nVersion: 1.0\n\", d+\"/WHEEL\": \"Wheel-Version: 1.0\nGenerator: docker-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n\"}; z=zipfile.ZipFile(\"/tmp/gpprobe-1.0-py3-none-any.whl\", \"w\"); [z.writestr(k, c) for k, c in f.items()]; z.writestr(d+\"/RECORD\", \"\".join(k+\",,\n\" for k in f)+d+\"/RECORD,,\n\"); z.close()"'
+# where <python>: the file gpprobe is imported from
+where='-c "import gpprobe; print(gpprobe.__file__)"'
+volume pip
+# shellcheck disable=SC2016 # expands in the container
+check "node's plain pip install, with no venv, lands in the user site in /data" run_in "$v" sh -c "$make_wheel"' && pip install -q --no-index /tmp/gpprobe-1.0-py3-none-any.whl && test "$(python3 '"$where"')" = /data/.local/lib/python3.11/site-packages/gpprobe.py'
+volume pip-user
+# shellcheck disable=SC2016 # expands in the container
+check "node's pip install --user, with no venv, lands in the user site in /data" run_in "$v" sh -c "$make_wheel"' && pip install -q --user --no-index /tmp/gpprobe-1.0-py3-none-any.whl && test "$(python3 '"$where"')" = /data/.local/lib/python3.11/site-packages/gpprobe.py'
+volume venv
+# shellcheck disable=SC2016 # expands in the container
+check "node's pip install in a venv lands in the venv, by the venv's pip and activated" run_in "$v" sh -c "$make_wheel"' && python3 -m venv /data/ve && /data/ve/bin/pip install -q --no-index /tmp/gpprobe-1.0-py3-none-any.whl && test "$(/data/ve/bin/python '"$where"')" = /data/ve/lib/python3.11/site-packages/gpprobe.py &&
+    /data/ve/bin/pip uninstall -qy gpprobe && . /data/ve/bin/activate && pip install -q --no-index /tmp/gpprobe-1.0-py3-none-any.whl && test "$(python '"$where"')" = /data/ve/lib/python3.11/site-packages/gpprobe.py && test ! -e /data/.local/lib/python3.11/site-packages/gpprobe.py'
 # shellcheck disable=SC2016 # expands in the container
 check "root's HOME is /root, and nothing from /data is on its PATH or in its Python" docker run --rm --user root --entrypoint sh "$IMAGE" -c 'test "$HOME" = /root && case ":$PATH:" in *:/data*) exit 1 ;; esac && python3 -c "import sys; sys.exit(any(p.startswith(\"/data\") for p in sys.path))"'
 # Files the agent can write that a root process with HOME=/data would run: each leaves a mark with the uid it ran as. Root runs its
