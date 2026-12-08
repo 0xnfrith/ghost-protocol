@@ -57,7 +57,7 @@ p_sharp() { MSG="A \xe2\x99\xaf12 tune\n" rawcommit "$1"; }
 p_enc_utf7() { HDR_EXTRA="encoding UTF-7" MSG="Subj +AHoAeg-leakzz\n" rawcommit "$1"; }
 p_enc_utf7body() { HDR_EXTRA="encoding UTF-7" MSG="Subj\n\n+AHoAeg-leakzz\n" rawcommit "$1"; }
 
-# 1. Each payload stops the publish.
+# 1. Each payload stops the publish (a leak in the subject is withheld instead: the first payload).
 stops() { # payload why-pattern. Each payload on its own: should one get through, the target is put back after it.
   local out rc base was
   base=$(state)
@@ -72,7 +72,9 @@ stops() { # payload why-pattern. Each payload on its own: should one get through
   git -C "$R" reset -q --hard HEAD~1
   git -C "$TARGET" update-ref refs/heads/main "$was"
 }
-stops p_zwsp 'the scan stopped the publish (a public commit)'
+# A word split by a zero-width space, in the subject: the scan reads it as the word, stops the message, and the publish withholds it.
+p_zwsp "$R"
+withheld "1. p_zwsp" "$LEAK" $'\xe2\x80\x8b' 'leakzz'
 stops p_fullwidth 'still holds an internal pull request number'
 stops p_sharp 'still holds an internal pull request number'
 stops p_enc_utf7 'has an encoding other than UTF-8: not decoded, not published'

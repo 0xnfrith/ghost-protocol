@@ -29,8 +29,13 @@
 #      object, so the cut subject, the bot as author and committer, and the dates. That commit's message must be one line, read back
 #      from the object. When the subject was several lines of the internal message (git joins them with spaces), those lines are
 #      scanned each as its own line too. The internal commit's body, trailers, author and committer are never published, so they
-#      are not scanned. One hit stops everything, and nothing is pushed. With no scan,
-#      nothing is published, dry run or not. --words files go to the scan.
+#      are not scanned. One hit stops everything, and nothing is pushed, with ONE exception: a public commit that the scan stops for
+#      its MESSAGE alone (every hit it reports is on the message, as `commit <id> message...`) is made again with a fixed neutral
+#      message (the one line WITHHELD below) in place of the subject, with the same files, parent, author date and bot, and that
+#      commit is scanned in its turn; the internal commit's full id is logged, and the plan says how many messages were withheld.
+#      A hit on a tree, an author or committer, a header, or one that does not say what it hit (a scan that fails with no report) is
+#      never withheld: it stops the publish as before. With no scan, nothing is published, dry run or not. --words files go to the
+#      scan.
 #   4. with --apply, one plain push of the new head to the target's branch. Never a force: a target that moved meanwhile refuses it.
 #
 # The bot identity is GP_PUBLISH_NAME and GP_PUBLISH_EMAIL (default: "GP Publisher" and a users.noreply.github.com address). The
@@ -129,18 +134,44 @@ run publishes it with that subject"
 one_line() { # commit: its message, read back from the object itself, is exactly one line that is not blank
   G cat-file commit "$1" | sed '1,/^$/d' | awk 'NR == 1 { l = $0 } END { exit !(NR == 1 && l ~ /[^[:space:]]/) }'
 }
-subject_lines() { # internal commit, its public subject, tree, date: when %s joined several lines of the message's first paragraph
+# The message that stands in for one the scan stopped: one plain line, with no word of the one it replaces.
+WITHHELD="Update: the message of this commit was withheld"
+withheld=() # the full ids of the internal commits whose messages were withheld
+message_hits_only() { # a scan's report: it has at least one line, and every line is a hit on a commit's message ("commit <id>
+  # message:<line>: <rule>", or "commit <id> message: <rule>"). A line that says anything else (a tree, an author, a header, "... and
+  # N more", the scan's own error) makes it not so.
+  local l any=false
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    [[ $l =~ ^commit\ [0-9a-f]+\ message(:[0-9]+)?:\  ]] || return 1
+    any=true
+  done <<<"$1"
+  $any
+}
+scan_message() { # commit-id, then the scan's own options: scans the commit and prints the report. 0: clean. 3: stopped for its message
+  # alone. 1: stopped for anything else (or the scan did not run).
+  local out rc=0
+  out=$(run_scan commit "$@" 2>&1) || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out"
+  [ "$rc" -ne 0 ] || return 0
+  if message_hits_only "$out"; then return 3; fi
+  return 1
+}
+subject_lines() { # internal commit, its public subject, tree, date: 0 when the scan is clean; 3 when it stopped the message alone: when %s joined several lines of the message's first paragraph
   # with spaces, the scan reads them each as its own line too, so that a rule tied to a line (^, $, a line break) sees them as
   # they were written. What is scanned is still only the public subject: the same text, made the same way, with its line breaks.
   # A subject given by hand is one line: nothing to do.
-  local text lines id
+  local text lines id rc
   given_subject "$1" >/dev/null && return 0
   text=$(G cat-file commit "$1" | sed '1,/^$/d' | awk '!b && /^[[:space:]]*$/ { next } /^[[:space:]]*$/ { exit } { b = 1; sub(/[[:space:]]+$/, ""); print }')
   [[ $text == *$'\n'* ]] || return 0
   lines=$(public_subject "$text") || die "cannot read the subject of $(G rev-parse --short "$1") line by line: not published"
   [ "${lines//$'\n'/ }" = "$2" ] || die "cannot read the subject of $(G rev-parse --short "$1") line by line: not published"
   id=$(make_commit "$3" "" "$lines" "$4")
-  run_scan commit "$id" || die "the scan stopped the publish (the subject of $(G rev-parse --short "$1"), line by line)"
+  rc=0
+  scan_message "$id" || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || die "the scan stopped the publish (the subject of $(G rev-parse --short "$1"), line by line)"
+  return "$rc"
 }
 make_commit() { # tree parent-or-empty subject date: prints the new commit's id
   local args=(-m "$3")
@@ -193,8 +224,24 @@ for c in ${todo[@]+"${todo[@]}"}; do
   new=$(make_commit "$t" "$parent" "$subject" "$date")
   # The scan below reads only this commit, so its message must be one line, however it was built: checked on the made object.
   one_line "$new" || die "the public commit of $(G rev-parse --short "$c") has a message of more than one line: not published"
-  run_scan commit "$new" --public --allow-email "$bot_email" || die "the scan stopped the publish (a public commit)"
-  $first || subject_lines "$c" "$subject" "$t" "$date"
+  stopped=false
+  rc=0
+  scan_message "$new" --public --allow-email "$bot_email" || rc=$?
+  case $rc in 0) ;; 3) stopped=true ;; *) die "the scan stopped the publish (a public commit)" ;; esac
+  if ! $stopped && ! $first; then
+    rc=0
+    subject_lines "$c" "$subject" "$t" "$date" || rc=$?
+    [ "$rc" -eq 0 ] || stopped=true
+  fi
+  if $stopped; then
+    # The scan stopped this commit's message and nothing else: its files are scanned and clean (above), and its author, committer and
+    # headers are the bot's. The commit is made again with the same files and the neutral message, and that one is scanned.
+    $first && die "the scan stopped the publish (the first public commit)"
+    echo "publish: the scan stopped the message of $(G rev-parse "$c"): its public commit has the neutral message instead, and the same files"
+    new=$(make_commit "$t" "$parent" "$WITHHELD" "$date")
+    scan_message "$new" --public --allow-email "$bot_email" || die "the scan stopped the publish (the neutral message of $(G rev-parse --short "$c"))"
+    withheld+=("$(G rev-parse "$c")")
+  fi
   published+=("$new")
   parent=$new
   prev_tree=$t
@@ -204,6 +251,7 @@ done
 # The plan.
 echo "publish: $base_note"
 echo "publish: ${#published[@]} new public commit(s); $skipped internal commit(s) skipped (nothing public changed)"
+if [ "${#withheld[@]}" -gt 0 ]; then echo "publish: ${#withheld[@]} message(s) withheld by the scan (internal commits: ${withheld[*]})"; fi
 for p in ${published[@]+"${published[@]}"}; do echo "  $(G rev-parse --short "$p") $(G log -1 --format=%s "$p")"; done
 if [ ${#published[@]} -eq 0 ]; then echo "publish: nothing to publish"; exit 0; fi
 if ! $apply; then echo "publish: dry run, nothing pushed (--apply pushes)"; exit 0; fi

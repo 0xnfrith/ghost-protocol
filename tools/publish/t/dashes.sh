@@ -5,7 +5,8 @@
 #   1. the tree scan: each dash inside a host and inside a hyphenated word, in file text and in a path; and every dash punctuation
 #      character (Unicode category Pd, as this Python knows it) but `-`, with the four look-alikes, in a file;
 #   2. the commit scan: the same in a public commit's message;
-#   3. the publish, end to end: each dash in a subject, in a public file and in a public path stops it, and the target does not move
+#   3. the publish, end to end: each dash in a public file and in a public path stops it, and the target does not move; each dash in a
+#      subject is withheld (the commit is published with the neutral message and the leak is nowhere)
 #      (a path with any character that is not ASCII is refused by the export already, before the scan: section 1 tests the scan's
 #      reading of paths);
 #   4. clean text with such dashes (a range, a dash between words, a minus sign) still passes, and plain `-` is still found.
@@ -127,7 +128,7 @@ for d in $DASHES; do
   n=$((n + 1))
   printf 'change %s\n' "$n" >src/a.txt
   commit "$R" "Change $(uni "$(host_with "$ch")") (#$n)"
-  stops "a host with a $name in the subject" 'the scan stopped the publish (a public commit)'
+  withheld "3. a host with a $name in the subject" zz
   printf 'see %s\n' "$(uni "$(word_with "$ch")")" >src/a.txt
   commit "$R" "Change a"
   stops "a hyphenated word with a $name in a public file" 'the scan stopped the publish (the files of'

@@ -4,8 +4,9 @@
 #   1. the public commit carries no body and no trailer, only the cut subject, so the scan of it cannot drift from what is published;
 #   2. a body or a trailer (any trailer) with an internal word, which is never published, does not stop a publish; nor does the
 #      internal commit's own author or committer;
-#   3. the same word in the subject, in the public author or in the public committer still stops it; and a rule tied to a line
-#      (^, $, a line break) still sees a subject that git joined from several lines, each line as it was written;
+#   3. the same word in the subject is WITHHELD (the commit is published with the neutral message, the same files and the
+#      leak nowhere), and a rule tied to a line (^, $, a line break) still sees a subject that git joined from several lines, each
+#      line as it was written; the same word in the public author or in the public committer still stops the publish;
 #   4. the one-line check alone: a publish that would build a public message of more than one line is refused, even with a scan
 #      that passes everything.
 # Then the revert proofs: copies of tools/publish with one piece put back the way it would be without it, one at a time; these
@@ -92,11 +93,11 @@ stops() { # label: the publish of the staged-and-committed change stops; then th
 }
 change
 git -C "$R" commit -q -m "Change ${LEAK}q (#16)"
-stops "an internal word in the subject"
+withheld "3. an internal word in the subject" "$LEAK" "$HOST" "$ANC"
 change
 git -C "$R" commit -q -m "Change a
 Co-authored-by: X <x@${HOST}>"
-stops "a trailer with no blank line before it (git makes it part of the subject)"
+withheld "3. a trailer with no blank line before it (git makes it part of the subject)" "$LEAK" "$HOST" "$ANC"
 change
 git -C "$R" commit -q -m "Change a (#17)"
 GP_PUBLISH_NAME="${LEAK} Bot" stops "an internal word in the bot's name (the public author and committer)"
@@ -104,15 +105,15 @@ GP_PUBLISH_NAME="${LEAK} Bot" stops "an internal word in the bot's name (the pub
 change
 git -C "$R" commit -q -m "Change a
 ${ANC}s more (#18)"
-stops "a rule tied to the start of a line, on the subject's second line"
+withheld "3. a rule tied to the start of a line, on the subject's second line" "$LEAK" "$HOST" "$ANC"
 change
 git -C "$R" commit -q -m "Change ${ANC}e
 more"
-stops "a rule tied to the end of a line, on the subject's first line"
+withheld "3. a rule tied to the end of a line, on the subject's first line" "$LEAK" "$HOST" "$ANC"
 change
 git -C "$R" commit -q -m "Change ${ANC}x
 ${ANC}y"
-stops "a rule across a line break in the subject"
+withheld "3. a rule across a line break in the subject" "$LEAK" "$HOST" "$ANC"
 change
 git -C "$R" commit -q -m "Change a ${ANC}s ${ANC}e ${ANC}x ${ANC}y more"
 goes "the same words not at a line's edge (the rules are tied to lines)"
@@ -145,9 +146,9 @@ WHOLE='s/^    subject=\$(subject_of "\$c")$/    subject=$(G log -1 --format=%B "
 printf '#!/bin/sh\nexit 0\n' >"$T/pass-scan"
 chmod +x "$T/pass-scan"
 rm -rf "$T/wide" && cp -R "$PUB" "$T/wide"
-sed -e "$WHOLE" -e '/^  \$first || subject_lines /d' "$PUB/publish" >"$T/wide/publish"
+sed -e "$WHOLE" -e 's/^    subject_lines "\$c" "\$subject" "\$t" "\$date" || rc=\$?$/    :/' "$PUB/publish" >"$T/wide/publish"
 check "4. the copy builds the message from the whole internal message" grep -q 'format=%B' "$T/wide/publish"
-check_not "4. the copy does not scan the subject line by line" grep -q '|| subject_lines ' "$T/wide/publish"
+check_not "4. the copy does not scan the subject line by line" grep -q 'subject_lines "\$c"' "$T/wide/publish"
 change
 git -C "$R" commit -q -m "Wide (#20)" -m "A body with ${LEAK}q." -m "Co-authored-by: X <x@${HOST}>"
 base=$(state)
@@ -180,12 +181,12 @@ if [ -z "${PUBLISH_TREE:-}" ]; then
   mutant "no one-line check of the made commit" publish '/^  one_line "\$new" || die /d'
   mutant "the old check: the message against the subject it was built from" publish \
     's#^  one_line "\$new" || die #  [ "$(G cat-file commit "$new" | sed '"'"'1,/^$/d'"'"')" = "$subject" ] || die #'
-  mutant "no scan of the subject line by line" publish '/^  \$first || subject_lines /d'
+  mutant "no scan of the subject line by line" publish 's/^    subject_lines "\$c" "\$subject" "\$t" "\$date" || rc=\$?$/    :/'
   mutant "the subject's lines scanned joined" publish 's/^  id=\$(make_commit "\$3" "" "\$lines" "\$4")$/  id=$(make_commit "$3" "" "$2" "$4")/'
   mutant "the subject's (#n) kept" scan 's/^    m = END_NUMBER.match(text)$/    m = None/'
   mutant "the old scan of the internal commit's fields" publish \
     's/^    subject=\$(subject_of "\$c")$/&\n    run_scan commit "$c" || die "the scan stopped the publish (the fields)"/'
-  mutant "no scan of the public commit" publish 's/^  run_scan commit "\$new".*$/  :/'
+  mutant "no scan of the public commit" publish 's/^  scan_message "\$new" --public --allow-email "\$bot_email" || rc=\$?$/  :/'
   mutant "the public scan without the message" scan 's/^    scan_text(hits, lambda l: "commit %s message:%d".*$/    pass/'
   mutant "the public scan without the author" scan 's/^    for line in head.split("\\n"):$/    for line in [x for x in head.split("\\n") if not x.startswith("author ")]:/'
   mutant "the public scan without the committer" scan 's/^    for line in head.split("\\n"):$/    for line in [x for x in head.split("\\n") if not x.startswith("committer ")]:/'

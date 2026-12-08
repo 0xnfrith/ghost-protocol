@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The publish with the real scan: a leak seeded in a file, the subject, a path, a key or an evals/ file each stops it, and the
-# target does not move. Everything is local. (A body or a trailer is never published, so it is not scanned: see commit-fields.sh.)
+# The publish with the real scan: a leak seeded in a file, a path, a key or an evals/ file each stops it, and the target does not move;
+# one in the subject is withheld (the neutral message goes out in its place). Everything is local. (A body or a trailer is never published, so it is not scanned: see commit-fields.sh.)
 set -u
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -40,7 +40,10 @@ printf 'see %sxyz\n' "$LEAK" >"$R/src/a.txt"
 stops "an internal word in a file" "Change a (#1)"
 
 printf 'fine\n' >"$R/src/a.txt"
-stops "an internal word in the subject" "Change a for ${LEAK}q"
+# A leak in the subject is not a stop: the scan stops the message, and the publish withholds it (the commit goes out with the neutral
+# message and its own clean files, and the leak is nowhere in the public history or the log).
+commit "$R" "Change a for ${LEAK}q (#7)"
+withheld "an internal word in the subject" "$LEAK" "$HOST"
 
 printf 'k %s\n' "$(printf 'ef%.0s' $(seq 32))" >"$R/src/a.txt"
 stops "a stray key in a file" "Change a"
