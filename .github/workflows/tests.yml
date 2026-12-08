@@ -7,6 +7,8 @@
 # no test reads on purpose). The gates (the secret scan and the tree scan) run on every run; a change that touches nothing else
 # (the docs, say) calls only them. Two test workflows find their tests by name, so a new test or eval needs no change here:
 # tool-tests runs every tools/<name>/test and docker/test, and evals runs evals/ci/run (and passes with a notice where there is none). A change to any file under .github/ calls every one, and so does running this workflow by hand.
+# The evals run on a pull request only when it changes what they read (their row is held to that by .github/tests-to-run.test.mjs),
+# and on every push to main whatever it changed, so that each merge is evaluated.
 # `all-tests` waits for all of them and fails unless the list was made and each test workflow did what the list said: passed when
 # it was called, was skipped when it was not.
 #

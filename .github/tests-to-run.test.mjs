@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "tests-to-run.sh");
@@ -84,20 +84,21 @@ test("a docs-only change calls only the gates (the secret scan and the tree scan
   assert.deepEqual(pullRequest({ "docs/new.md": "new\n" }), ["gates"]);
 });
 
-test("an empty change still calls the gates, and nothing else", () => {
+test("an empty change still calls the gates, and nothing else; a push to main also calls the evals", () => {
   assert.deepEqual(pullRequest({}), ["gates"]);
   const repo = repository();
   try {
     const before = repo.commit(base);
     const after = repo.commit();
-    assert.deepEqual(running(run(repo.dir, "push", before, after)), ["gates"]);
+    assert.deepEqual(running(run(repo.dir, "push", before, after)), ["evals", "gates"]);
+    assert.deepEqual(running(run(repo.dir, "merge_group", before, after)), ["gates"]);
   } finally {
     repo.done();
   }
 });
 
 test("a change to one part calls only the tests that read it, and the gates", () => {
-  assert.deepEqual(pullRequest({ "tools/blackout/blackout.py": "changed\n" }), ["install-test", "blackout-test", "tool-tests", "gates"]);
+  assert.deepEqual(pullRequest({ "tools/blackout/blackout.py": "changed\n" }), ["install-test", "blackout-test", "tool-tests", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "adapters/buzz/index.ts": "changed\n" }), ["install-test", "adapter-tests", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/load-proof": "changed\n" }), ["install-test", "adapter-tests", "rollout-check-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/lib/hook.sh": "changed\n" }), ["install-test", "adapter-tests", "rollout-check-test", "evals", "gates"]);
@@ -120,7 +121,7 @@ test("the tests found by name run for the tools, the image, what the image carri
   assert.deepEqual(pullRequest({ "tools/release/release": "x\n" }), ["install-test", "tool-tests", "gates"]);
   assert.deepEqual(pullRequest({ "tools/publish/test": "x\n" }), ["install-test", "tool-tests", "gates"]);
   assert.deepEqual(pullRequest({ "docker/Dockerfile": "x\n" }), ["tool-tests", "evals", "gates"]);
-  assert.deepEqual(pullRequest({ "docker/test": "x\n" }), ["tool-tests", "evals", "gates"]);
+  assert.deepEqual(pullRequest({ "docker/test": "x\n" }), ["tool-tests", "gates"], "the image's test is not in the image");
   assert.deepEqual(pullRequest({ ".dockerignore": "x\n" }), ["tool-tests", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "LICENSE": "x\n" }), ["tool-tests", "gates"]);
   assert.deepEqual(pullRequest({ "NOTICE": "x\n" }), ["tool-tests", "gates"]);
@@ -218,7 +219,7 @@ test("a change to the hosted guard, its wiring or the owner guard calls tool-tes
   assert.deepEqual(pullRequest({ "hooks/turn-state": "changed\n" }), ["install-test", "rollout-check-test", "evals", "gates"]);
 });
 
-test("the evals run for what the agent runs, and for the evals themselves; not for the docs, the backlog or the tools", () => {
+test("the evals run for what the agent runs, and for the evals themselves; not for the docs, the backlog or the other tools", () => {
   assert.deepEqual(pullRequest({ "evals/run": "x\n" }), ["evals", "gates"]);
   assert.deepEqual(pullRequest({ "evals/ci/run": "x\n" }), ["evals", "gates"]);
   assert.deepEqual(pullRequest({ ".mcp.json": "{}\n" }), ["install-test", "evals", "gates"]);
@@ -226,14 +227,15 @@ test("the evals run for what the agent runs, and for the evals themselves; not f
   assert.deepEqual(pullRequest({ "hooks/time-stamp": "changed\n" }), ["install-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "docs/layout.md": "changed\n" }), ["gates"]);
   assert.deepEqual(pullRequest({ "backlog/schema/validate.mjs": "x\n" }), ["backlog-test", "gates"]);
-  assert.deepEqual(pullRequest({ "tools/blackout/blackout.py": "x\n" }), ["install-test", "blackout-test", "tool-tests", "gates"]);
-  assert.deepEqual(pullRequest({ ".claude-plugin/marketplace.json": "{}\n" }), ["install-test", "gates"]);
+  assert.deepEqual(pullRequest({ "tools/blackout/blackout.py": "x\n" }), ["install-test", "blackout-test", "tool-tests", "evals", "gates"], "the installer installs it for the agent");
+  assert.deepEqual(pullRequest({ "tools/ruleset/ruleset": "x\n" }), ["install-test", "tool-tests", "gates"]);
+  assert.deepEqual(pullRequest({ ".claude-plugin/marketplace.json": "{}\n" }), ["install-test", "evals", "gates"], "the image's plugin is a directory marketplace");
 });
 
 test("the backlog's tests run for the backlog, and for the manifest that declares its settings", () => {
   assert.deepEqual(pullRequest({ "backlog/schema/validate.mjs": "x\n" }), ["backlog-test", "gates"]);
   assert.deepEqual(pullRequest({ "backlog/test/fixtures/profile.json": "{}\n" }), ["backlog-test", "gates"]);
-  assert.deepEqual(pullRequest({ ".claude-plugin/marketplace.json": "{}\n" }), ["install-test", "gates"], "the marketplace file does not call them");
+  assert.deepEqual(pullRequest({ ".claude-plugin/marketplace.json": "{}\n" }), ["install-test", "evals", "gates"], "the marketplace file does not call them");
 });
 
 test("the rollout check's tests run for the tool, and for the hooks they run", () => {
@@ -242,7 +244,7 @@ test("the rollout check's tests run for the tool, and for the hooks they run", (
   assert.deepEqual(pullRequest({ "hooks/turn-state": "changed\n" }), ["install-test", "rollout-check-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/load-proof": "new\n" }), ["install-test", "adapter-tests", "rollout-check-test", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/lib/own-claude.sh": "new\n" }), ["install-test", "adapter-tests", "rollout-check-test", "evals", "gates"]);
-  assert.deepEqual(pullRequest({ "install/test/fixtures/manifests/good-v1.toml": "new\n" }), ["install-test", "adapter-tests", "rollout-check-test", "evals", "gates"]);
+  assert.deepEqual(pullRequest({ "install/test/fixtures/manifests/good-v1.toml": "new\n" }), ["install-test", "adapter-tests", "rollout-check-test", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/time-stamp": "changed\n" }), ["install-test", "evals", "gates"], "a hook it does not read does not call them");
 });
 
@@ -269,7 +271,7 @@ test("any change under .github/ calls every test workflow", () => {
 });
 
 test("a moved file calls the tests of the place it left (no rename detection)", () => {
-  assert.deepEqual(pullRequest({ "docs/blackout.py": "blackout\n" }, ["tools/blackout/blackout.py"]), ["install-test", "blackout-test", "tool-tests", "gates"]);
+  assert.deepEqual(pullRequest({ "docs/blackout.py": "blackout\n" }, ["tools/blackout/blackout.py"]), ["install-test", "blackout-test", "tool-tests", "evals", "gates"]);
 });
 
 test("a path no row names fails, and says which; a path no test reads on purpose does not", () => {
@@ -328,4 +330,244 @@ test("a run by hand calls every test workflow", () => {
   } finally {
     repo.done();
   }
+});
+
+// What the evals read (evals/ci/run): they build the image from the commit's files (docker/Dockerfile) on a VM, sign with the commit's own
+// gp, and talk to the agent the image runs. Derived from the tree and not from a list kept beside it, starting from the entry points:
+//   - evals/, the suite itself;
+//   - the image: docker/Dockerfile, .dockerignore and every source its COPY lines name (COPY . is the whole tree, and what of it the
+//     image runs is found by the references below);
+//   - the plugin, as Claude Code loads it from the image's directory marketplace: .claude-plugin/plugin.json and marketplace.json,
+//     .mcp.json, hooks/hooks.json, and the folders it reads by convention (agents/, commands/, skills/, output-styles/).
+// Then every file those read, and every file those read in turn: a path of the tree written after a variable or a command
+// substitution ($ROOT/x, ${GP_ROOT}/x, "$EVALS"/x, $(dirname "$0")/../x, ${CLAUDE_PLUGIN_ROOT}/x) or after /opt/ghost-protocol/ (where
+// the image keeps the tree), from the repository's root or from the reading file's folder; a quoted relative path ("./x.mjs",
+// "../lib/x"); and a join(...) of quoted names, after GP_ROOT from the root, after anything else from the reading file's folder or
+// its parent. A folder named on its own (not a longer path through it) is read whole.
+// A test is never what the evals read, and is never followed: a file under a test/, t/ or fixtures/ folder, or named *.test.*, outside
+// evals/. A .md file is read (the persona, the agent's prompts) but not followed: what it names is for a person. A file under .github/
+// is left out: a change to one calls every row.
+// WHAT IT CANNOT SEE, because it reads text: a path built in steps (D=evals/ci; cat "$ROOT/$D/run"), a path written with no
+// variable before it (cat hooks/lib/hook.sh, run from the root), and a name put together in code ("hooks/" + name). A brace set
+// ($ROOT/hooks/{a,b}) is seen as its whole folder. A read written one of those ways is added to the evals row by hand, and the test of the unseen spellings below
+// holds this comment true. It sees too much rather than too little: a path in a comment counts as read.
+const NOT_FOLLOWED = /\.md$/;
+const isTestFile = (file) => !file.startsWith("evals/") && /(^|\/)(test|t|fixtures)(\/|$)|\.test\./.test(file);
+const PLUGIN_ENTRIES = [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".mcp.json", "hooks/hooks.json"];
+const PLUGIN_FOLDERS = ["agents/", "commands/", "skills/", "output-styles/"];
+const deriveEvalsReads = (tree, read) => {
+  const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const files = new Set(tree);
+  const folders = new Set(tree.flatMap((file) => file.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))));
+  const reads = new Set();
+  const queue = [];
+  const add = (path) => {
+    for (const file of files.has(path) ? [path] : tree.filter((f) => f.startsWith(`${path}/`))) {
+      if (reads.has(file) || isTestFile(file) || file.startsWith(".github/")) continue;
+      reads.add(file);
+      queue.push(file);
+    }
+  };
+  for (const file of tree) {
+    if (file.startsWith("evals/") || ["docker/Dockerfile", ".dockerignore", ...PLUGIN_ENTRIES].includes(file) || PLUGIN_FOLDERS.some((d) => file.startsWith(d))) add(file);
+  }
+  const anchor = String.raw`(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?/|\)"?/|/opt/ghost-protocol/)`;
+  const end = (path) => (folders.has(path) ? String.raw`/?(?![A-Za-z0-9_./-])` : String.raw`(?![A-Za-z0-9_-]|\.[A-Za-z0-9])`);
+  while (queue.length > 0) {
+    const file = queue.shift();
+    const text = read(file);
+    if (text === null || text.includes("\0") || NOT_FOLLOWED.test(file)) continue;
+    const here = posix.dirname(file);
+    if (file === "docker/Dockerfile") {
+      for (const line of text.matchAll(/^COPY\s+(?!--from)(.+)$/gm)) {
+        for (const source of line[1].trim().split(/\s+/).slice(0, -1)) if (source !== ".") add(posix.normalize(source));
+      }
+    }
+    for (const call of text.matchAll(/join\(\s*([A-Za-z_.$]+)\s*((?:,\s*["'][^"'\n]+["']\s*)+)\)/g)) {
+      const names = [...call[2].matchAll(/["']([^"'\n]+)["']/g)].map((m) => m[1]);
+      const at = call[1] === "GP_ROOT" ? [posix.join(...names)] : [posix.join(here, ...names), posix.join(here, "..", ...names)];
+      for (const path of at) if (files.has(path) || folders.has(path)) add(path);
+    }
+    for (const path of [...files, ...folders]) {
+      if (reads.has(path)) continue;
+      const fromHere = posix.relative(here, path);
+      const spellings = [`${anchor}${escaped(path)}`, `${anchor}${escaped(fromHere)}`, `["'\`]${escaped(fromHere.startsWith("..") ? fromHere : `./${fromHere}`)}`];
+      if (new RegExp(`(?:${spellings.join("|")})${end(path)}`).test(text)) add(path);
+    }
+  }
+  return [...reads].sort();
+};
+
+const root = join(dirname(script), "..");
+const trackedFiles = () => {
+  const result = spawnSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.split("\0").filter(Boolean);
+};
+const evalsReads = (tree = trackedFiles()) =>
+  deriveEvalsReads(tree, (file) => {
+    try {
+      return readFileSync(join(root, file), "utf8");
+    } catch {
+      return null;
+    }
+  });
+
+test("the derivation of what the evals read follows every spelling it names, and its comment names the spellings it cannot see", () => {
+  const tree = [".github/w.yml", "evals/run", "hooks/hooks.json", "hooks/a", "hooks/lib/x.sh", "hooks/lib/y.sh", "persona/p.md", "persona/q.md", "src/m.mjs", "src/n.mjs", "src/test/m.test.mjs", "src/o.test.mjs", "docs/d.md", "tools/t/run", "tools/u", "docker/Dockerfile", "docker/gp/g.mjs", "docker/gp/test/g.test.mjs", "README.md"];
+  const derive = (texts) => deriveEvalsReads(tree, (file) => texts[file] ?? "");
+  const only = ["docker/Dockerfile", "evals/run", "hooks/hooks.json"];
+  const plus = (...files) => [...only, ...files].sort();
+  assert.deepEqual(derive({}), only, "the entry points alone");
+  for (const spelling of ['"$ROOT/hooks/a"', '"${ROOT}/hooks/a"', '"$ROOT"/hooks/a', "$REPO/hooks/a", "${CLAUDE_PLUGIN_ROOT}/hooks/a", "/opt/ghost-protocol/hooks/a", '"$(dirname "$0")/../hooks/a"', '"$EVALS/../hooks/a"']) {
+    assert.deepEqual(derive({ "evals/run": spelling }), plus("hooks/a"), spelling);
+  }
+  assert.deepEqual(derive({ "hooks/hooks.json": '{"command": "${CLAUDE_PLUGIN_ROOT}/hooks/a"}', "hooks/a": '. "$(dirname "$0")/lib/x.sh"' }), plus("hooks/a", "hooks/lib/x.sh"), "followed in turn, from the reading file's folder");
+  assert.deepEqual(derive({ "evals/run": "$ROOT/src/m.mjs", "src/m.mjs": 'import { n } from "./n.mjs";' }), plus("src/m.mjs", "src/n.mjs"), "a relative import");
+  assert.deepEqual(derive({ "evals/run": "$ROOT/src/m.mjs", "src/m.mjs": 'readFileSync(join(GP_ROOT, "persona", "p.md"))' }), plus("src/m.mjs", "persona/p.md"), "a join after GP_ROOT");
+  assert.deepEqual(derive({ "evals/run": "$ROOT/src/m.mjs", "src/m.mjs": 'readFileSync(join(here, "..", "persona", "q.md"))' }), plus("src/m.mjs", "persona/q.md"), "a join from the file's folder");
+  assert.deepEqual(derive({ "evals/run": "$ROOT/src/m.mjs", "src/m.mjs": 'readFileSync(join(dir, "p.md"))' }), plus("src/m.mjs"), "a join after another folder, of a name that is not beside the file, is not read");
+  assert.deepEqual(derive({ "evals/run": '"$ROOT/hooks/a" "$ROOT/.github/w.yml"' }), plus("hooks/a"), "nothing under .github/");
+  assert.deepEqual(derive({ "evals/run": '"$ROOT/hooks/lib"' }), plus("hooks/lib/x.sh", "hooks/lib/y.sh"), "a folder named on its own is read whole");
+  assert.deepEqual(derive({ "evals/run": '"$ROOT/hooks/lib/"' }), plus("hooks/lib/x.sh", "hooks/lib/y.sh"), "and with its /");
+  assert.deepEqual(derive({ "evals/run": '"$ROOT/src"' }), plus("src/m.mjs", "src/n.mjs"), "a test in a folder read whole is not read");
+  assert.deepEqual(derive({ "evals/run": '"$ROOT/src/o.test.mjs" "$ROOT/tools/t/run"' }), only, "nor a test named by its path");
+  assert.deepEqual(derive({ "docker/Dockerfile": "COPY docker/gp /opt/gp\nCOPY . /opt/ghost-protocol\nCOPY --from=build /out/ /opt/x/" }), plus("docker/gp/g.mjs"), "a COPY source; COPY . alone adds nothing");
+  assert.deepEqual(derive({ "evals/run": "$ROOT/persona/p.md", "persona/p.md": "see $ROOT/docs/d.md" }), plus("persona/p.md"), "a .md file is read, not followed");
+  assert.deepEqual(derive({ "evals/run": '"$ROOT/hooks/a.bak" "$ROOT/tools/uv"' }), only, "a name that only starts a longer one is not read");
+  // What it cannot see, as its comment says: a path built in steps, a path with no variable before it, a name put together in code.
+  assert.deepEqual(derive({ "evals/run": 'cat "$ROOT"/hooks/lib/{x,y}.sh' }), plus("hooks/lib/x.sh", "hooks/lib/y.sh"), "a brace set reads its whole folder");
+  for (const unseen of ['D=hooks/lib; cat "$ROOT/$D/x.sh"', "cat hooks/a", 'readFileSync("hooks/" + name)']) {
+    assert.deepEqual(derive({ "evals/run": unseen }), only, `${unseen}: written down as unseen, so the row is kept by hand for it`);
+  }
+});
+
+test("the evals row names exactly what the evals read: a change to one of those files calls the evals, and a change to any other file does not", () => {
+  const tree = trackedFiles();
+  const reads = evalsReads(tree);
+  // The derivation must not come back short: these are files the evals read today, through each kind of reference.
+  for (const known of ["evals/ci/run", "evals/scenarios/hello-attested.sh", "docker/Dockerfile", "docker/entrypoint.sh", "docker/gp/gp.mjs", "docker/gp/attest.mjs", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".mcp.json", "adapters/buzz/src/launch.mjs", "adapters/buzz/package-lock.json", "hooks/hooks.json", "hooks/buzz-rules", "hooks/lib/hook.sh", "persona/agent.md", "persona/buzz-rules.md", "agents/blackout.md", "install/service/start", "install/lib/common.sh", "install/pins.env"]) {
+    assert.ok(reads.includes(known), `${known} is not among the files the evals read, as derived: ${reads.length} files`);
+  }
+  assert.ok(reads.length >= 150, `only ${reads.length} files derived`);
+  for (const file of reads) assert.ok(!isTestFile(file) && !file.startsWith(".github/"), `${file} is a test or under .github/`);
+  const others = tree.filter((file) => !reads.includes(file) && !file.startsWith(".github/"));
+  const repo = repository();
+  try {
+    let before = repo.commit(Object.fromEntries(tree.filter((file) => !file.startsWith(".github/")).map((file) => [file, "x\n"])));
+    // Every other file at once: the row calls the evals for none of them (a change that calls a row for one file calls it for all).
+    const after = repo.commit(Object.fromEntries(others.map((file) => [file, "changed\n"])));
+    const result = run(repo.dir, "pull_request", before, after);
+    assert.equal(result.status, 0, result.log);
+    assert.equal(result.outputs.evals, "false", `the evals row names a file the evals do not read: ${result.log.match(/^evals: .*$/m)?.[0]}`);
+    before = after;
+    // One commit for each file the evals read, so that a file the row misses is not hidden by another that it names.
+    const missed = [];
+    for (const [n, file] of reads.entries()) {
+      const next = repo.commit({ [file]: `changed ${n}\n` });
+      const one = run(repo.dir, "pull_request", before, next);
+      if (one.status !== 0 || one.outputs.evals !== "true") missed.push(file);
+      before = next;
+    }
+    assert.deepEqual(missed, [], `the evals read ${missed.length} file(s) that a change does not call them for: add each path to the evals row of .github/tests-to-run.sh`);
+  } finally {
+    repo.done();
+  }
+});
+
+test("a change to tests alone does not call the evals", () => {
+  assert.deepEqual(pullRequest({ "adapters/buzz/test/reply.test.mjs": "x\n" }), ["install-test", "adapter-tests", "gates"]);
+  assert.deepEqual(pullRequest({ "install/test/install.test.sh": "x\n" }), ["install-test", "gates"]);
+  assert.deepEqual(pullRequest({ "docker/gp/test/gp.test.mjs": "x\n" }), ["tool-tests", "gates"]);
+  assert.deepEqual(pullRequest({ "tools/release/t/quickstart.sh": "x\n" }), ["install-test", "tool-tests", "gates"]);
+  // The tests of the evals themselves are part of the suite: evals/ci/run runs evals/test first.
+  assert.deepEqual(pullRequest({ "evals/test": "x\n" }), ["evals", "gates"]);
+});
+
+test("a path that starts with ! takes a file or a folder back out of its row, and only of its row", () => {
+  // adapters/buzz/ is in the evals row with !adapters/buzz/test/ taken out; the adapter's own row still names it.
+  assert.deepEqual(pullRequest({ "adapters/buzz/src/x.mjs": "x\n" }), ["install-test", "adapter-tests", "evals", "gates"]);
+  assert.deepEqual(pullRequest({ "adapters/buzz/test/x.mjs": "x\n" }), ["install-test", "adapter-tests", "gates"]);
+  assert.deepEqual(pullRequest({ "adapters/buzz/testing/x.mjs": "x\n" }), ["install-test", "adapter-tests", "evals", "gates"], "a folder is taken out by its own name, not as a prefix");
+  assert.deepEqual(pullRequest({ "docker/test": "x\n", "docker/folders/get-scripts.test.mjs": "x\n" }), ["tool-tests", "gates"], "a file taken out");
+  assert.deepEqual(pullRequest({ "docker/tests.md": "x\n" }), ["tool-tests", "evals", "gates"], "a file is taken out as itself, not as a prefix of another name");
+  assert.deepEqual(pullRequest({ "docker/test": "x\n", "docker/entrypoint.sh": "x\n" }), ["tool-tests", "evals", "gates"]);
+  // A file that only a ! path names is named by no row.
+  const repo = repository();
+  try {
+    const before = repo.commit(base);
+    const after = repo.commit({ "install/test/x.sh": "x\n" });
+    const rows = run(repo.dir, "pull_request", before, after);
+    assert.equal(rows.status, 0, "install-test still names install/");
+  } finally {
+    repo.done();
+  }
+});
+
+test("a push to main calls the evals whatever it changed, and says why; a pull request and a merge group call them only for what they read", () => {
+  const repo = repository();
+  try {
+    const before = repo.commit(base);
+    const docs = repo.commit({ "docs/layout.md": "changed\n" });
+    const pushed = run(repo.dir, "push", before, docs);
+    assert.deepEqual(running(pushed), ["evals", "gates"]);
+    assert.match(pushed.log, /^evals: true \(a push to main runs it whatever changed\)$/m);
+    assert.deepEqual(running(run(repo.dir, "pull_request", before, docs)), ["gates"]);
+    assert.deepEqual(running(run(repo.dir, "merge_group", before, docs)), ["gates"]);
+    const adapter = repo.commit({ "adapters/buzz/index.ts": "changed again\n" });
+    const named = run(repo.dir, "push", docs, adapter);
+    assert.deepEqual(running(named), ["install-test", "adapter-tests", "evals", "gates"]);
+    assert.match(named.log, /^evals: true \(adapters\/buzz\/index\.ts\)$/m, "a push that changes what the evals read names that file");
+    assert.match(pushed.log, /^install-test: false$/m, "only the evals run on every push");
+  } finally {
+    repo.done();
+  }
+});
+
+// The script of `all-tests` in tests.yml, run as the job runs it, with the `needs` it would get. A skipped evals job passes only
+// when `changes` said the evals do not apply; merge-by-policy reads only all-tests (.github/required-checks), so this is its rule too.
+const allTests = (needs) => {
+  const text = readFileSync(join(root, ".github/workflows/tests.yml"), "utf8");
+  const job = text.slice(text.indexOf("\n  all-tests:\n"));
+  const block = job.slice(job.indexOf("        run: |\n") + "        run: |\n".length).split("\n");
+  const lines = [];
+  for (const line of block) {
+    if (line !== "" && !line.startsWith("          ")) break;
+    lines.push(line.slice(10));
+  }
+  assert.ok(lines.length > 10, "the script of all-tests was not found in tests.yml");
+  const summary = join(mkdtempSync(join(tmpdir(), "all-tests-")), "summary");
+  const result = spawnSync("bash", ["-c", lines.join("\n")], { encoding: "utf8", env: { PATH: process.env.PATH, NEEDS: JSON.stringify(needs), GITHUB_STEP_SUMMARY: summary } });
+  rmSync(dirname(summary), { recursive: true, force: true });
+  return { status: result.status, log: result.stdout + result.stderr };
+};
+const needs = (called, results) => ({
+  changes: { result: "success", outputs: { rows: ROWS.join(" "), ...Object.fromEntries(ROWS.map((name) => [name, called[name] ?? "false"])) } },
+  ...Object.fromEntries(ROWS.map((name) => [name, { result: results[name] ?? ((called[name] ?? "false") === "true" ? "success" : "skipped") }])),
+});
+
+test("all-tests passes a skipped evals job only when the change did not call the evals", () => {
+  const passed = allTests(needs({ gates: "true" }, {}));
+  assert.equal(passed.status, 0, passed.log);
+  assert.match(passed.log, /^evals: called false, skipped$/m);
+  const ran = allTests(needs({ gates: "true", evals: "true" }, {}));
+  assert.equal(ran.status, 0, ran.log);
+  for (const [evals, result, error] of [
+    ["true", "skipped", "evals: called true, skipped"],
+    ["true", "failure", "evals: called true, failure"],
+    ["true", "cancelled", "evals: called true, cancelled"],
+    ["false", "success", "evals: called false, success"],
+    ["false", "failure", "evals: called false, failure"],
+  ]) {
+    const failed = allTests(needs({ gates: "true", evals }, { evals: result }));
+    assert.equal(failed.status, 1, `${evals}, ${result}: ${failed.log}`);
+    assert.match(failed.log, new RegExp(`^::error::${error}$`, "m"));
+  }
+  const noChanges = needs({ gates: "true" }, {});
+  noChanges.changes.result = "failure";
+  const unknown = allTests(noChanges);
+  assert.equal(unknown.status, 1, "a skipped evals job never passes when the selection itself failed");
+  assert.match(unknown.log, /Working out which tests apply failed/);
+  const required = readFileSync(join(root, ".github/required-checks"), "utf8").split("\n").filter((line) => line && !line.startsWith("#"));
+  assert.deepEqual(required, ["15368 all-tests"], "merge-by-policy and the ruleset read all-tests alone");
 });

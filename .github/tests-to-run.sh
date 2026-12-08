@@ -4,7 +4,7 @@
 #
 # Reads EVENT (the event's name), BASE and HEAD (commits) from the environment:
 #   pull_request   the files GitHub lists as changed: `git diff BASE...HEAD`, from their merge base
-#   push           `git diff BASE HEAD`, the commit before the push and the commit pushed
+#   push           `git diff BASE HEAD`, the commit before the push and the commit pushed; the rows in `on_main` run on every push
 #   merge_group    `git diff BASE HEAD`, the group's base and the group's commit
 #   anything else  (a run by hand) every test workflow
 # A change to any file under .github/ calls every test workflow: this script decides what runs, and install-test checks the workflows
@@ -16,7 +16,8 @@
 set -euo pipefail
 
 # The test workflows: the output (and job) name in tests.yml, then the paths whose changes call it. A path ending in / is a folder,
-# any other path is one file, and * calls the row on every run, whatever changed (an empty change too).
+# any other path is one file, and * calls the row on every run, whatever changed (an empty change too). A path that starts with !
+# takes a folder or a file back out of that row's paths: a file under it does not call the row (another row may still name it).
 #   install-test   the installer, the hooks, the adapter's hooks, the tools, the plugin's commands (bin/), the status line and the
 #                  plugin; its tests read README.md and .claude-plugin/, copy the whole tracked tree into the repositories they
 #                  install from, and commit to that copy's VOCABULARY.md (keyservice.test.sh)
@@ -31,8 +32,14 @@ set -euo pipefail
 #                  (tools/release/t/quickstart.sh reads the docs, the docker/ files, the hosted guard and the hooks' wiring it greps, the
 #                  installer's key service files and pins; tests-to-run.test.mjs derives the files it reads from the script and holds that
 #                  this row names every one, so a file the script starts reading fails there until its path is added here)
-#   evals          the evals of a real agent (evals/ci/run): what the agent runs, the adapter, the hooks, the installer, the
-#                  image, the plugin manifest and its MCP settings, and the persona, and the evals themselves
+#   evals          the evals of a real agent (evals/ci/run), which build the image from the commit and talk to the agent it runs:
+#                  the image (docker/, but not its tests), the plugin (.claude-plugin/, .mcp.json, hooks/, agents/, bin/), the Buzz
+#                  adapter and its prompts (adapters/buzz/, but not its tests), the installer's parts that the image and the agent's
+#                  start run (install/, but not its tests), the status line, the persona and the four tools the hooks and the
+#                  installer run, and the evals themselves (evals/). No test, doc or other tool calls it. tests-to-run.test.mjs
+#                  derives what the evals read from the image's and the plugin's entry points and holds this row to exactly that,
+#                  so a file the evals start reading fails there until it is named here, and so does a path here they no longer read.
+#                  It also runs on every push to main (`on_main`), whatever the push changed: each merge is evaluated.
 #   gates          the secret scan of every commit, and the scan of the tree for internal names, stray keys and email addresses:
 #                  a change anywhere can add either, so every run calls them
 rows=(
@@ -42,9 +49,12 @@ rows=(
   "rollout-check-test  tools/rollout-check/ hooks/session-id hooks/turn-state hooks/load-proof hooks/lib/ install/lib/ install/test/fixtures/manifests/"
   "backlog-test   backlog/ .claude-plugin/plugin.json"
   "tool-tests     tools/ docker/ .dockerignore LICENSE NOTICE persona/ AGENTS.md README.md docs/quick-start.md docs/hosted.md hooks/hooks.json adapters/buzz/hooks/hosted-guard adapters/buzz/hooks/hosted-guard.mjs adapters/buzz/hooks/destructive-deny.py adapters/buzz/src/github-review.mjs adapters/buzz/src/owner-guard.mjs install/keyservice/setup install/lib/instance.sh install/lib/keyservice.sh install/pins.env install/service/"
-  "evals          adapters/ bin/ hooks/ install/ docker/ .dockerignore .claude-plugin/plugin.json .mcp.json persona/ evals/"
+  "evals          .claude-plugin/ .mcp.json hooks/ agents/ bin/ statusline/ adapters/buzz/ !adapters/buzz/test/ docker/ .dockerignore !docker/test !docker/gp/test/ !docker/folders/get-scripts.test.mjs install/ !install/test/ persona/agent.md persona/agent-workspace.md persona/buzz-rules.md tools/attach/gp-attach tools/automode/watch tools/blackout/blackout.py tools/memory-size/memory-size evals/"
   "gates          *"
 )
+# The rows that a push to main calls whatever it changed: the evals, so that each merge is evaluated on main even when the pull
+# request's own change did not call them (evals/ci/run runs one scenario on a push).
+on_main=(evals)
 # The paths that no test reads, on purpose (the gates still scan them):
 #   docs/  the specs, read by people (except docs/quick-start.md and docs/hosted.md, read by tools/release/t/quickstart.sh)
 untested=(docs/)
@@ -62,6 +72,20 @@ under() {
     */) [[ $1 == "$2"* ]] ;;
     *) [ "$1" = "$2" ] ;;
   esac
+}
+# Whether file $1 is named by the paths after it, the paths of one row: under one of them, and under none that starts with !.
+# * is left out here: it calls a row on every run, it does not name a file.
+named() {
+  local file=$1 path hit=false
+  shift
+  for path in "$@"; do
+    case $path in
+      '*') ;;
+      '!'*) if under "$file" "${path#!}"; then return 1; fi ;;
+      *) if under "$file" "$path"; then hit=true; fi ;;
+    esac
+  done
+  $hit
 }
 
 everything=""
@@ -110,9 +134,7 @@ for file in "${kept[@]}"; do
   known=false
   for row in "${rows[@]}"; do
     read -r -a fields <<<"$row"
-    for path in "${fields[@]:1}"; do
-      if [ "$path" != '*' ] && under "$file" "$path"; then known=true; fi
-    done
+    if named "$file" "${fields[@]:1}"; then known=true; fi
   done
   for path in "${untested[@]}"; do if under "$file" "$path"; then known=true; fi; done
   $known || missing+=("$file")
@@ -149,15 +171,17 @@ for row in "${rows[@]}"; do
     run=true
     why="every run"
   else
-    for path in "${fields[@]:1}"; do
-      for file in "${files[@]}"; do
-        if under "$file" "$path"; then
-          run=true
-          why=$(shown "$file")
-          break 2
-        fi
-      done
+    for file in "${files[@]}"; do
+      if named "$file" "${fields[@]:1}"; then
+        run=true
+        why=$(shown "$file")
+        break
+      fi
     done
+    if ! $run && [ "${EVENT:-}" = push ] && [[ " ${on_main[*]} " == *" $name "* ]]; then
+      run=true
+      why="a push to main runs it whatever changed"
+    fi
   fi
   out+="$name=$run"$'\n'
   echo "| $name | $run | $why |" >>"$summary"

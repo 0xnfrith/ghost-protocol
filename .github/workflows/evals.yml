@@ -15,7 +15,8 @@ name: evals
 on:
   # Called by tests.yml, which runs on every pull request to main, every push
   # to main and every merge group, and calls this workflow when a path in its
-  # row of .github/tests-to-run.sh changes (or anything under .github/). Its
+  # row of .github/tests-to-run.sh changes (or anything under .github/), and
+  # on every push to main whatever it changed (each merge is evaluated). Its
   # `all-tests` check is the one that is required. Run by hand from the
   # Actions tab with workflow_dispatch.
   workflow_call:
