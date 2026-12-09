@@ -121,6 +121,27 @@ check_has "the notes list what changed" "- A later change" "$(cat "$T/out/releas
 check_has "agree ran at the end and passed" "all that was given agree" "$out"
 check_not "no GitHub release was made" "gh release" "$calls"
 
+# The bump's notes (tools/release/notes.md) are "What changed" when their first line is this tag's; else the log is.
+notes_at_tag() { # <notes text>: commit it, and move the tag onto that commit
+  mkdir -p tools/release && printf '%s\n' "$1" >tools/release/notes.md
+  git add tools/release/notes.md && git commit -q -m "Bump with notes"
+  git tag -f -a "v$STUB_VERSION" -m "Release v$STUB_VERSION" >/dev/null
+}
+world 1.2.3
+notes_at_tag $'# v1.2.3\n\n- tools: the first change\n- docs: the second (in v1.2.2)'
+GP_RELEASE_LOGIN=0 GP_RELEASE_GITHUB=0 run
+notes=$(cat "$T/out/release-notes.md")
+check_eq "notes of this tag: exit 0" "$rc" "0"
+check_has "notes of this tag: its lines are what changed" $'## What changed\n\n- tools: the first change\n- docs: the second (in v1.2.2)' "$notes"
+check_not "notes of this tag: not the log" "- A later change" "$notes"
+check_not "notes of this tag: not their heading line" "# v1.2.3" "$notes"
+world 1.2.3
+notes_at_tag $'# v1.2.2\n\n- an older release\'s line'
+GP_RELEASE_LOGIN=0 GP_RELEASE_GITHUB=0 run
+notes=$(cat "$T/out/release-notes.md")
+check_has "notes of another tag: the log is what changed" "- A later change" "$notes"
+check_not "notes of another tag: not used" "an older release" "$notes"
+
 # Sign-in and the GitHub release: the token goes by stdin and never into a command line; the release is a pre-release.
 world 1.2.3
 run

@@ -207,8 +207,13 @@ done || true)
   echo
   echo "## What changed${prev:+ since $prev}"
   echo
-  if [ -n "$prev" ]; then range="$prev..$commit"; else range=$commit; fi
-  git log --no-merges --format='- %s' -n 100 "$range"
+  # The bump's notes (tools/release/ci/bump) when they are this tag's: their first line is "# <tag>". Else the log.
+  if notes=$(git show "$commit:tools/release/notes.md" 2>/dev/null) && [ "$(head -n1 <<<"$notes")" = "# $tag" ]; then
+    tail -n +2 <<<"$notes" | sed '/./,$!d'
+  else
+    if [ -n "$prev" ]; then range="$prev..$commit"; else range=$commit; fi
+    git log --no-merges --format='- %s' -n 100 "$range"
+  fi
 } >"$out/release-notes.md"
 
 # 6. Everything agrees.

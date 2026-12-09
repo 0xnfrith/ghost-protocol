@@ -1,6 +1,6 @@
 # The tag workflow: when the Tests run of a push to main has passed, it runs tools/release/ci/tag, which cuts v<version> on that
 # commit if it changes the version in .claude-plugin/plugin.json, once every check and status on the commit is green, and starts the
-# release workflow on the tag. Deciding to release stays a person's: the version change merged to main is that decision.
+# release workflow on the tag. The version change merged to main is the decision to release; release-bump.yml opens it.
 #
 # Only a push to main of this repository tags: not a pull request's run, not a fork's, not a failed run. It runs in a public
 # repository only, so the private source it is published from never tags.

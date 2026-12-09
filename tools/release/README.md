@@ -15,9 +15,22 @@ Run it from a clone of the repository that is released. It refuses unless:
 
 `--commit <sha>` releases an older commit of `main` (the tag must then be that commit's version). `--wait <seconds>` reads the checks again (every `GP_RELEASE_POLL` seconds, 20 by default) while nothing has failed and some are still running, for up to that long. `--ignore-check <name>` leaves out GitHub Actions' check runs of that name (not a required one). The push is plain, never forced; a push the remote refuses exits 3. Tests: `tools/release/test`, in temporary repositories with a stand-in `gh`.
 
+## The bump workflow: every merge of shipped code becomes a release
+
+`.github/workflows/release-bump.yml` runs `tools/release/ci/bump` on every push to `main` of the private source (never on the public copy, and only where the merge App is set up). Nobody chooses when to release:
+
+1. **What is pending.** The step reads `main` as it is now: the commits of its first-parent history after the last version change (a commit whose `plugin.json` version differs from its first parent's) that change a file `tools/release/no-bump` does not name. That list names docs, tests and the paths that are never published; anything it does not name makes a release, so a mistake there releases rather than holds back. CI changes (`.github/workflows/`) make a release. Nothing pending, nothing happens. This first step has no credential.
+2. **No loop.** The bump's own merge is a version change, so it is never pending, and it opens no other bump.
+3. **The version.** A patch, once per release, however many merges it holds. A label `release:minor` or `release:major` on a pending merge's pull request raises it; the highest wins. A version on `main` that is not `x.y.z` is refused: set the next one by hand.
+4. **The pull request.** One commit on `main`'s tip, by "GP Publisher": `plugin.json`'s version line and `tools/release/notes.md`, the release's notes, one line per pending merge (its title, without its number or a hold's reason). Before it is pushed, `main` is read again, and a commit that would change anything else against it (`main` moved during the run, say) is refused, red, with nothing pushed. It goes to the one branch `release/next`, forced with a lease on the head read before the push, and the pull request from that branch is edited, or opened when none is open. A later merge updates it: the same version, one more line in the notes.
+5. **Merges close together.** One run at a time, never cancelled, and each run reads `main` as it is then, so a run GitHub drops from the queue loses nothing. A merge that lands after the bump's last update and before its merge goes out in that release, and the next bump's notes name it, with the version it went out in.
+6. **The merge.** The bump pull request merges by policy (`merge-by-policy.yml`) once its checks pass, with no approval: it changes nothing under `.github/`. Its merge is published, and the tag workflow below tags it.
+
+The credential is the merge App's: the same App, key (`MERGE_APP_PRIVATE_KEY`, in the `merge-by-policy` environment, which deploys from `main` only) and permissions as the merge. Its token is minted only when a release is pending, for this repository alone, with `contents: write` (the branch) and `pull-requests: write` (the pull request), and ends with the job. A pull request opened with the run's own token would start no workflow, and could never go green. Tests: `tools/release/t/bump.sh`.
+
 ## The tag workflow: a version change on main tags itself
 
-`.github/workflows/release-tag.yml` runs `tools/release/ci/tag` when the Tests run of a push to `main` has passed. Deciding to release stays a person's: it is the pull request that changes the version in `.claude-plugin/plugin.json`. Once it is merged and published, the tag follows with no step by hand:
+`.github/workflows/release-tag.yml` runs `tools/release/ci/tag` when the Tests run of a push to `main` has passed. The pull request that changes the version in `.claude-plugin/plugin.json` is the decision to release, and the bump workflow above opens it. Once it is merged and published, the tag follows with no step by hand:
 
 1. The job runs only for a Tests run that was a push (not a pull request, a merge group or a run by hand), on `main`, of this repository (not a fork), that passed, and only in a public repository: the private source this one is published from never tags.
 2. `ci/tag` reads the commit's `plugin.json`. A commit whose version is the same as its first parent's is not a version change, and nothing happens. Nor when `v<version>` is already there: a tag is never moved or used again.
@@ -43,7 +56,7 @@ tools/release/agree --tag v1.2.3 --image-version 1.2.3 --image-digest sha256:<64
 2. registers arm64 emulation if the machine has none (an enabled aarch64 entry with the `F` flag in `/proc/sys/fs/binfmt_misc`), with Docker's own route: `docker run --privileged tonistiigi/binfmt --install arm64`, the image pinned by digest;
 3. builds `linux/amd64` and `linux/arm64` in one buildx build from `docker/Dockerfile` and pushes `<registry>/<owner>/<name>:pre-<version>`. Not `:<version>`: that tag is added when the release is promoted (see "Ours first" below). An image already at either tag is kept, never rebuilt;
 4. checks that both platforms are in the pushed image, and starts `gp` and `claude` in each (the arm64 one under emulation);
-5. fills the image and its digest into `get.sh` and `get.ps1`, writes `SHA256SUMS` and `release-notes.md` (all in `release-out/`);
+5. fills the image and its digest into `get.sh` and `get.ps1`, writes `SHA256SUMS` and `release-notes.md` (all in `release-out/`). Its "What changed" is `tools/release/notes.md` when that file's first line is `# <tag>` (the bump's notes), and the log since the previous tag otherwise;
 6. runs `agree` again, now with the image's label and digest and the two filled files;
 7. makes the GitHub release as a pre-release with those three files (or replaces the files and notes of one that exists and is still a pre-release; a promoted one is left as it is). The release workflow's check job then runs the release check, and promotes it when the check is clean (see "Ours first" below).
 

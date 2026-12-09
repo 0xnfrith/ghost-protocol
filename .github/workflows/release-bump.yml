@@ -1,0 +1,76 @@
+# The bump workflow: on every push to main of the private source, tools/release/ci/bump opens the version-bump pull request, or
+# updates the one that is open, when what merged since the last release changes something tools/release/no-bump does not name. That
+# pull request changes only .claude-plugin/plugin.json's version and tools/release/notes.md, merges by policy once its checks pass,
+# and its merge is published; release-tag.yml then tags it on the public copy, and release.yml releases, checks and promotes it.
+# So every merge of shipped code becomes a release, with no one choosing when. The bump's own merge is a version change, which
+# ci/bump never counts as pending: it opens no other bump.
+#
+# It runs only in a private repository (the public copy is tagged, never bumped), and only where the merge App is set up.
+#
+# The credential is the merge App's (the same App, key and environment as merge-by-policy.yml; no new grant). The job first reads
+# main with no credential (plan); only when a release is pending is the App's token minted, for this repository alone, with the two
+# permissions the step uses: contents: write (the bump branch) and pull-requests: write (open or edit the pull request). It is
+# revoked when the job ends and is never printed. A pull request opened with the run's own token would start no workflow, so it
+# could never go green: the App's starts the Tests workflow like anyone's.
+#
+# One run at a time, never cancelled: each run reads main as it is then, so a run GitHub drops from the queue loses nothing.
+# Tests: tools/release/t/bump.sh. Never write a ${{ }} expression inside `run:`: values reach the shell only through env.
+name: release-bump
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-bump
+  cancel-in-progress: false
+
+jobs:
+  release-bump:
+    if: >-
+      vars.MERGE_APP_CLIENT_ID != '' &&
+      github.event.repository.private == true &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: merge-by-policy
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: tools/release/ci/bump, plan
+        id: plan
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GP_BUMP_MODE: plan
+        run: |
+          set -euo pipefail
+          if [ ! -x tools/release/ci/bump ]; then
+            echo "::notice title=No bump::No executable tools/release/ci/bump in this tree."
+            echo "pending=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          exec ./tools/release/ci/bump
+      - name: Mint the merge App's token
+        id: token
+        if: steps.plan.outputs.pending == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: tools/release/ci/bump, apply
+        if: steps.plan.outputs.pending == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GP_BUMP_MODE: apply
+        run: exec ./tools/release/ci/bump

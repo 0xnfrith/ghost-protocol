@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# The bump workflow's step (.github/workflows/release-bump.yml): every merge to main that changes something tools/release/no-bump
+# does not name opens the version-bump pull request, or updates the one that is open, so that every such merge becomes a release
+# with no one choosing when. Runs from the root of a full clone whose remote origin is the repository, with git, gh and jq on the
+# PATH, and:
+#   GITHUB_REPOSITORY  the repository, owner/name
+#   GP_BUMP_MODE       plan (the default): read main and say whether a release is pending, with no credential; writes
+#                      pending=true or pending=false to $GITHUB_OUTPUT when that is set. apply: open or update the pull request.
+#   GH_TOKEN           (apply only) the merge App's installation token: it pushes the bump branch (contents: write) and opens or
+#                      edits the pull request (pull-requests: write). A pull request it opens starts the Tests workflow, which a
+#                      run's own token would not, so it can go green and merge by policy.
+#   GP_BUMP_BRANCH     (optional) the one bump branch, default release/next
+#   GP_BUMP_HOST       (optional) the host of the repository, default github.com
+#
+# What is pending: the commits of main's first-parent history after its last version change (a commit whose plugin.json version
+# differs from its first parent's, as tools/release/ci/tag reads it) that change a file the no-bump list does not name. The bump's
+# own merge is a version change, so it is never pending itself: no loop. Each run reads main as it is now, not the pushed commit, so
+# a run that GitHub drops from the queue loses nothing. A shipped commit that merged after the bump was last updated, and before it
+# merged, is in that release but not in its notes: the next bump's notes name it, with the version it went out in.
+#
+# The version: patch, one per release, not one per merge. A label release:minor or release:major on a pending commit's pull request
+# raises it; the highest wins.
+#
+# The bump is one commit on main's tip, made with git's plumbing (no checkout is touched): plugin.json's version line, and
+# tools/release/notes.md, the release's notes, which tools/release/ci/run puts under "What changed". Before anything is pushed, main
+# is read again and the commit is checked against it: it may change only those two files, and plugin.json only in its version.
+# Anything else (main moved during the run, say) refuses, red, with nothing pushed; the next merge's run builds it again. The push to
+# the branch is forced with a lease on the head read before it, never blind; a refused push is not tried again another way.
+# Exit 0: done, or nothing pending. Exit 1: refused, with the reason. Exit 2: the settings are wrong.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+die() { echo "bump: $*" >&2; exit 2; }
+refuse() { echo "::error title=No bump pushed::$*" >&2; exit 1; }
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
+repo=$GITHUB_REPOSITORY
+mode=${GP_BUMP_MODE:-plan}
+branch=${GP_BUMP_BRANCH:-release/next}
+host=${GP_BUMP_HOST:-github.com}
+[[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$ ]] || die "GITHUB_REPOSITORY is not owner/name"
+[[ $mode = plan || $mode = apply ]] || die "GP_BUMP_MODE is plan or apply"
+[[ $branch =~ ^[a-z0-9][a-z0-9/._-]*$ && $branch != main ]] || die "GP_BUMP_BRANCH is not a branch name other than main"
+[[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$ ]] || die "GP_BUMP_HOST is not a host name"
+[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || die "not a full clone; the workflow checks out with fetch-depth 0"
+
+PJ=.claude-plugin/plugin.json
+NOTES=tools/release/notes.md
+LIST=tools/release/no-bump
+
+if [ "$mode" = apply ]; then
+  [ -n "${GH_TOKEN:-}" ] || die "GH_TOKEN is not set: apply needs the merge App's token"
+  [[ $GH_TOKEN =~ ^[A-Za-z0-9_.-]+$ ]] || die "GH_TOKEN has a character that a token does not"
+  # The credential, for this host only, in git's environment (gh takes GH_TOKEN itself): never in a command line, a URL, a file
+  # or the log.
+  auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0="http.https://$host/.extraheader"
+  export GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+fi
+unset GIT_TRACE GIT_TRACE_CURL GIT_CURL_VERBOSE GIT_TRACE_PACKET
+
+fetch_main() { git fetch --quiet --no-recurse-submodules origin "+refs/heads/main:refs/remotes/origin/main" || die "cannot fetch main"; }
+fetch_main
+tip=$(git rev-parse refs/remotes/origin/main)
+
+version_at() { git show "$1:$PJ" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true; }
+# A version change: plugin.json's version differs from the first parent's (a root commit is one, when it has a version).
+version_change() {
+  local v p
+  v=$(version_at "$1")
+  [ -n "$v" ] || return 1
+  p=$(git rev-parse --verify --quiet "$1^1") || return 0
+  [ "$v" != "$(version_at "$p")" ]
+}
+
+# The no-bump list, as it is on main. Without one, everything is shipped.
+entries=()
+if list=$(git show "$tip:$LIST" 2>/dev/null); then
+  while IFS= read -r line; do
+    line=${line%%[[:space:]]}
+    case $line in '' | '#'*) continue ;; esac
+    entries+=("$line")
+  done <<<"$list"
+fi
+no_bump() { # file
+  local e
+  for e in "${entries[@]}"; do
+    case $e in
+      */) [[ $1 == "$e"* ]] && return 0 ;;
+      *'*'*) # shellcheck disable=SC2053 # a pattern on purpose
+        [[ $1 == $e ]] && return 0 ;;
+      *) [[ $1 == "$e" ]] && return 0 ;;
+    esac
+  done
+  return 1
+}
+ships() { # commit: it changes a file the list does not name
+  local f
+  while IFS= read -r -d '' f; do
+    no_bump "$f" || return 0
+  done < <(git diff --name-only --no-renames -z "$1^1" "$1" 2>/dev/null)
+  return 1
+}
+# A commit's line in the notes: the public subject tools/publish/internal/subjects gives it, else its subject, without the pull
+# request's number (it names the private source's pull request) and without a hold's reason.
+title_of() {
+  local given
+  given=$(git show "$tip:tools/publish/internal/subjects" 2>/dev/null | awk -v c="$1" '$1 == c { sub(/^[^ ]+ /, ""); print; exit }')
+  if [ -n "$given" ]; then echo "$given"; return; fi
+  git log -1 --format=%s "$1" | sed -E 's/ \(#[0-9]+\)$//; s/^HOLD: .* — //'
+}
+
+# The last two releases on main's first-parent line.
+last=""
+prev=""
+while IFS= read -r c; do
+  version_change "$c" || continue
+  if [ -z "$last" ]; then last=$c; else prev=$c; break; fi
+done < <(git log --first-parent --format=%H "$tip" -- "$PJ")
+[ -n "$last" ] || die "main has no version in $PJ to count from"
+
+pending=()
+while IFS= read -r c; do
+  ships "$c" && pending+=("$c")
+done < <(git rev-list --first-parent --reverse "$last..$tip")
+
+out() { if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "$1" >>"$GITHUB_OUTPUT"; fi; }
+short=$(git rev-parse --short "$last")
+if [ "${#pending[@]}" -eq 0 ]; then
+  if [ "$last" = "$tip" ]; then
+    echo "::notice title=No bump::The tip of main is a release ($(version_at "$tip")): a bump's own merge opens no other bump."
+  else
+    echo "::notice title=No bump::Nothing merged since the last release ($short) changes shipped code: docs and tests only."
+  fi
+  out pending=false
+  exit 0
+fi
+echo "Pending since the last release ($short, $(version_at "$last")):"
+for c in "${pending[@]}"; do echo "  $(git rev-parse --short "$c") $(title_of "$c")"; done
+out pending=true
+[ "$mode" = apply ] || exit 0
+
+# The version: patch, unless a pending pull request is labelled release:minor or release:major.
+base=$(version_at "$tip")
+[[ $base =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || refuse "the version on main ($base) is not x.y.z: set the next one by hand"
+major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+level="patch"
+for c in "${pending[@]}"; do
+  labels=$(gh api "repos/$repo/commits/$c/pulls" --jq '.[].labels[].name') || refuse "cannot read the pull request of $c"
+  if grep -qx 'release:major' <<<"$labels"; then level=major; fi
+  if [ "$level" = patch ] && grep -qx 'release:minor' <<<"$labels"; then level=minor; fi
+done
+case $level in
+  major) next="$((major + 1)).0.0" ;;
+  minor) next="$major.$((minor + 1)).0" ;;
+  *) next="$major.$minor.$((patch + 1))" ;;
+esac
+
+# The notes are published, so each line goes through the publish scan first, as publish does a commit's subject: `scan subject`
+# (an internal pull request number refuses it; a # before a number is taken out), then the scan of a tree with its internal words
+# (with GP_BUMP_WORDS, that list instead). A title the scan stops is withheld, as publish withholds such a commit message, and a
+# scan that cannot run refuses. The whole bump is scanned again once it is made.
+scan=$here/../../publish/scan
+[ -x "$scan" ] || refuse "no publish scan at tools/publish/scan; nothing unscanned is pushed"
+words=()
+if [ -n "${GP_BUMP_WORDS:-}" ]; then words=(--words "$GP_BUMP_WORDS"); fi
+public_title() { # commit: its public title (as `scan subject` makes it), or the withheld line when the scan stops it
+  local t blob tr rc=0
+  t=$(title_of "$1" | "$scan" subject 2>/dev/null) || rc=$?
+  case $rc in
+    0) ;;
+    1) echo "A change whose title was withheld"; return ;;
+    *) refuse "the publish scan did not run (exit $rc); nothing unscanned is pushed" ;;
+  esac
+  blob=$(printf '%s\n' "$t" | git hash-object -w --stdin)
+  tr=$(printf '100644 blob %s\tline\n' "$blob" | git mktree)
+  "$scan" "${words[@]}" tree "$tr" >/dev/null 2>&1 || rc=$?
+  case $rc in
+    0) echo "$t" ;;
+    1) echo "A change whose title was withheld" ;;
+    *) refuse "the publish scan did not run (exit $rc); nothing unscanned is pushed" ;;
+  esac
+}
+
+# The notes: one line per pending merge; then any merge the last release went out with that its notes missed.
+lines=()
+for c in "${pending[@]}"; do
+  t=$(public_title "$c") || exit 1
+  lines+=("- $t")
+done
+if [ -n "$prev" ] && last_notes=$(git show "$last:$NOTES" 2>/dev/null); then
+  while IFS= read -r c; do
+    [ "$c" != "$last" ] || continue
+    ships "$c" || continue
+    t=$(public_title "$c") || exit 1
+    grep -qxF -e "- $t" <<<"$last_notes" || lines+=("- $t (in v$(version_at "$last"))")
+  done < <(git rev-list --first-parent --reverse "$prev..$last")
+fi
+notes=$(printf '# v%s\n\n' "$next"; printf '%s\n' "${lines[@]}")
+
+# The commit, on main's tip, from its tree: plugin.json's one version line, and the notes.
+mapfile -t vlines < <(git show "$tip:$PJ" | grep -n "^  \"version\": \"$base\",\$" | cut -d: -f1)
+[ "${#vlines[@]}" -eq 1 ] || refuse "$PJ has no single top-level \"version\": \"$base\", line to change"
+pj_mode=$(git ls-tree "$tip" -- "$PJ" | awk '{print $1}')
+pj_blob=$(git show "$tip:$PJ" | sed "${vlines[0]}s/\"$base\"/\"$next\"/" | git hash-object -w --stdin)
+notes_blob=$(printf '%s\n' "$notes" | git hash-object -w --stdin)
+idx=$(mktemp)
+trap 'rm -f "$idx"' EXIT
+GIT_INDEX_FILE=$idx git read-tree "$tip"
+GIT_INDEX_FILE=$idx git update-index --add --cacheinfo "$pj_mode,$pj_blob,$PJ" --cacheinfo "100644,$notes_blob,$NOTES"
+tree=$(GIT_INDEX_FILE=$idx git write-tree)
+title="release: $next"
+new=$(printf '%s\n\n%s\n' "$title" "$notes" |
+  GIT_AUTHOR_NAME="GP Publisher" GIT_AUTHOR_EMAIL="gp-publisher@users.""noreply.github.com" \
+    GIT_COMMITTER_NAME="GP Publisher" GIT_COMMITTER_EMAIL="gp-publisher@users.""noreply.github.com" \
+    git commit-tree "$tree" -p "$tip")
+
+# The bump stays narrow: against main as it is now, it changes plugin.json's version and the notes, nothing else.
+fetch_main
+changed=$(git diff --name-only --no-renames refs/remotes/origin/main "$new")
+extra=$(grep -vxF -e "$PJ" -e "$NOTES" <<<"$changed" || true)
+[ -z "$extra" ] || refuse "the bump would change more than $PJ and $NOTES against main: $(tr '\n' ' ' <<<"$extra")(main moved during the run, or the bump is wrong); nothing is pushed"
+same() { git show "$1:$PJ" | jq -S 'del(.version)'; }
+[ "$(same refs/remotes/origin/main)" = "$(same "$new")" ] || refuse "the bump would change $PJ beyond its version; nothing is pushed"
+[ "$(version_at "$new")" = "$next" ] || refuse "the bump's version is not $next; nothing is pushed"
+"$scan" "${words[@]}" tree "$new" --since "$tip" >&2 || refuse "the publish scan stops the bump; nothing is pushed"
+
+# One pull request: the one open from the branch, or a new one. The push leases the branch's head as read here.
+old=$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')
+pr=$(gh pr list --repo "$repo" --head "$branch" --base main --state open --json number --jq '.[0].number // empty') ||
+  refuse "cannot read the open pull requests"
+git push --quiet --force-with-lease="refs/heads/$branch:$old" origin "$new:refs/heads/$branch" ||
+  refuse "the push to $branch was refused (it moved since it was read); nothing else is tried"
+body=$(mktemp)
+trap 'rm -f "$idx" "$body"' EXIT
+{
+  echo "The version in \`$PJ\` goes from $base to $next: a $level release of what merged to main since the last one."
+  echo
+  echo "Opened and updated by \`tools/release/ci/bump\`, and merged by policy once its checks pass. A later merge to main that changes shipped code updates it; \`tools/release/no-bump\` names the changes that do not."
+  echo
+  echo "## What changed"
+  echo
+  printf '%s\n' "${lines[@]}"
+} >"$body"
+if [ -n "$pr" ]; then
+  state=$(gh pr view "$pr" --repo "$repo" --json state --jq .state) || refuse "cannot read pull request $pr"
+  if [ "$state" != OPEN ]; then
+    echo "::notice title=Bump merged meanwhile::Pull request $pr is $state now; its merge runs this again, from main as it is then."
+    exit 0
+  fi
+  gh pr edit "$pr" --repo "$repo" --title "$title" --body-file "$body" >/dev/null || refuse "cannot edit pull request $pr"
+  echo "::notice title=Bump updated::Pull request $pr: $title."
+else
+  gh pr create --repo "$repo" --base main --head "$branch" --title "$title" --body-file "$body" >/dev/null ||
+    refuse "cannot open the pull request"
+  echo "::notice title=Bump opened::$title, from $branch."
+fi

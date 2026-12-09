@@ -1,0 +1,28 @@
+# The changes that do not make a release: docs and tests, and the paths that are never published. Read by tools/release/ci/bump,
+# which opens or updates the version-bump pull request for every merge to main that changes anything else. A path this list does
+# not name makes a release, so a mistake here releases, it never holds a change back.
+#
+# One entry a line. An entry ending in / is a folder (every file under it); an entry with a * is a pattern, where * matches any
+# text, / included; any other entry is one file. Every entry must name at least one file in the tree (tools/release/t/bump.sh).
+# CI (.github/workflows/) is on none of these lines on purpose: a change to it makes a release, the safe side.
+
+# Docs, read by people.
+docs/
+AGENTS.md
+README.md
+VOCABULARY.md
+*/README.md
+
+# Tests, and the test runners that live beside what they test.
+*/test/*
+*/t/*
+*/test
+*.test.mjs
+.github/merge-by-policy/
+
+# Never published (tools/publish/allowlist leaves them out), so a release would ship nothing of them.
+evals/
+docs/plans/
+docs/ops/
+tools/staging-image/
+.github/workflows/staging-image.yml
