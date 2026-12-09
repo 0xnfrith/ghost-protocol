@@ -14,8 +14,8 @@
 #
 # What is pending: the commits of main's first-parent history after its last version change (a commit whose plugin.json version
 # differs from its first parent's, as tools/release/ci/tag reads it) that change a file the no-bump list does not name. The bump's
-# own merge is a version change, so it is never pending itself: no loop. Each run reads main as it is now, not the pushed commit, so
-# a run that GitHub drops from the queue loses nothing. A shipped commit that merged after the bump was last updated, and before it
+# own merge is a version change, so it is never pending itself: no loop. Each run reads main as it is when it runs, not the pushed
+# commit, so a run that GitHub drops from the queue loses nothing. A shipped commit that merged after the bump was last updated, and before it
 # merged, is in that release but not in its notes: the next bump's notes name it, with the version it went out in.
 #
 # The version: patch, one per release, not one per merge. A label release:minor or release:major on a pending commit's pull request
@@ -59,8 +59,12 @@ if [ "$mode" = apply ]; then
 fi
 unset GIT_TRACE GIT_TRACE_CURL GIT_CURL_VERBOSE GIT_TRACE_PACKET
 
+# Main: plan reads the job's own checkout (a full clone of the default branch, made at the job's start, with no credential kept:
+# this repository is private, so a fetch needs one); apply fetches it again, with the App's token, and works out everything from
+# what it fetched, so a merge that landed between the two steps counts.
 fetch_main() { git fetch --quiet --no-recurse-submodules origin "+refs/heads/main:refs/remotes/origin/main" || die "cannot fetch main"; }
-fetch_main
+if [ "$mode" = apply ]; then fetch_main; fi
+git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null || die "no origin/main in this clone"
 tip=$(git rev-parse refs/remotes/origin/main)
 
 version_at() { git show "$1:$PJ" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true; }

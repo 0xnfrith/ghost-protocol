@@ -123,9 +123,16 @@ merge_bump() { # squash-merge the bump branch into main, as merge-by-policy's me
 }
 rc=0
 out=""
-bump() { # mode [env...]: ci/bump in the job's clone
+# job_clone [mode]: the job's checkout, made fresh as the job makes it: a full clone of main. For plan, its origin then refuses every
+# fetch, as the private repository refuses one with no credential: plan must read the checkout alone.
+job_clone() {
+  rm -rf "$T/w" && git clone -q "$T/origin.git" "$T/w" 2>/dev/null
+  if [ "${1:-}" = plan ]; then git -C "$T/w" remote set-url origin "$T/no-such-origin.git"; fi
+}
+bump() { # mode [env...]: ci/bump in a fresh job's clone
   local m=$1
   shift
+  job_clone "$m"
   rc=0
   out=$(cd "$T/w" && env GITHUB_REPOSITORY=acme/widget GP_BUMP_MODE="$m" GH_TOKEN="$TOKEN" GITHUB_OUTPUT="$T/output" "$@" "$BUMP" 2>&1) || rc=$?
 }
@@ -164,6 +171,7 @@ check_eq "no list on main: everything bumps, docs too" "$pend" "pending=true"
 world 1.0.0
 merge "hooks: a change" hooks/x.sh >/dev/null
 rm -f "$T/output"
+job_clone plan
 rc=0
 out=$(cd "$T/w" && env -u GH_TOKEN GITHUB_REPOSITORY=acme/widget GITHUB_OUTPUT="$T/output" "$BUMP" 2>&1) || rc=$?
 check_eq "plan without a token: exit 0" "$rc" "0"
@@ -171,9 +179,24 @@ check_eq "plan without a token: pending" "$(cat "$T/output")" "pending=true"
 check_has "plan: names what is pending" "hooks: a change" "$out"
 check_eq "plan: GitHub is not asked" "$(cat "$GH_LOG" 2>/dev/null)" ""
 check_eq "plan: nothing pushed" "$(branch_head)" "none"
+check_eq "plan: reads the checkout, never fetches (its origin refuses every fetch here)" "$(git -C "$T/w" remote get-url origin)" "$T/no-such-origin.git"
+job_clone
 rc=0
 out=$(cd "$T/w" && env -u GH_TOKEN GITHUB_REPOSITORY=acme/widget GP_BUMP_MODE=apply "$BUMP" 2>&1) || rc=$?
 check_eq "apply without a token: exit 2" "$rc" "2"
+
+# Apply fetches main again: a merge that lands after the job's checkout was made is in the bump.
+world 1.0.0
+merge "hooks: one" hooks/a.sh >/dev/null
+job_clone
+merge "hooks: after the checkout" hooks/b.sh >/dev/null
+rc=0
+out=$(cd "$T/w" && env GITHUB_REPOSITORY=acme/widget GP_BUMP_MODE=apply GH_TOKEN="$TOKEN" "$BUMP" 2>&1) || rc=$?
+check_eq "apply fetches: exit 0" "$rc" "0"
+check_eq "apply fetches: a merge after the checkout is in the notes" "$(at_branch tools/release/notes.md | tail -n +3)" \
+  $'- hooks: one\n- hooks: after the checkout'
+check_eq "apply fetches: the bump is on main's newest tip" "$(git -C "$T/origin.git" rev-parse 'refs/heads/release/next^')" \
+  "$(git -C "$T/origin.git" rev-parse refs/heads/main)"
 
 # 5. The first shipped merge opens the bump pull request: one commit on main's tip, plugin.json's version and the notes only.
 world 0.22.2
