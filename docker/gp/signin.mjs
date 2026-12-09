@@ -18,6 +18,9 @@
 // the owner is told. Claude Code 2.1.337 prints a compact address instead of the full one, with no state in it (see COMPACT), and has a switch for the full one that login() sets; the compact address is the one
 // address with no state that is a link, and a code for it has no state to match, so it goes to the current link's sign-in, and Claude's own sign-in refuses a code that is not that sign-in's (the code is bound to
 // a verifier that stays in its process), which the owner is told in the words of any code that did not work.
+//
+// A link lives LINK_LIFE_MS (15 minutes: Claude's side does not keep one valid for ever), and the owner is told so with it. When its program ends before a code (that limit, or a crash), the link is dead, and a
+// new one goes out at once, in words that say the old one expired; after a restart, the new link's words say the agent restarted. Either way the link the agent last sent is the live one, and its code is taken.
 import { PassThrough } from "node:stream";
 import { verifyEvent } from "nostr-tools/pure";
 import { existsSync, readFileSync } from "node:fs";
@@ -33,6 +36,10 @@ export const POLL_MS = 5000;
 export const LINK_WAIT_MS = 30 * 1000;
 /** The owner who says nothing new is nudged at most this often. */
 export const NUDGE_MS = 5 * 60 * 1000;
+/** How long a link lives: its sign-in program is ended after this long, and the owner is told the window with each link. A program that ends before a code (this limit, or a crash) has its link replaced at once,
+ * in words that say so. */
+export const LINK_LIFE_MS = 15 * 60 * 1000;
+const WINDOW = `${LINK_LIFE_MS / 60_000} minutes`;
 /** A code that Claude has not taken, one way or the other, in this long was not taken. */
 export const CODE_WAIT_MS = 2 * 60 * 1000;
 /** How many times a link is asked of the sign-in program before the owner is told there is none. */
@@ -133,9 +140,11 @@ export const stateOfCode = (code) => (code.includes("#") ? /^[A-Za-z0-9_-]*/.exe
 /** The code as the sign-in is given it: up to `#` and the state, and nothing after the state. */
 export const cleanCode = (code) => (code.includes("#") ? code.slice(0, code.lastIndexOf("#") + 1) + stateOfCode(code) : code);
 
-const FIRST = (url) => `Your agent is ready. First it needs your own Claude account, because it runs on your plan. Open this link, sign in with your Claude account, then paste the code it shows you as a reply here:\n\n${url}`;
-const FRESH = (url) => `Here is a fresh sign-in link. Open it, sign in with your Claude account, then paste the code it shows you as a reply here:\n\n${url}`;
+const FIRST = (url) => `Your agent is ready. First it needs your own Claude account, because it runs on your plan. Open this link, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
+const FRESH = (url) => `Here is a fresh sign-in link. Open it, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
 const STALE = (url) => `That code is from an older sign-in link. Use this one, then paste its code here:\n\n${url}`;
+const EXPIRED = (url) => `That link expired after ${WINDOW}. Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
+const RESTARTED = (url) => `I restarted, so the sign-in link I sent before no longer works. Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
 const NUDGE = (url) => `I am waiting for your Claude sign-in before I can answer. Open this link, sign in, then paste the code it shows you here (or say "sign in to Claude" for a fresh link):\n\n${url}`;
 const FAILED = 'The Claude sign-in did not work: the code may be wrong, incomplete or expired. Say "sign in to Claude" for a fresh link.';
 const NO_LINK = (reason) =>
@@ -151,12 +160,14 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   const since = Number.isInteger(saved.since) ? saved.since : Math.floor(now() / 1000);
-  store.save({ since, handled: [...handled] });
-  const keep = () => store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
+  // Whether a link was posted before: a wait that starts again after one (a restart) has lost that link's sign-in program, and says so with the new one.
+  let linked = saved.linked === true;
+  store.save({ since, handled: [...handled], linked });
+  const keep = () => store.save({ since, handled: [...handled].slice(-HANDLED_KEPT), linked });
   const consumed = [];
   let channel = null;
   let attempt = null; // { url, submit, done, cancel, settled, ok, state }: the current link, and the one sign-in program that can use a code of it
-  let owed = FIRST; // the message that a new link is still to be posted with: the first one, then what the owner asked for or a code that had no link; null while the current link is posted
+  let owed = linked ? RESTARTED : FIRST; // the message that a new link is still to be posted with: the first one, then what the owner asked for or a code that had no link; null while the current link is posted
   let noLinkTold = false; // the owner was told there is no link, and has not been given one since
   let nudgedAt = 0;
   let lastError = ""; // a relay that is down is said once, not at every round
@@ -197,6 +208,10 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     attempt = mine;
     await tools.post(channel, say(mine.url));
     owed = null;
+    if (!linked) {
+      linked = true;
+      keep();
+    }
     nudgedAt = now();
   };
 
@@ -204,6 +219,12 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     if (signedIn()) break;
     try {
       channel ??= await tools.channel(owner);
+      // The current link's sign-in program ended by itself, with no code given to it (LINK_LIFE_MS, or a crash): its link is dead, so a new one goes out now, and the owner never pastes a code for a link
+      // that can no longer take it.
+      if (!owed && attempt && attempt.settled && !attempt.ok) {
+        log("the sign-in program of the current link ended by itself: a new link is sent");
+        owed = EXPIRED;
+      }
       if (owed) await link(owed);
       const heard = await tools.since(channel, since);
       lastError = "";
@@ -346,7 +367,8 @@ export function makeLogin({ login, out = () => ({}) } = {}) {
       if (said.length > SAID_KEPT) said.shift();
     };
     const sink = { header() {}, kv: (k, v) => (k === "CLAUDE_LOGIN_URL" ? resolveUrl(v) : undefined), log: note, raw() {}, error() {}, ...out() };
-    const done = login(sink, { stdin });
+    // The program lives as long as the link does (LINK_LIFE_MS, the window the owner is told), and is then ended: the wait sends a new link at once.
+    const done = login(sink, { stdin, timeoutMs: LINK_LIFE_MS });
     done.catch(() => {});
     return {
       url,

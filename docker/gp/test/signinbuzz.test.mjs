@@ -12,7 +12,7 @@ const data = mkdtempSync(join(tmpdir(), "gp-signinbuzz-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { login } = await import("../claude.mjs");
-const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, NUDGE_MS, POLL_MS } = await import("../signin.mjs");
+const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, LINK_LIFE_MS, NUDGE_MS, POLL_MS } = await import("../signin.mjs");
 const { writeJson, writeFileAtomic } = await import("../files.mjs");
 // Where the checkout is is the image's business (paths.mjs: GP_ROOT, /opt/ghost-protocol), and a test run elsewhere sets GP_ROOT.
 const { adapter } = await import("../paths.mjs");
@@ -136,16 +136,51 @@ test("a wrong code is said not to have worked, and a request for a fresh link ma
   assert.equal(h.consumed.length, 3, "the wrong code, the request and the good code are the sign-in's");
 });
 
-test("a code that arrives when the link has ended (its sign-in timed out) gets a fresh link", async () => {
+test("a link whose sign-in ends by itself is replaced at once, in words that say it expired, and the new link's code finishes; a code of the dead link is answered with the new one", async () => {
   const h = harness();
-  // The first sign-in ends by itself with no code, as Claude's does after its time.
+  // The first sign-in ends by itself with no code, as one does at its time limit or when it crashes.
   h.at(5_000, () => h.logins[0].end());
   h.at(60_000, () => h.say(goodCode(1)));
   h.at(90_000, () => h.say(goodCode(2)));
   await h.run();
-  assert.match(h.posts[1], /^That code is from an older sign-in link\. Use this one, then paste its code here:\n\n.*state=ST2$/s);
+  assert.match(h.posts[1], /^That link expired after 15 minutes\. Here is a fresh one; paste its code within 15 minutes:\n\nhttps:\/\/claude\.ai\/oauth\/authorize\?code=true&state=ST2$/);
+  assert.match(h.posts[2], /^That code is from an older sign-in link\. Use this one, then paste its code here:\n\n.*state=ST2$/s, "the dead link's code gets the new link");
   assert.deepEqual(h.logins.map((l) => l.n), [1, 2]);
+  assert.deepEqual(h.logins[0].submitted, []);
   assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
+});
+
+test("the new link goes out before the owner says anything: a link that died is never left for a code to find", async () => {
+  const h = harness();
+  h.at(5_000, () => h.logins[0].end());
+  h.at(600_000, () => h.say(goodCode(2)));
+  await h.run();
+  assert.equal(h.logins.length, 2);
+  assert.match(h.posts[1], /^That link expired after 15 minutes\..*state=ST2$/s);
+  assert.equal(h.posts.length, 3, "the expired word and the signed-in word, nothing else");
+  assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
+});
+
+test("a code of the current, live link is taken by that link's sign-in, late in its window, with no new link and no refusal", async () => {
+  const h = harness();
+  h.at(14 * 60_000, () => h.say(goodCode(1)));
+  assert.equal(await h.run(), "signed-in");
+  assert.equal(h.logins.length, 1, "one sign-in for the whole wait");
+  assert.deepEqual(h.logins[0].submitted, [goodCode(1)]);
+  assert.equal(h.posts.length, 2);
+  assert.ok(!h.posts.some((p) => /older sign-in link|expired/.test(p)));
+});
+
+test("the first link's words state the window up front, and the window is the link's life: the sign-in program is ended after LINK_LIFE_MS, 15 minutes", async () => {
+  const h = harness();
+  h.at(10_000, () => h.say(goodCode(1)));
+  await h.run();
+  assert.match(h.posts[0], /^Your agent is ready\. First it needs your own Claude account, because it runs on your plan\. Open this link, sign in with your Claude account, then paste the code it shows you as a reply here, within 15 minutes:\n\nhttps:/);
+  assert.equal(LINK_LIFE_MS, 15 * 60 * 1000);
+  const asked = [];
+  const login = (_out, opts) => (asked.push(opts.timeoutMs), new Promise(() => {}));
+  makeLogin({ login })();
+  assert.deepEqual(asked, [LINK_LIFE_MS], "the program is told the same limit the owner is told");
 });
 
 test("other words of the owner's are kept for the agent, and answered with the link at most every five minutes", async () => {
@@ -628,23 +663,45 @@ test("the sign-in of a link that was replaced ends late, and does not end the li
   assert.equal(h.posts.filter((p) => /older sign-in link/.test(p)).length, 0);
 });
 
-test("a restart between the link and the code makes a new link with a new sign-in: the code of the old link is refused, and the new link's code finishes", async () => {
+test("a restart between the link and the code sends a new link at once, in words that say the agent restarted: the code of the old link is refused, and the new link's code finishes", async () => {
   const h = harness();
   const stop = new Error("the helper was stopped");
   let sleeps = 0;
   await assert.rejects(h.run({ sleep: async (ms) => { h.t += ms; if (++sleeps >= 2) throw stop; } }), stop);
-  assert.match(h.posts[0], /state=ST1$/);
+  assert.match(h.posts[0], /^Your agent is ready\..*state=ST1$/s);
   h.say(goodCode(1)); // the owner pastes the code of the link they were given before the restart
   h.at(60_000, () => h.say(goodCode(2)));
   await h.run();
   assert.equal(h.logins.length, 2);
   const after = h.posts.slice(1);
-  assert.match(after[0], /^Your agent is ready\..*state=ST2$/s, "the restart sends a new link");
+  assert.match(after[0], /^I restarted, so the sign-in link I sent before no longer works\. Here is a fresh one; paste its code within 15 minutes:\n\n.*state=ST2$/s, "the restart sends a new link, and says why");
   assert.match(after[1], /^That code is from an older sign-in link\..*state=ST2$/s);
   assert.ok(!after.some((p) => p.includes("state=ST1")), "the old link is never sent again, under a new sign-in or any other");
   assert.deepEqual(h.logins[0].submitted, [], "the old code is given to no sign-in");
   assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
   assert.deepEqual(leaked(h), []);
+});
+
+test("a restart between the link and the code, then the code of the link sent after the restart, the last one sent: it is taken, with no refusal", async () => {
+  const h = harness();
+  const stop = new Error("the helper was stopped");
+  let sleeps = 0;
+  await assert.rejects(h.run({ sleep: async (ms) => { h.t += ms; if (++sleeps >= 2) throw stop; } }), stop);
+  h.at(5 * 60_000, () => h.say(goodCode(2)));
+  assert.equal(await h.run(), "signed-in");
+  assert.match(h.posts[1], /^I restarted, so the sign-in link I sent before no longer works\..*state=ST2$/s);
+  assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
+  assert.ok(!h.posts.some((p) => /older sign-in link/.test(p)), "no refusal");
+  assert.match(h.posts.at(-1), /^You are signed in\./);
+});
+
+test("a wait that starts before any link was sent says the first words, not the restart's", async () => {
+  const h = harness();
+  h.store.saved = { since: Math.floor(T0 / 1000) - 10, handled: [] };
+  h.at(10_000, () => h.say(goodCode(1)));
+  await h.run();
+  assert.match(h.posts[0], /^Your agent is ready\./);
+  assert.equal(h.store.saved.linked, true, "and it is kept that a link went out");
 });
 
 test("when the sign-in gives no usable link the owner is told once and plainly, a link with an escape in it is never posted, and the wait goes on and sends the first good one", async () => {
