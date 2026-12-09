@@ -19,7 +19,7 @@ import { BridgeClient, DEFAULT_SOCKET } from "./bridge.mjs";
 import { ConfigError, parsePublicKey, setting } from "./config.mjs";
 import { createLog } from "./log.mjs";
 import { INSTRUCTIONS, isoTime, threadBlock } from "./notify.mjs";
-import { rejectReason, threadContext, threadOf } from "./relay.mjs";
+import { parentOf, rejectReason, threadContext, threadOf } from "./relay.mjs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
@@ -84,6 +84,7 @@ export function notificationFor(delivery, { config, allows, seen, now = Math.flo
   if (reason) return { reason };
   const channel = hs[0];
   const thread = threadOf(event);
+  const parent = parentOf(event);
   let context;
   if (thread) {
     const events = Array.isArray(delivery.context) ? delivery.context.filter(isObject) : null;
@@ -103,6 +104,7 @@ export function notificationFor(delivery, { config, allows, seen, now = Math.flo
           sent_at: isoTime(event.created_at),
           ...(dm ? { dm: "true" } : {}),
           ...(thread && HEX64.test(thread) ? { thread_id: thread } : {}),
+          ...(parent && HEX64.test(parent) ? { parent_id: parent } : {}),
         },
       },
     },

@@ -24,10 +24,10 @@ const sign = (content, key = ownerKey, kind = 9) => JSON.parse(JSON.stringify(fi
 
 let runs = 0;
 /** Runs the hook with a fresh data folder; only the variables named here reach it. `guard` is the record's file (hosted) or undefined (not hosted). */
-function run(stdin, { guard, owner = OWNER, hook = HOOK, path = process.env.PATH, shell } = {}) {
+function run(stdin, { guard, owner = OWNER, hook = HOOK, path = process.env.PATH, shell, env: extra = {} } = {}) {
   runs += 1;
   const data = join(WORK, `data${runs}`);
-  const env = { PATH: path, HOME: join(WORK, "home"), LANG: "C", CLAUDE_PLUGIN_DATA: data };
+  const env = { PATH: path, HOME: join(WORK, "home"), LANG: "C", CLAUDE_PLUGIN_DATA: data, ...extra };
   if (guard !== undefined) env.GP_GUARD_FILE = guard;
   if (owner !== null && guard !== undefined) env.GP_GUARD_OWNER = owner;
   const r = shell ? spawnSync(shell, [hook], { input: stdin, env, encoding: "utf8" }) : spawnSync(hook, [], { input: stdin, env, encoding: "utf8" });
@@ -211,10 +211,10 @@ test("when the logic cannot run, the wrapper fails closed: only the five tools t
   verdict(run(call(`${PLUGIN}delete`), { path: bin, shell: "bash" }), "allow");
 });
 
-test("destructive-deny, the operator's guard, stands aside for a hosted agent and keeps its word for every other", () => {
+test("destructive-deny, the operator's opt-in deny list, stands aside for a hosted agent and keeps its word for every other", () => {
   const deny = join(ADAPTER, "hooks", "destructive-deny");
-  verdict(run(call(`${PLUGIN}delete`), { hook: deny }), "deny", "buzz_allow_destructive");
-  const hosted = run(call(`${PLUGIN}delete`), { hook: deny, guard: join(WORK, "none.json") });
+  verdict(run(call(`${PLUGIN}delete`), { hook: deny, env: { CLAUDE_PLUGIN_OPTION_BUZZ_DENY_TOOLS: "delete" } }), "deny", "buzz_deny_tools");
+  const hosted = run(call(`${PLUGIN}delete`), { hook: deny, guard: join(WORK, "none.json"), env: { CLAUDE_PLUGIN_OPTION_BUZZ_DENY_TOOLS: "delete" } });
   verdict(hosted, "allow");
   assert.equal(existsSync(join(WORK, `data${runs}`, "hooks", "destructive-deny.log")), false, "it logged a decision that hosted-guard's is");
 });

@@ -15,7 +15,7 @@ channel, structure only):
   - A message that starts a turn: {"type":"user","isMeta":true,
     "origin":{"kind":"channel","server":"plugin:ghost-protocol:buzz-channel"},
     "message":{"role":"user","content":"<channel source=... channel_id=...
-    event_id=... author=... sent_at=... [dm=] [thread_id=] [catch_up=]>..."}}.
+    event_id=... author=... sent_at=... [dm=] [thread_id=] [parent_id=] [catch_up=]>..."}}.
   - A message delivered while a turn runs (absorbed mid-turn):
     {"type":"attachment","attachment":{"type":"queued_command",
     "commandMode":"prompt","origin":{"kind":"channel",...},"prompt":"<channel ...>..."}}.
@@ -348,8 +348,11 @@ def parse_delivery(text):
     if not HEX64_RE.match(ev) or not HEX64_RE.match(au) or not ch:
         return None
     th = a.get("thread_id", "").lower()
+    pa = a.get("parent_id", "").lower()
     msg = {"event_id": ev, "channel_id": ch, "author": au, "sent_at": a.get("sent_at", ""),
            "dm": a.get("dm") == "true", "thread_id": th if HEX64_RE.match(th) else "",
+           # The message a subthread reply sits under (only with a thread): a reply_in_subthread under it is in the thread.
+           "parent_id": pa if HEX64_RE.match(pa) and HEX64_RE.match(th) else "",
            "catch_up": a.get("catch_up") == "true", "ctx": None, "words": None, "chars": None}
     if not msg["thread_id"]:
         # A top-level message: its words, for a DM task root (a mention is no word).
@@ -505,6 +508,8 @@ def thread_roots(msgs):
     roots = {}
     for m in msgs:
         roots[m["event_id"]] = m["thread_id"] or m["event_id"]
+        if m["parent_id"]:
+            roots.setdefault(m["parent_id"], m["thread_id"])
         if m["ctx"]:
             t = m["ctx"]["thread_id"]
             roots.setdefault(t, t)

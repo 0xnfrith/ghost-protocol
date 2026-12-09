@@ -48,7 +48,7 @@ import { ConfigError, loadConfig, parsePublicKey, parseSecretKey, relayHttpUrl, 
 import { Activity, activitySettings } from "./activity.mjs";
 import { acquireLock } from "./lock.mjs";
 import { createLog } from "./log.mjs";
-import { RelayListener, threadOf } from "./relay.mjs";
+import { parentOf, RelayListener, threadOf } from "./relay.mjs";
 import { parseAdvice } from "./session.mjs";
 import { State, stateFileFor } from "./state.mjs";
 import {
@@ -583,6 +583,7 @@ const listener = new RelayListener({
   // (hex ids and keys, a sane timestamp); a value that fails a check is left out.
   format: (event, { catchUp, channel, dm, context, workflowOwner }) => {
     const thread = threadOf(event);
+    const parent = parentOf(event);
     return {
       method: "notifications/claude/channel",
       params: {
@@ -595,6 +596,7 @@ const listener = new RelayListener({
           sent_at: isoTime(event.created_at),
           ...(dm ? { dm: "true" } : {}),
           ...(thread ? { thread_id: thread } : {}),
+          ...(parent ? { parent_id: parent } : {}),
           ...(catchUp ? { catch_up: "true" } : {}),
         },
       },

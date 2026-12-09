@@ -102,8 +102,8 @@ EOF
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "the hosted guard runs before every Buzz tool and every tool of the channel's, alone, and the plugin's own hooks still name the ten" \
         [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*(buzz|buzz-channel)__.+$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/hosted-guard" 5' ]
-    check "plugin.json: no Buzz tool that deletes is allowed by default" \
-        [ "$(t_env jq -r '.userConfig.buzz_allow_destructive.default' "$SRC/.claude-plugin/plugin.json")" = "" ]
+    check "plugin.json: no Buzz tool is refused by default, and the old allow option is gone" \
+        [ "$(t_env jq -r '.userConfig.buzz_deny_tools.default, (.userConfig | has("buzz_allow_destructive"))' "$SRC/.claude-plugin/plugin.json" | tr '\n' ' ')" = " false " ]
     v="$(t_env jq -r '[.userConfig | (.root_limit_lines, .root_limit_chars, .root_limit_exempt, .root_limit_channels) | .default] | join(",")' "$SRC/.claude-plugin/plugin.json")"
     check "plugin.json: the root limit's numbers and lists are empty by default (the hook's own defaults)" [ "$v" = ",,," ]
     v="$(t_env jq -r '.userConfig.unattended | "\(.default) \(.options | join(","))"' "$SRC/.claude-plugin/plugin.json")"

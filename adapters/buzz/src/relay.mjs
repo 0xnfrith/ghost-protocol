@@ -56,6 +56,7 @@ const THREAD_QUERY_LIMIT = 200;
 const THREAD_QUERY_TIMEOUT_MS = 5000;
 const CONTEXT_MAX_ENTRIES = 20;
 const CONTEXT_MAX_CHARS = 8000;
+const PARENT_MAX_CHARS = 300;
 const REFRESH_DEBOUNCE_MS = 300;
 const PREFIX = "buzz-channel";
 const PROBE = `${PREFIX}-probe`;
@@ -103,7 +104,25 @@ export function channelOf(event, channels) {
  * attributes, so anything else is dropped.
  */
 export function threadOf(event) {
-  if (!Array.isArray(event.tags)) return undefined;
+  return threadRef(event)?.root;
+}
+
+/**
+ * The message a reply sits under when that is not its thread root: the
+ * `reply` target of a reply that also carries a `root` marker naming another
+ * message, as Buzz files a reply in a subthread (its reply_in_subthread tool,
+ * and the app's "reply in thread" under a message). Undefined for a top-level
+ * message and for a reply to the root itself. Read with the same rules as
+ * threadOf, so only a well-formed event id is returned.
+ */
+export function parentOf(event) {
+  const ref = threadRef(event);
+  return ref && ref.parent !== ref.root ? ref.parent : undefined;
+}
+
+/** threadOf and parentOf's one reading of the `e` tags: { root, parent } for a reply, else undefined. */
+function threadRef(event) {
+  if (!Array.isArray(event?.tags)) return undefined;
   let root;
   let reply;
   for (const t of event.tags) {
@@ -111,7 +130,7 @@ export function threadOf(event) {
     if (t[3] === "root") root = t[1];
     else if (t[3] === "reply") reply = t[1];
   }
-  return reply ? (root ?? reply) : undefined;
+  return reply ? { root: root ?? reply, parent: reply } : undefined;
 }
 
 /** Why an event is not a well-formed channel message, or null when it is one. */
@@ -258,7 +277,10 @@ const notAllowedReason = (event, { owner }) =>
  * allowlist rejects are kept, with `allowlisted: false`. The sender of a
  * workflow message from the relay is judged as for a delivered one (see
  * senderOf): by its owner, if it names `watchPubkey`, and `workflowOwner`
- * then says so.
+ * then says so. When `delivered` sits in a subthread (parentOf), `parent` is
+ * the message it sits under, as an entry whose text is cut to
+ * PARENT_MAX_CHARS, if that message is among the events (checked the same
+ * way, whether or not it is in the window); otherwise there is no `parent`.
  */
 export function threadContext(
   events,
@@ -286,6 +308,20 @@ export function threadContext(
     inThread.push(event);
   }
   inThread.sort(byTime);
+  const entryOf = (e, text) => {
+    const sender = senderOf(e, { relayKey, watchPubkey });
+    return {
+      id: e.id,
+      author: e.pubkey,
+      createdAt: e.created_at,
+      text,
+      truncated: text.length < e.content.length,
+      allowlisted: allows(sender.key) === true,
+      ...(sender.owner === undefined ? {} : { workflowOwner: sender.owner }),
+    };
+  };
+  const parentId = parentOf(delivered);
+  const parentEvent = parentId === undefined ? undefined : inThread.find((e) => e.id === parentId);
   const isOwn = (e) => {
     const { owner } = senderOf(e, { relayKey, watchPubkey });
     return agents.includes(e.pubkey) || (owner !== undefined && agents.includes(owner));
@@ -296,27 +332,19 @@ export function threadContext(
   let chars = 0;
   for (let i = window.length - 1; i >= 0 && entries.length < CONTEXT_MAX_ENTRIES; i--) {
     const e = window[i];
-    const sender = senderOf(e, { relayKey, watchPubkey });
     const room = CONTEXT_MAX_CHARS - chars;
     // Only the newest entry is ever cut short; an older one that does not fit ends the list.
     if (room <= 0 || (entries.length > 0 && e.content.length > room)) break;
     const text = e.content.slice(0, room);
     chars += text.length;
-    entries.unshift({
-      id: e.id,
-      author: e.pubkey,
-      createdAt: e.created_at,
-      text,
-      truncated: text.length < e.content.length,
-      allowlisted: allows(sender.key) === true,
-      ...(sender.owner === undefined ? {} : { workflowOwner: sender.owner }),
-    });
+    entries.unshift(entryOf(e, text));
   }
   return {
     since: lastOwn >= 0 ? "agent_reply" : "thread_root",
     entries,
     omitted: window.length - entries.length,
     partial: full && lastOwn < 0 && !inThread.some((e) => e.id === thread),
+    ...(parentEvent ? { parent: entryOf(parentEvent, parentEvent.content.slice(0, PARENT_MAX_CHARS)) } : {}),
   };
 }
 

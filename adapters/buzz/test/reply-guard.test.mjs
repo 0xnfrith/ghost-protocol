@@ -141,6 +141,10 @@ check("subthread-no-parent", false, "block", "unanswered", E1);
 check("subthread-failed", false, "block", "unanswered", E1);
 check("subthread-audience-agents", false, "block", "unanswered", E1);
 check("subthread-in-dm-thread", false, "allow", "answered");
+check("subthread-reply-to-parent", false, "allow", "answered");
+check("subthread-reply-to-parent-in-dm", false, "allow", "answered");
+check("subthread-reply-other-than-parent", false, "block", "unanswered", E1);
+check("subthread-parent-without-thread", false, "block", "unanswered", E1);
 check("send-no-channel-reply-in-thread", false, "allow", "answered");
 check("at-name-in-text", false, "allow", "answered");
 check("at-other-name-in-text", false, "block", "unanswered", E1);
@@ -237,6 +241,9 @@ function checkOff(fixture, expect, why) {
   test(`task roots off: ${fixture}: ${expect} (${why})`, () =>
     verdict(run(join(FIX, `${fixture}.jsonl`), false, { CLAUDE_PLUGIN_OPTION_TASK_ROOTS: "off" }), expect, why));
 }
+
+// A reply under the message a DM subthread reply sits under is in its thread, which is all strict mode takes.
+checkOn("subthread-reply-to-parent-in-dm", "allow", "answered");
 
 test("task roots on: an unanswered root needs both, and the reason names both calls", () => {
   const r = run(join(FIX, "tr-root-unanswered.jsonl"), false, ON);

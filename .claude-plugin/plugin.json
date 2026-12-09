@@ -142,10 +142,10 @@
       "options": ["on", "off"],
       "default": "on"
     },
-    "buzz_allow_destructive": {
+    "buzz_deny_tools": {
       "type": "string",
-      "title": "Destructive Buzz tools allowed",
-      "description": "Comma-separated names of the Buzz tools that delete, archive, leave or stop something which the agent may use: delete, mem_rm, notes_rm, channel_delete, channel_archive, channel_leave, channel_move, member_remove, solo_worker_archive, solo_worker_stop. Empty (the default): all ten are refused by the destructive-deny hook. See adapters/buzz/README.md, Destructive tools.",
+      "title": "Buzz tools refused",
+      "description": "Comma-separated names of the Buzz tools that delete, archive, leave or stop something which the agent may NOT use, of these ten: delete, mem_rm, notes_rm, channel_delete, channel_archive, channel_leave, channel_move, member_remove, solo_worker_archive, solo_worker_stop. Empty (the default): all ten are allowed, as Buzz itself allows them. See adapters/buzz/README.md, Destructive tools.",
       "default": ""
     },
     "root_limit_exempt": {

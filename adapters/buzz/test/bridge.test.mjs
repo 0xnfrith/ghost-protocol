@@ -274,6 +274,22 @@ test("a reply carries its thread's context, checked like the relay's; with no co
   assert.doesNotMatch(text, /another channel/);
   const none = judge({ id: "d", event: reply });
   assert.match(none.notification.params.content, /unavailable="true"/);
+  // Both markers naming the root: a reply to the root, not under another message.
+  assert.equal(out.notification.params.meta.parent_id, undefined);
+});
+
+test("a reply in a subthread names the message it sits under, as the relay-side channel does, with or without its context", () => {
+  const t0 = Math.floor(Date.now() / 1000) - 100;
+  const root = msg(owner, { content: "the root", at: t0 });
+  const parent = msg(stranger, { content: "an <answer>", at: t0 + 10, tags: [["e", root.id, "", "reply"]] });
+  const reply = msg(owner, { content: "about that", at: t0 + 20, tags: [["e", root.id, "", "root"], ["e", parent.id, "", "reply"], ["p", agent]] });
+  const out = judge({ id: "d", event: reply, context: [root, parent] }, { allows: (k) => k === ownerPk });
+  assert.equal(out.notification.params.meta.thread_id, root.id);
+  assert.equal(out.notification.params.meta.parent_id, parent.id);
+  assert.match(out.notification.params.content, new RegExp(`<thread_parent event_id="${parent.id}" author="${getPublicKey(stranger)}" sent_at="[^"]+" allowlisted="false">\nan &lt;answer&gt;\n</thread_parent>`));
+  const none = judge({ id: "d", event: reply });
+  assert.equal(none.notification.params.meta.parent_id, parent.id);
+  assert.doesNotMatch(none.notification.params.content, /<thread_parent/);
 });
 
 // --- the Buzz tools' bridge form: only GHOST Protocol's own Buzz tools reach Desktop ---

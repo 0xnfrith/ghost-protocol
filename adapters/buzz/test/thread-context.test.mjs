@@ -267,3 +267,62 @@ test("a thread in a direct message carries its context", async () => {
   );
   await ch.close();
 });
+
+test("a reply in a subthread names the message it sits under, and its context starts with that message", async (t) => {
+  const { chan, env } = setup("ctx-subthread");
+  const t0 = now() - 60;
+  const root = top(sender, chan, "the question", t0);
+  const parent = reply(agent, chan, root, "the agent's first answer", t0 + 1);
+  const later = reply(other, chan, root, "a word in the main thread", t0 + 2);
+  for (const e of [root, parent, later]) relay.publish(e);
+  const ch = await open(env);
+  // As Buzz files a reply under one message of a thread: `root` the thread, `reply` that message.
+  const under = (content, mention) =>
+    message(sender.secret, {
+      channel: chan,
+      content,
+      mention,
+      tags: [
+        ["e", root.id, "", "root"],
+        ["e", parent.id, "", "reply"],
+      ],
+    });
+  const mention = under("about <that> answer", watch.pubkey);
+  relay.publish(mention);
+  await waitFor(() => ch.received.length === 1, { what: "the subthread mention" });
+  const [got] = ch.received;
+  assert.deepEqual(got.meta, {
+    channel_id: chan,
+    event_id: mention.id,
+    author: sender.pubkey,
+    sent_at: new Date(mention.created_at * 1000).toISOString(),
+    thread_id: root.id,
+    parent_id: parent.id,
+  });
+  // The parent is the agent's own message, so it is before the window, and still shown first.
+  const ctx = contextOf(got);
+  assert.equal(ctx.attrs.since, "agent_reply");
+  assert.deepEqual(ctx.entries.map((e) => e.event_id), [later.id]);
+  const p = ctx.body.match(/^\n<thread_parent ([^>]*)>\n([\s\S]*?)\n<\/thread_parent>\n<thread_message /);
+  assert.ok(p, ctx.body);
+  const attrs = Object.fromEntries([...p[1].matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(attrs, { event_id: parent.id, author: agent.pubkey, sent_at: new Date(parent.created_at * 1000).toISOString() });
+  assert.equal(p[2], "the agent's first answer");
+  // A plain reply in the same thread has no parent_id and no <thread_parent>.
+  const flat = reply(sender, chan, root, "and in the main thread?", now() + 1, watch.pubkey);
+  relay.publish(flat);
+  await waitFor(() => ch.received.length === 2, { what: "the flat mention" });
+  assert.equal(ch.received[1].meta.parent_id, undefined);
+  assert.ok(!ch.received[1].content.includes("<thread_parent"));
+  // When the thread cannot be read, parent_id still comes, from the message's own tags.
+  relay.hooks.failThreadQueries = true;
+  t.after(() => {
+    relay.hooks.failThreadQueries = false;
+  });
+  const blind = under("still there?", watch.pubkey);
+  relay.publish(blind);
+  await waitFor(() => ch.received.length === 3, { what: "the subthread mention without context" });
+  assert.equal(ch.received[2].meta.parent_id, parent.id);
+  assert.ok(ch.received[2].content.endsWith('unavailable="true">thread context unavailable</thread_context>'));
+  await ch.close();
+});

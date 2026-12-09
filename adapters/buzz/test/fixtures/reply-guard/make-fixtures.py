@@ -56,12 +56,14 @@ class T:
 
     # --- what arrives
     @staticmethod
-    def tag(e, author, ch, sent, dm=False, thread=None, catch=False, text=MARK, ctx=None):
+    def tag(e, author, ch, sent, dm=False, thread=None, catch=False, text=MARK, ctx=None, parent=None):
         attrs = ' channel_id="%s" event_id="%s" author="%s" sent_at="%s"' % (ch, e, author, sent)
         if dm:
             attrs += ' dm="true"'
         if thread:
             attrs += ' thread_id="%s"' % thread
+        if parent:
+            attrs += ' parent_id="%s"' % parent
         if catch:
             attrs += ' catch_up="true"'
         block = ""
@@ -236,6 +238,12 @@ def fixtures():
     case("subthread-failed").msg(E1, OP, CH, S1, thread=T1).subthread(T1, ok=False).say()
     case("subthread-audience-agents").msg(E1, OP, CH, S1, thread=T1).subthread(T1, audience="agents").say()
     case("subthread-in-dm-thread").msg(E1, OP, DM, S1, dm=True, thread=T1).subthread(T1).say()
+    # A message in a subthread names the message it sits under (parent_id), which its thread context may not show:
+    # a reply_in_subthread under that message is in the thread. A parent_id without a thread_id is no thread link.
+    case("subthread-reply-to-parent").msg(E1, OP, CH, S1, thread=T1, parent=E3).subthread(E3).say()
+    case("subthread-reply-to-parent-in-dm").msg(E1, OP, DM, S1, dm=True, thread=T1, parent=E3).subthread(E3).say()
+    case("subthread-reply-other-than-parent").msg(E1, OP, CH, S1, thread=T1, parent=E3).subthread(ev(0x66)).say()
+    case("subthread-parent-without-thread").msg(E1, OP, CH, S1, parent=E3).subthread(E3).say()
     case("send-no-channel-reply-in-thread").msg(E1, OP, CH, S1, thread=T1).send(None, E1, []).say()
     case("send-no-channel-no-reply").msg(E1, OP, CH, S1, thread=T1).send(None, None, [OP]).say()
     # order: an answer must come after the message

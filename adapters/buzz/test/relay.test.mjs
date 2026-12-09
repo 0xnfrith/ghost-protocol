@@ -1,7 +1,7 @@
 // The checks every event passes before it reaches the session.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { channelOf, rejectReason, threadOf } from "../src/relay.mjs";
+import { channelOf, parentOf, rejectReason, threadContext, threadOf } from "../src/relay.mjs";
 import { message } from "./fake-relay.mjs";
 import { identity } from "./helpers.mjs";
 
@@ -64,6 +64,51 @@ test("a message with no marked `e` tag is top-level", () => {
   assert.equal(threadOf(withTags(["e", ROOT])), undefined);
   assert.equal(threadOf(withTags(["e", ROOT, ""])), undefined);
   assert.equal(threadOf(withTags(["e", ROOT, "", "mention"])), undefined);
+});
+
+test("a reply in a subthread names the message it sits under; a reply to the root, or a top-level message, names none", () => {
+  // As Buzz's reply_in_subthread files it: `root` is the thread, `reply` the message replied under.
+  assert.equal(parentOf(withTags(["e", ROOT, "", "root"], ["e", PARENT, "", "reply"])), PARENT);
+  assert.equal(parentOf(withTags(["e", PARENT, "", "reply"], ["e", ROOT, "", "root"])), PARENT);
+  // The last marker of each kind wins, as for the thread.
+  assert.equal(parentOf(withTags(["e", ROOT, "", "root"], ["e", PARENT, "", "reply"], ["e", OTHER_PARENT, "", "reply"])), OTHER_PARENT);
+  // A direct reply to the root: only `reply`, or both markers naming the root.
+  assert.equal(parentOf(withTags(["e", ROOT, "", "reply"])), undefined);
+  assert.equal(parentOf(withTags(["e", ROOT, "", "root"], ["e", ROOT, "", "reply"])), undefined);
+  // Top-level.
+  assert.equal(parentOf(withTags(["e", ROOT, "", "root"])), undefined);
+  assert.equal(parentOf(withTags()), undefined);
+  assert.equal(parentOf({}), undefined);
+  // A malformed `reply` is no link; a malformed `root` makes the `reply` target the root, so there is no parent.
+  assert.equal(parentOf(withTags(["e", ROOT, "", "root"], ["e", 'x" injected="yes', "", "reply"])), undefined);
+  assert.equal(parentOf(withTags(["e", "AB".repeat(32), "", "root"], ["e", PARENT, "", "reply"])), undefined);
+});
+
+test("the thread context of a subthread reply carries the message it sits under, even before the agent's last word, and cut short", () => {
+  const T = 1_800_000_000;
+  const at = (who, content, createdAt, tags) => message(who.secret, { channel: ALLOWED, content, createdAt, tags });
+  const root = at(sender, "the root", T, []);
+  const parent = at(sender, "p".repeat(400), T + 1, [["e", root.id, "", "reply"]]);
+  const own = at(watch, "the agent's answer", T + 2, [["e", root.id, "", "reply"]]);
+  const later = at(sender, "later", T + 3, [["e", root.id, "", "reply"]]);
+  const delivered = at(sender, "under the parent", T + 4, [["e", root.id, "", "root"], ["e", parent.id, "", "reply"]]);
+  const opts = { thread: root.id, channel: ALLOWED, delivered, agents: [watch.pubkey], watchPubkey: watch.pubkey, now: T + 10 };
+  const ctx = threadContext([root, parent, own, later], opts);
+  assert.equal(ctx.since, "agent_reply");
+  assert.deepEqual(ctx.entries.map((e) => e.id), [later.id]);
+  assert.equal(ctx.parent.id, parent.id);
+  assert.equal(ctx.parent.author, sender.pubkey);
+  assert.equal(ctx.parent.text, "p".repeat(300));
+  assert.equal(ctx.parent.truncated, true);
+  assert.equal(ctx.parent.allowlisted, true);
+  // Not among the events, or a reply to the root: no parent.
+  assert.equal(threadContext([root, own, later], opts).parent, undefined);
+  const flat = at(sender, "to the root", T + 4, [["e", root.id, "", "reply"]]);
+  assert.equal(threadContext([root, parent, own, later], { ...opts, delivered: flat }).parent, undefined);
+  // A copy changed after signing is not taken as the parent.
+  // (Through JSON, as off the wire: nostr-tools marks an event object it has verified, and a spread copies the mark.)
+  const changed = { ...JSON.parse(JSON.stringify(parent)), content: "changed" };
+  assert.equal(threadContext([root, changed, own], opts).parent, undefined);
 });
 
 test("a marker with a malformed id is ignored, never a thread link", () => {

@@ -2,11 +2,11 @@
 # destructive-deny: a Claude Code PreToolUse hook on the Buzz MCP tools that
 # delete, archive, leave or stop something: delete, mem_rm, notes_rm, channel_delete,
 # channel_archive, channel_leave, channel_move, member_remove, solo_worker_archive and
-# solo_worker_stop. An agent runs in auto mode
-# with no one to confirm, and Block's buzz-mcp registers these tools with no
-# gate of its own, so they are refused here unless the owner names them in the
-# plugin option buzz_allow_destructive (a comma list of tool names, empty by
-# default). The wiring is hooks/hooks.json; the list is in destructive-deny.py.
+# solo_worker_stop. Buzz gates none of them, and none loses anything for good (a
+# deleted message is only marked deleted), so by default every one is allowed. An
+# owner who wants one refused names it in the plugin option buzz_deny_tools (a
+# comma list of tool names, empty by default). The wiring is hooks/hooks.json; the
+# list is in destructive-deny.py.
 #
 # WHAT IT READS: the hook input's tool_name and the plugin option. Nothing else.
 # Log: one line per decision, the tool's name only, at <plugin data>/hooks/
@@ -14,17 +14,20 @@
 # Logic: destructive-deny.py next to this file, Python 3.9 or later.
 # Tests: test/destructive-deny.test.mjs.
 #
-# This wrapper always exits 0 and fails closed: when python3 or the logic file
-# is missing, or the logic does not exit 0, it prints a refusal, as these tools
-# are only ever called by name. The refusal travels as JSON on stdout (exit 2
-# would block as well, but with no reason).
+# This wrapper always exits 0. When python3 or the logic file is missing, or the
+# logic does not exit 0, it allows the call while buzz_deny_tools is empty (the
+# default refuses nothing), and refuses it when the owner listed tools to refuse,
+# as these tools are only ever called by name. The refusal travels as JSON on
+# stdout (exit 2 would block as well, but with no reason).
 set -u
 deny() {
-  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Destructive Buzz tools are refused by default (the destructive-deny hook could not run to check the allow list). Nothing was changed; ask your owner."}}'
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Your owner refuses some Buzz tools on this install (the plugin option buzz_deny_tools), and the destructive-deny hook could not run to check this one. Nothing was changed; ask your owner."}}'
 }
 py="$(dirname "$0")/destructive-deny.py"
 if [ -r "$py" ] && command -v python3 >/dev/null 2>&1; then
   out=$(python3 "$py" "$@") && { [ -z "$out" ] || printf '%s\n' "$out"; exit 0; }
 fi
-deny
+list=${CLAUDE_PLUGIN_OPTION_BUZZ_DENY_TOOLS:-}
+# Nothing to refuse: the call goes through.
+[ -z "${list//[[:space:],]/}" ] || deny
 exit 0
