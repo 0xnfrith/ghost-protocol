@@ -2,13 +2,14 @@
 // and the jobs it left running (a render, a transcription: the programs the image names as busy, pulse.mjs), and is answered with a reaction on that message, 🛑 when something was stopped and 👌 when
 // nothing was running. The agent reads the message too, as it reads any other, and answers it in words.
 //
-//   gp stop watch   the entrypoint's: looks for the words every few seconds, as the agent, until it is stopped
+//   gp stop watch   the entrypoint's: looks for the words every few seconds, as the agent, until it is stopped. On a hosted agent it also asks its order service whether the owner pressed Buzz's own
+//                   Stop button (below), every few seconds and only while the agent has work
 //   gp stop now     the same stop, at once, for a person who has the container (docker exec)
 //
 // The turn is ended with one Escape typed into the agent's claude (its tmux pane, the one start recorded), which is Claude Code's own interrupt; a second one would open its rewind menu. A turn that
 // is not under way gets none. The jobs get SIGTERM, and SIGKILL three seconds later when they are still there. The words are read only from the owner and the allowlist, as the channel reads them, and only in events whose signature checks. The channel does not matter: a stop in any channel the agent reads counts, and the reaction goes into that channel (an extra stop costs a restart; a stop that is missed is what this exists to prevent).
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { verifyEvent } from "nostr-tools/pure";
 import { GpError } from "./out.mjs";
 import { L, NAME } from "./layout.mjs";
@@ -16,6 +17,7 @@ import { readJson, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
 import { busyReasons, workPids } from "./pulse.mjs";
 import { readAllowlist } from "./allow.mjs";
+import { agentSecret, booted, nip98, request } from "./hosted.mjs";
 
 export const POLL_MS = 4000;
 export const STOP_WORDS = /^\s*(?:!cancel|\/stop)\s*$/i;
@@ -74,16 +76,30 @@ export async function stopNow({ env = process.env, proc, interrupt = interruptCl
 }
 
 /**
+ * Buzz's own Stop button. Buzz shows it for a hosted agent only when the plugin's agent type can interrupt, and the plugin does it through the order service (the owner's session asks, POST
+ * /v1/machines/{pubkey}/interrupt), because a plugin cannot post a message as its owner. The order service keeps the request, and the machine takes it here (POST /v1/machine/stop, signed with the
+ * agent's own key, an empty object for a body): true to the one call that took a request that is not older than two minutes. A volume that was not booted from an order service has none to ask.
+ */
+export async function takeOrderStop({ fetchImpl = fetch } = {}) {
+  const h = booted();
+  if (!h || !existsSync(L.key)) return false;
+  const body = "{}";
+  const res = await request(h.order_url, "POST", "/v1/machine/stop", { body, authorization: await nip98(agentSecret(), h.order_url, "POST", "/v1/machine/stop", body), fetchImpl });
+  return res.status === 200 && res.body?.ok === true && res.body?.stop === true;
+}
+
+/**
  * The watch. `tools` is { since(authors, seconds) -> messages, react(message, content) }, `who()` the keys whose words count (the owner and the allowlist), `stop()` the stop. Each message
  * of those keys that is only the words is stopped for and reacted to once; `store` keeps the start and what was handled, so that a restart answers nothing twice.
  */
-export async function watch({ tools, who, stop, owner, store, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
+export async function watch({ tools, who, stop, owner, store, orderStop, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   const since = Number.isInteger(saved.since) ? saved.since : Math.floor(now() / 1000);
   store.save({ since, handled: [...handled] });
   let from = since; // each look starts a minute before the newest message it has read, so that it asks for what is new and not for everything since the start, and never later than the clock: a message dated ahead (signed, and so believed) must not push the look past the owner's real words
   let lastError = "";
+  let lastOrderError = "";
   for (;;) {
     try {
       const keys = who();
@@ -102,6 +118,21 @@ export async function watch({ tools, who, stop, owner, store, now = Date.now, sl
       const why = `${err?.message ?? err}`;
       if (why !== lastError) log(why);
       lastError = why;
+    }
+    // Buzz's Stop button, asked of the order service while there is work to stop: its own try, so that a relay that does not answer never hides a stop, and the other way round.
+    if (orderStop && working()) {
+      try {
+        const asked = await orderStop();
+        lastOrderError = "";
+        if (asked) {
+          const done = await stop();
+          log(`stopped for Buzz's Stop button (turn ${done.turn}, jobs ${done.jobs})`);
+        }
+      } catch (err) {
+        const why = `${err?.message ?? err}`;
+        if (why !== lastOrderError) log(why);
+        lastOrderError = why;
+      }
     }
     await sleep(pollMs);
   }
@@ -158,6 +189,8 @@ export async function stop(argv, out, deps = {}) {
     tools: deps.tools ?? stopTools({ url: s.relay, secret: s.secret, authTag: s.authTag, Client: RelayClient }),
     who: () => [s.owner, ...readAllowlist().map((e) => e.pubkey)],
     stop: deps.stopNow ?? stopNow,
+    // Only a hosted agent has an order service to ask, and only while it has work: an idle agent has nothing to stop.
+    ...((deps.orderStop ?? (booted() ? takeOrderStop : undefined)) ? { orderStop: deps.orderStop ?? takeOrderStop, working: deps.working ?? (() => busyReasons({ env: process.env }).length > 0) } : {}),
     owner: s.owner,
     store: { load: () => readJson(L.stop), save: (v) => writeJson(L.stop, v) },
     log,

@@ -10,7 +10,10 @@ import { finalizeEvent, generateSecretKey, getEventHash, getPublicKey } from "no
 const data = mkdtempSync(join(tmpdir(), "gp-stop-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { watch, stopNow, endJobs, interruptClaude, stopTools, signed, stop, STOP_WORDS, POLL_MS } = await import("../stop.mjs");
+const { watch, stopNow, endJobs, interruptClaude, stopTools, signed, stop, takeOrderStop, STOP_WORDS, POLL_MS } = await import("../stop.mjs");
+const { hosted } = await import("../hosted.mjs");
+const { makeOut } = await import("../out.mjs");
+const { fakeOrder } = await import("./fake-order.mjs");
 const { workPids } = await import("../pulse.mjs");
 const { readJson, writeJson } = await import("../files.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
@@ -333,4 +336,97 @@ test("gp stop now says what it stopped, gp stop watch keeps its start and what i
   assert.equal(readJson(L.stop).handled.length, 1);
   for (const bad of [[], ["other"], ["now", "x"], ["watch", "x"]]) await assert.rejects(stop(bad, out), (e) => e.code === "usage");
   assert.equal(POLL_MS, 4000);
+});
+
+// Buzz's own Stop button: the plugin asks the order service, and a hosted agent takes the request from it while it works.
+const publicHost = async () => [{ address: "93.184.216.34" }];
+async function hostedVolume() {
+  reset();
+  const s = await fakeOrder();
+  await hosted(["start"], makeOut({ write() {} }, { write() {} }), { env: { GP_BOOT_TOKEN: s.token, GP_ORDER_URL: s.origin }, lookup: publicHost });
+  return s;
+}
+
+test("the agent takes the owner's Stop from its order service with a call signed by its own key, and an empty object for a body", async () => {
+  const s = await hostedVolume();
+  s.stopQueue.push(true, false);
+  assert.equal(await takeOrderStop(), true);
+  assert.equal(await takeOrderStop(), false, "a request is taken once: the service says so");
+  assert.deepEqual(s.stopAsks, ["{}", "{}"]);
+  assert.deepEqual(s.calls.filter((c) => c[1] === "/v1/machine/stop").map((c) => c[0]), ["POST", "POST"]);
+  await s.close();
+});
+
+test("anything but the service's own `stop: true` is no stop: a refusal, a malformed answer, a string that says true", async () => {
+  const s = await hostedVolume();
+  for (const [status, answer] of [[200, { ok: true, stop: false }], [200, { ok: true }], [200, { ok: true, stop: "true" }], [200, { ok: false, stop: true }], [200, { stop: true }], [401, { ok: false, error: "unauthorized" }], [503, { ok: false, error: "unavailable" }]]) {
+    s.stopStatus = status;
+    s.stopAnswer = answer;
+    assert.equal(await takeOrderStop(), false, JSON.stringify([status, answer]));
+  }
+  await s.close();
+});
+
+test("a volume that was not booted from an order service has none to ask, and the service that does not answer is an error for the watch to say", async () => {
+  reset();
+  assert.equal(await takeOrderStop(), false);
+  const s = await hostedVolume();
+  await s.close();
+  await assert.rejects(takeOrderStop(), (e) => e.code === "order-unreachable");
+});
+
+test("the watch asks the order service while there is work, stops for the owner's button once, and says what it stopped", async () => {
+  const h = harness();
+  const asks = [];
+  const answers = [false, false, true, false, false];
+  h.at(30_000, () => undefined);
+  await h.run({ orderStop: async () => (asks.push(h.t), answers.shift() === true), working: () => true });
+  assert.equal(h.stops, 1);
+  assert.equal(asks.length > 3, true, "it asks at every look");
+  assert.deepEqual(h.reactions, [], "no message was stopped for, so none is answered");
+  assert.ok(h.logs.some((l) => /Stop button/.test(l)), h.logs.join("|"));
+});
+
+test("the watch does not ask while the agent has no work, and asks again as soon as it has", async () => {
+  const h = harness();
+  let busy = false;
+  const asks = [];
+  h.at(20_000, () => { busy = true; });
+  h.at(40_000, () => undefined);
+  await h.run({ orderStop: async () => (asks.push(h.t), false), working: () => busy });
+  assert.ok(asks.length > 0 && asks.every((t) => t >= T0 + 20_000), `asked at ${asks.map((t) => t - T0)}`);
+});
+
+test("a service that does not answer is said once and does not stop the relay's words from stopping, and the relay's silence does not hide the button", async () => {
+  const h = harness();
+  h.at(10_000, () => h.say("/stop"));
+  let n = 0;
+  await h.run({ orderStop: async () => { n++; throw new Error("the order service did not answer"); }, working: () => true });
+  assert.equal(h.stops, 1, "the owner's words stopped all the same");
+  assert.equal(h.logs.filter((l) => /order service did not answer/.test(l)).length, 1, "said once");
+  assert.ok(n > 3);
+  const g = harness();
+  g.tools.since = async () => { throw new Error("the relay does not answer"); };
+  const answers = [false, true];
+  await g.run({ orderStop: async () => answers.shift() === true, working: () => true });
+  assert.equal(g.stops, 1, "the button works while the relay is down");
+});
+
+test("gp stop watch asks the order service only for a hosted agent, and the stop is the same stop", async () => {
+  const out = { header() {}, kv() {}, log() {} };
+  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", secret: new Uint8Array(32), agent: "ab".repeat(32), authTag: null });
+  // A volume that was not booted: no order service, so the watch is given none to ask.
+  reset();
+  const plain = harness();
+  plain.at(5_000, () => plain.say("/stop"));
+  await assert.rejects(stop(["watch"], out, { settings, tools: plain.tools, stopNow: plain.stop, timing: { now: () => plain.t, sleep: async (ms) => { await plain.sleep(ms); if (plain.stops) throw new Error("done"); } } }), /done/);
+  // A hosted one: the button is taken from the order service and ends the turn through the same stop.
+  const s = await hostedVolume();
+  s.stopQueue.push(false, true);
+  const hosted1 = harness();
+  hosted1.at(60_000, () => undefined);
+  await assert.rejects(stop(["watch"], out, { settings, tools: hosted1.tools, stopNow: hosted1.stop, working: () => true, timing: { now: () => hosted1.t, sleep: async (ms) => { await hosted1.sleep(ms); if (hosted1.stops) throw new Error("done"); } } }), /done/);
+  assert.equal(hosted1.stops, 1);
+  assert.equal(s.stopAsks.length >= 2, true);
+  await s.close();
 });

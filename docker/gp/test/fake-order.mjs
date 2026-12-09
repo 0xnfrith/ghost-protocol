@@ -26,6 +26,8 @@ export async function fakeOrder({ pack = null } = {}) {
     calls: [],
     statuses: [],
     posted: [],
+    stopAsks: [],
+    stopQueue: [],
     names: [],
     seen: new Set(),
     origin: "",
@@ -100,6 +102,13 @@ export async function fakeOrder({ pack = null } = {}) {
       s.posted.push([req.url, body.toString("utf8")]);
       if (s.postRedirect) return send(302, "", { location: "/v1/machine/other" });
       return send(s.postStatus ?? 200, s.postAnswer ?? { ok: true, url: "https://media.test/signed" });
+    }
+    // The agent's stop route (the owner's Stop in Buzz): each call is kept in `stopAsks` with its body, and answers the next of `stopQueue` (true: there was a request), `stopStatus` and `stopAnswer` replace the answer.
+    if (req.method === "POST" && req.url === "/v1/machine/stop") {
+      if (!agentEvent(req, body)) return refused();
+      s.stopAsks.push(body.toString("utf8"));
+      if (s.stopStatus && s.stopStatus !== 200) return send(s.stopStatus, s.stopAnswer ?? { ok: false, error: "unavailable" });
+      return send(200, s.stopAnswer ?? { ok: true, stop: s.stopQueue.shift() === true });
     }
     // The agent's name route: `nameStatus` and `nameAnswer` say what comes back, `names` is what was asked, and a name that was kept is the config's from then on, as the real service has it.
     if (req.method === "POST" && req.url === "/v1/machine/name") {
