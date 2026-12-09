@@ -28,10 +28,16 @@ TOKEN=$(printf 'x%.0s' $(seq 1 40))
 block() { awk -v open="$2" -v sib="^$3[^ #]" '$0 ~ open { f = 1; next } f && $0 ~ sib { f = 0 } f' "$1"; }
 
 # 1. The no-bump list: every entry names at least one file in this tree (a stale entry fails here), with the same reading as
-# ci/bump's (a folder ends in /, a * matches any text, / included).
+# ci/bump's (a folder ends in /, a * matches any text, / included). In the public export (no tools/publish/internal/), the entries
+# under "# Never published" name nothing, as the export leaves those paths out: there, each of them must name nothing, and every
+# other entry must still name a file.
 files=$(git -C "$ROOT" ls-files)
 entries=$(grep -vE '^[[:space:]]*(#|$)' "$LIST")
+never=$(awk '/^# Never published/ { f = 1; next } /^#/ || /^[[:space:]]*$/ { next } f' "$LIST")
+in_export=yes
+[ -d "$ROOT/tools/publish/internal" ] && in_export=no
 check_eq "the list has entries" "$([ -n "$entries" ] && echo yes)" "yes"
+check_eq "the list has its never-published entries" "$([ -n "$never" ] && echo yes)" "yes"
 while IFS= read -r e; do
   n=0
   while IFS= read -r f; do
@@ -42,7 +48,11 @@ while IFS= read -r e; do
       *) [[ $f == "$e" ]] && n=$((n + 1)) ;;
     esac
   done <<<"$files"
-  check_eq "no-bump entry '$e' names a file in the tree" "$([ "$n" -gt 0 ] && echo yes)" "yes"
+  if [ "$in_export" = yes ] && grep -qxF -e "$e" <<<"$never"; then
+    check_eq "no-bump entry '$e' names nothing in the public export" "$n" "0"
+  else
+    check_eq "no-bump entry '$e' names a file in the tree" "$([ "$n" -gt 0 ] && echo yes)" "yes"
+  fi
 done <<<"$entries"
 check_eq "CI is not on the list: a workflow change makes a release" "$(grep -cE '^\.github/(workflows/)?$|^\.github/\*|^\.github/workflows/\*' "$LIST")" "0"
 
@@ -81,10 +91,15 @@ exit 1
 STUB
 chmod +x "$T/bin/gh"
 export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" T
+# The scan's word list for every run here: a made-up word, so the tests read the same in the internal tree and in the public
+# export, which has no internal list (tools/publish/internal/ is never exported).
+printf 'zorblax\n' >"$T/test-words"
+export GP_BUMP_WORDS="$T/test-words"
 
 PJ_TEXT='{
   "name": "widget",
   "version": "%s",
+  "repository": "%s",
   "description": "A widget.",
   "userConfig": {
     "x": { "type": "string", "default": "" }
@@ -94,17 +109,21 @@ PJ_TEXT='{
 # world <version>: a bare origin with main at that version (its first commit, a release), the real no-bump list, a clone for the
 # merges ($T/d) and one for the job ($T/w).
 world() {
-  rm -rf "$T/origin.git" "$T/d" "$T/w" "$T/pr" "$T/labels" "$GH_LOG"
+  rm -rf "$T/origin.git" "$T/d" "$T/w" "$T/pr" "$T/labels" "$GH_LOG" "$T/public.git" "$T/pub"
   mkdir -p "$T/labels"
+  # The public repository, whose tags say what was released: one commit, no tag yet (tag_public adds them).
+  git init -q -b main --bare "$T/public.git"
+  git init -q -b main "$T/pub" && git -C "$T/pub" commit -q --allow-empty -m public && git -C "$T/pub" push -q "$T/public.git" main 2>/dev/null
   git init -q -b main --bare "$T/origin.git"
   git clone -q "$T/origin.git" "$T/d" 2>/dev/null
   mkdir -p "$T/d/.claude-plugin" "$T/d/tools/release"
   # shellcheck disable=SC2059
-  printf "$PJ_TEXT" "$1" >"$T/d/.claude-plugin/plugin.json"
+  printf "$PJ_TEXT" "$1" "$T/public.git" >"$T/d/.claude-plugin/plugin.json"
   cp "$LIST" "$T/d/tools/release/no-bump"
   git -C "$T/d" add -A && git -C "$T/d" commit -q -m "Start at $1" && git -C "$T/d" push -q origin main 2>/dev/null
   git clone -q "$T/origin.git" "$T/w" 2>/dev/null
 }
+tag_public() { git -C "$T/pub" tag "v$1" && git -C "$T/pub" push -q "$T/public.git" "v$1" 2>/dev/null; } # version: it was released
 n=0
 merge() { # subject file...: a squash merge to main that changes those files, "(#<n>)" after the subject
   local f
@@ -350,6 +369,52 @@ check_eq "scan: the made bump is scanned too: exit 1" "$rc" "1"
 check_has "scan: says the scan stops the bump" "the publish scan stops the bump; nothing is pushed" "$out"
 check_eq "scan: a stopped bump: nothing pushed" "$(branch_head)" "none"
 
+# The notes reach back to the last released version (its tag on the public repository): a version merged but never tagged carries
+# its merges into the next release's notes; once it is tagged, the next notes start after it. The bump merges themselves are not
+# lines. A public repository that cannot be read, or a repository that is not an address, refuses with nothing pushed.
+world 1.0.0
+tag_public 1.0.0
+merge "hooks: one" hooks/a.sh >/dev/null
+bump apply
+merge_bump
+merge "hooks: two" hooks/b.sh >/dev/null
+bump apply
+check_eq "unreleased: exit 0" "$rc" "0"
+check_eq "unreleased: the next version" "$(version_on_branch)" "1.0.2"
+check_eq "unreleased: the version never tagged carries its merges into the notes" "$(at_branch tools/release/notes.md | tail -n +3)" \
+  $'- hooks: one\n- hooks: two'
+world 1.0.0
+tag_public 1.0.0
+merge "hooks: one" hooks/a.sh >/dev/null
+bump apply
+merge_bump
+tag_public 1.0.1
+merge "hooks: two" hooks/b.sh >/dev/null
+bump apply
+check_eq "released: the notes start after the last tagged version" "$(at_branch tools/release/notes.md | tail -n +3)" "- hooks: two"
+world 1.0.0
+merge "hooks: one" hooks/a.sh >/dev/null
+bump apply
+merge_bump
+merge "hooks: two" hooks/b.sh >/dev/null
+bump apply
+check_eq "no tag at all: the notes start at the last version change" "$(at_branch tools/release/notes.md | tail -n +3)" "- hooks: two"
+world 1.0.0
+merge "hooks: one" hooks/a.sh >/dev/null
+rm -rf "$T/public.git"
+bump apply
+check_eq "public unreadable: exit 1" "$rc" "1"
+check_has "public unreadable: says so" "cannot read the tags of" "$out"
+check_eq "public unreadable: nothing pushed" "$(branch_head)" "none"
+world 1.0.0
+sed -i "s#\"repository\": \"[^\"]*\"#\"repository\": \"--upload-pack=touch $T/pwned\"#" "$T/d/.claude-plugin/plugin.json"
+git -C "$T/d" commit -q -am "a repository that is not an address" && git -C "$T/d" push -q origin main 2>/dev/null
+merge "hooks: one" hooks/a.sh >/dev/null
+bump apply
+check_eq "not an address: exit 1" "$rc" "1"
+check_eq "not an address: nothing run" "$([ -e "$T/pwned" ] && echo ran || echo no)" "no"
+check_eq "not an address: nothing pushed" "$(branch_head)" "none"
+
 # 10. The bump stays narrow: main is read again before the push, and a bump that would change anything but plugin.json's version
 # and the notes against it is refused, red, with nothing pushed. Here main moves during the run.
 world 1.0.0
@@ -484,6 +549,25 @@ scripts=$(awk '/^        run: \|$/ { f = 1; next } /^        run: / { sub(/^    
 check_not "no \${{ }} in any run:" '${{' "$scripts"
 check_eq "one run at a time, never cancelled" "$(block "$WF" '^concurrency:' '' | grep -v '^ *#' | grep .)" \
   $'  group: release-bump\n  cancel-in-progress: false'
+
+# 14. The same tests pass in the public export, which is where the public repository's Tests run them: the working tree as a commit
+# (a scratch index, so the real one is untouched), exported by tools/publish/export, and this file run there.
+if [ "$in_export" = no ] && [ -z "${BUMP_IN_EXPORT:-}" ]; then
+  idx=$T/export-index
+  GIT_INDEX_FILE=$idx git -C "$ROOT" add -A
+  tree=$(GIT_INDEX_FILE=$idx git -C "$ROOT" write-tree)
+  commit=$(git -C "$ROOT" commit-tree "$tree" -m "the working tree")
+  mkdir "$T/export"
+  rc=0
+  (cd "$ROOT" && tools/publish/export --dir "$commit" "$T/export") >/dev/null 2>&1 || rc=$?
+  check_eq "export: made" "$rc" "0"
+  git -C "$T/export" init -q -b main && git -C "$T/export" add -A && git -C "$T/export" commit -q -m export
+  check_eq "export: has no internal word list" "$([ -e "$T/export/tools/publish/internal" ] && echo yes || echo no)" "no"
+  rc=0
+  eout=$(BUMP_IN_EXPORT=1 bash "$T/export/tools/release/t/bump.sh" 2>&1) || rc=$?
+  check_eq "export: these tests pass in the public export" "$rc" "0"
+  [ "$rc" -eq 0 ] || grep '^FAIL' <<<"$eout" | head -n 10
+fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

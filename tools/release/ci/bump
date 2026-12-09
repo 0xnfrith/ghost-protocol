@@ -15,8 +15,14 @@
 # What is pending: the commits of main's first-parent history after its last version change (a commit whose plugin.json version
 # differs from its first parent's, as tools/release/ci/tag reads it) that change a file the no-bump list does not name. The bump's
 # own merge is a version change, so it is never pending itself: no loop. Each run reads main as it is when it runs, not the pushed
-# commit, so a run that GitHub drops from the queue loses nothing. A shipped commit that merged after the bump was last updated, and before it
-# merged, is in that release but not in its notes: the next bump's notes name it, with the version it went out in.
+# commit, so a run that GitHub drops from the queue loses nothing.
+#
+# The notes reach back further: to the last version that was released, the newest version change whose v<version> tag is on the
+# public repository (plugin.json's "repository", read with an anonymous `git ls-remote --tags`, no token sent). A version merged but
+# never tagged (its public Tests run failed, say) never shipped, so the next release carries its merges, and its notes name them. A
+# public repository that cannot be read refuses, with nothing pushed. Without a "repository", or with no tagged version at all, the
+# notes start at the last version change. A shipped commit that merged after the bump was last updated, and before it merged, is in
+# that release but not in its notes: the next bump's notes name it, with the version it went out in.
 #
 # The version: patch, one per release, not one per merge. A label release:minor or release:major on a pending commit's pull request
 # raises it; the highest wins.
@@ -186,13 +192,38 @@ public_title() { # commit: its public title (as `scan subject` makes it), or the
   esac
 }
 
-# The notes: one line per pending merge; then any merge the last release went out with that its notes missed.
+# The last released version: the newest version change whose tag is on the public repository. The read sends no credential.
+released=""
+url=$(git show "$tip:$PJ" | jq -r '.repository // empty')
+if [ -n "$url" ]; then
+  [[ $url =~ ^(https://[A-Za-z0-9.-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|/[A-Za-z0-9._/-]+)$ ]] ||
+    refuse "plugin.json's repository ($url) is not an https address of a repository"
+  tags=$(env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 GIT_TERMINAL_PROMPT=0 \
+    git ls-remote --tags --refs "$url" 'v*' 2>/dev/null) ||
+    refuse "cannot read the tags of $url, so the notes cannot say what shipped since the last release; nothing is pushed"
+  while IFS= read -r c; do
+    version_change "$c" || continue
+    if grep -qE "[[:space:]]refs/tags/v$(version_at "$c" | sed 's/\./\\./g')\$" <<<"$tags"; then released=$c; break; fi
+  done < <(git log --first-parent --format=%H "$tip" -- "$PJ")
+fi
+
+# The notes: one line per merge that shipped code since the last released version and is not a version change itself (versions
+# merged but never released carry over), then one per pending merge; then any merge the last release went out with that its notes
+# missed.
 lines=()
+if [ -n "$released" ] && [ "$released" != "$last" ]; then
+  while IFS= read -r c; do
+    version_change "$c" && continue
+    ships "$c" || continue
+    t=$(public_title "$c") || exit 1
+    lines+=("- $t")
+  done < <(git rev-list --first-parent --reverse "$released..$last")
+fi
 for c in "${pending[@]}"; do
   t=$(public_title "$c") || exit 1
   lines+=("- $t")
 done
-if [ -n "$prev" ] && last_notes=$(git show "$last:$NOTES" 2>/dev/null); then
+if [ -n "$prev" ] && { [ -z "$released" ] || [ "$released" = "$last" ]; } && last_notes=$(git show "$last:$NOTES" 2>/dev/null); then
   while IFS= read -r c; do
     [ "$c" != "$last" ] || continue
     ships "$c" || continue
