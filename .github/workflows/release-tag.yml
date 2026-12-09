@@ -1,0 +1,63 @@
+# The tag workflow: when the Tests run of a push to main has passed, it runs tools/release/ci/tag, which cuts v<version> on that
+# commit if it changes the version in .claude-plugin/plugin.json, once every check and status on the commit is green, and starts the
+# release workflow on the tag. Deciding to release stays a person's: the version change merged to main is that decision.
+#
+# Only a push to main of this repository tags: not a pull request's run, not a fork's, not a failed run. It runs in a public
+# repository only, so the private source it is published from never tags.
+#
+# The credential is this run's own token (github.token): GitHub makes it for each run and it ends with the job; nothing is stored.
+# It may push the tag (contents: write), start the release workflow on it (actions: write: a tag pushed with this token starts no
+# workflow by itself) and read the commit's checks and statuses, nothing else. The tag is made as "GP Publisher". The checkout is
+# of the default branch, with no credential kept; of the commit that ran, only its files are read (plugin.json, the required checks).
+#
+# When Tests ends before another check on the commit, ci/tag waits for that check (GP_TAG_WAIT), leaving out this job's own.
+name: release-tag
+
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+
+permissions: {}
+
+# One run at a time per commit: a Tests run re-run on the same commit waits, then finds the tag there.
+concurrency:
+  group: release-tag-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  release-tag:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # the tag
+      actions: write # the release workflow, started on the tag
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: tools/release/ci/tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GP_TAG_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -e tools/release/ci/tag ]; then
+            echo "::notice title=Nothing tagged::No tools/release/ci/tag in this tree."
+            exit 0
+          fi
+          if [ ! -x tools/release/ci/tag ]; then
+            echo "::error file=tools/release/ci/tag::tools/release/ci/tag is not executable (chmod +x, and commit the mode)"
+            exit 1
+          fi
+          exec ./tools/release/ci/tag

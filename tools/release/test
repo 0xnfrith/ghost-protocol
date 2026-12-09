@@ -18,20 +18,26 @@ export GIT_AUTHOR_NAME="Dev" GIT_AUTHOR_EMAIL="dev@example.com" GIT_COMMITTER_NA
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 for tool in git jq; do command -v "$tool" >/dev/null || { echo "SKIP  $tool is not installed"; exit 0; }; done
 
-# A stand-in gh: `gh api --paginate <path>` prints $GH_RUNS (a JSON file) and logs the path to $GH_LOG; anything else fails.
+# A stand-in gh: `gh api --paginate <path>` logs the path to $GH_LOG and prints the commit's statuses ($GH_STATUSES, a JSON
+# file, or none) for a statuses path, else its check runs ($GH_RUNS, a JSON file). When $GH_RUNS.next is there, it then takes the
+# place of $GH_RUNS: what GitHub says on the next read. Anything else fails.
 mkdir "$T/bin"
 cat >"$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1:-}" = api ] && [ "${2:-}" = --paginate ]; then
   echo "$3" >>"$GH_LOG"
+  case $3 in
+    */statuses\?*) if [ -f "$GH_STATUSES" ]; then cat "$GH_STATUSES"; else echo '[]'; fi; exit 0 ;;
+  esac
   [ -f "$GH_RUNS" ] || exit 1
   cat "$GH_RUNS"
+  if [ -f "$GH_RUNS.next" ]; then mv "$GH_RUNS.next" "$GH_RUNS"; fi
   exit 0
 fi
 exit 1
 STUB
 chmod +x "$T/bin/gh"
-export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_RUNS="$T/runs.json"
+export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_RUNS="$T/runs.json" GH_STATUSES="$T/statuses.json" GP_RELEASE_POLL=0
 
 # runs <name:app:status:conclusion>...: what GitHub reports for the commit.
 runs() {
@@ -40,13 +46,19 @@ runs() {
     IFS=: read -r name app status concl <<<"$a"
     items+=("{\"name\":\"$name\",\"app\":{\"id\":$app},\"status\":\"$status\",\"conclusion\":$([ -n "$concl" ] && echo "\"$concl\"" || echo null)}")
   done
-  printf '{"total_count":%d,"check_runs":[%s]}\n' "$#" "$(IFS=,; echo "${items[*]:-}")" >"$GH_RUNS"
+  printf '{"total_count":%d,"check_runs":[%s]}\n' "$#" "$(IFS=,; echo "${items[*]:-}")" >"${RUNS_TO:-$GH_RUNS}"
+}
+# statuses <context:state>...: the commit statuses GitHub reports, newest first.
+statuses() {
+  local items=() a
+  for a in "$@"; do items+=("{\"context\":\"${a%%:*}\",\"state\":\"${a#*:}\"}"); done
+  printf '[%s]\n' "$(IFS=,; echo "${items[*]:-}")" >"$GH_STATUSES"
 }
 green() { runs all-tests:15368:completed:success gates:15368:completed:success; }
 
 # A world: a bare origin at $T/acme/widget.git and a clone at $T/w, main at version $1.
 world() {
-  rm -rf "$T/acme" "$T/w" "$GH_LOG"
+  rm -rf "$T/acme" "$T/w" "$GH_LOG" "$GH_STATUSES" "$GH_RUNS.next"
   mkdir -p "$T/acme"
   git init -q -b main --bare "$T/acme/widget.git"
   git clone -q "$T/acme/widget.git" "$T/w" 2>/dev/null
@@ -80,7 +92,8 @@ check_has "dry run: says what it would do" "would:    make the annotated tag v1.
 check_has "dry run: says it is a dry run" "dry run, nothing tagged" "$out"
 check_eq "dry run: no tag on the remote" "$(remote_tags)" ""
 check_eq "dry run: no tag here" "$(git -C "$T/w" tag --list)" ""
-check_eq "the check runs of the tip commit were asked for" "$(cat "$GH_LOG")" "repos/acme/widget/commits/$(git -C "$T/w" rev-parse HEAD)/check-runs?per_page=100"
+check_eq "the check runs and statuses of the tip commit were asked for" "$(cat "$GH_LOG")" \
+  "repos/acme/widget/commits/$(git -C "$T/w" rev-parse HEAD)/check-runs?per_page=100"$'\n'"repos/acme/widget/commits/$(git -C "$T/w" rev-parse HEAD)/statuses?per_page=100"
 
 # --apply cuts an annotated tag on the commit, and pushes it.
 run --apply
@@ -130,6 +143,72 @@ done
 runs all-tests:15368:completed:success docs:15368:completed:skipped lint:15368:completed:neutral
 run
 check_eq "skipped and neutral checks do not stop it" "$rc" "0"
+
+# Commit statuses count too: the newest of each context.
+for case in "a failed status|deploy:failure" "an errored status|deploy:error" "a pending status|deploy:pending" \
+  "a status failed after it passed|deploy:failure deploy:success"; do
+  green
+  # shellcheck disable=SC2086
+  statuses ${case#*|}
+  run --apply
+  check_eq "${case%%|*}: refused (exit 2)" "$rc" "2"
+  check_has "${case%%|*}: names the status" "not green: status deploy" "$out"
+  check_eq "${case%%|*}: nothing tagged" "$(remote_tags)" ""
+done
+statuses deploy:success deploy:failure
+run
+check_eq "a status that passed after it failed: ok" "$rc" "0"
+rm -f "$GH_STATUSES"
+
+# --wait: a check still running is read again until it ends; a failure stops the wait at once; the wait has an end.
+runs all-tests:15368:completed:success lint:15368:in_progress:
+: >"$GH_LOG"
+RUNS_TO=$GH_RUNS.next runs all-tests:15368:completed:success lint:15368:completed:success
+run --wait 60
+check_eq "--wait: a check that ends green: ok" "$rc" "0"
+check_has "--wait: says it reads them again" "not finished; reading them again" "$out"
+check_eq "--wait: read twice" "$(grep -c check-runs "$GH_LOG")" "2"
+: >"$GH_LOG"
+runs all-tests:15368:in_progress:
+RUNS_TO=$GH_RUNS.next runs all-tests:15368:completed:failure
+run --wait 60
+check_eq "--wait: a check that ends red: refused" "$rc" "2"
+check_has "--wait: the red check is named" "required: all-tests  failed (failure)" "$out"
+: >"$GH_LOG"
+runs all-tests:15368:completed:success lint:15368:completed:failure other:15368:in_progress:
+run --wait 60
+check_eq "--wait: something already red: refused" "$rc" "2"
+check_eq "--wait: no second read when something is red" "$(grep -c check-runs "$GH_LOG")" "1"
+: >"$GH_LOG"
+runs all-tests:15368:completed:success lint:15368:in_progress:
+run --wait 0
+check_eq "--wait 0: a running check is refused" "$rc" "2"
+check_eq "--wait 0: one read" "$(grep -c check-runs "$GH_LOG")" "1"
+GP_RELEASE_POLL=1 run --wait 2
+check_eq "--wait: still running at the end: refused" "$rc" "2"
+check_has "--wait: says it is not green" "is not green: nothing is tagged" "$out"
+runs gates:15368:completed:success
+RUNS_TO=$GH_RUNS.next runs all-tests:15368:completed:success
+run --wait 60
+check_eq "--wait: a required check not reported yet is waited for" "$rc" "0"
+run --wait soon
+check_eq "--wait: not a number: refused" "$rc" "2"
+
+# --ignore-check: the named check run of GitHub Actions is left out, nothing else.
+runs all-tests:15368:completed:success release-tag:15368:in_progress:
+run --ignore-check release-tag
+check_eq "--ignore-check: its own running job is left out" "$rc" "0"
+runs all-tests:15368:completed:success release-tag:99:in_progress:
+run --ignore-check release-tag
+check_eq "--ignore-check: the same name from another app still counts" "$rc" "2"
+runs all-tests:15368:completed:success release-tag:15368:in_progress: lint:15368:in_progress:
+run --ignore-check release-tag
+check_eq "--ignore-check: another running check still counts" "$rc" "2"
+runs all-tests:15368:completed:success
+run --ignore-check all-tests
+check_eq "--ignore-check: a required check cannot be left out" "$rc" "2"
+check_has "--ignore-check: says it is required" "that check is required" "$out"
+green
 rm "$GH_RUNS"
 run
 check_eq "GitHub unreadable: refused (exit 2)" "$rc" "2"
@@ -197,7 +276,8 @@ world 1.2.3
 printf '#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/tags/*) echo "no tags" >&2; exit 1;; esac; done\n' >"$T/acme/widget.git/hooks/pre-receive"
 chmod +x "$T/acme/widget.git/hooks/pre-receive"
 run --apply
-check_eq "a refused push: exit 2" "$rc" "2"
+check_eq "a refused push: exit 3" "$rc" "3"
+check_has "a refused push: says so" "the push of v1.2.3 was refused" "$out"
 check_eq "a refused push: no local tag is left" "$(git -C "$T/w" tag --list)" ""
 check_eq "a refused push: no remote tag" "$(remote_tags)" ""
 
@@ -205,7 +285,7 @@ check_eq "a refused push: no remote tag" "$(remote_tags)" ""
 world 1.2.3
 run --repo other/name
 check_has "--repo is used for GitHub" "(other/name)" "$out"
-check_eq "--repo: GitHub is asked about it" "$(sed 's#/commits.*##' "$GH_LOG")" "repos/other/name"
+check_eq "--repo: GitHub is asked about it" "$(sed 's#/commits.*##' "$GH_LOG" | sort -u)" "repos/other/name"
 run --no-such-option
 check_eq "an unknown option: refused" "$rc" "2"
 run --remote nowhere

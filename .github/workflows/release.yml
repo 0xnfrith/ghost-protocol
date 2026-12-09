@@ -1,6 +1,7 @@
 # The release workflow, a skeleton: on a version tag (v*) it runs tools/release/ci/run, which builds the image for linux/amd64 and
 # linux/arm64 from the tagged tree, pushes it, writes the release notes and attaches the install files. Until that script is in
-# the tree, this workflow passes with a notice and makes nothing. The tag itself is cut by tools/release/release, never here.
+# the tree, this workflow passes with a notice and makes nothing. The tag itself is cut by tools/release/release, never here: by the
+# tag workflow (release-tag.yml, which then starts this one on the tag with workflow_dispatch) or by hand.
 #
 # tools/release/ci/run runs from the root of a full clone of the tag, with node 22, python3, jq, git and Docker (with buildx) on
 # the PATH, and these in its environment:
@@ -25,7 +26,8 @@ name: release
 on:
   push:
     tags: ['v*']
-  # By hand, from the Actions tab, on a tag: to re-run a release whose run failed.
+  # On a tag: from the tag workflow, whose pushed tag starts nothing by itself, or by hand from the Actions tab, to re-run a release
+  # whose run failed. The same jobs run as on a pushed tag.
   workflow_dispatch:
   # A pre-release made a full release (tools/release/mark promote), or a release published as full: the promote job.
   release:

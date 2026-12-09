@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # release: cuts a release tag. A dry run unless --apply is given.
 #
-#   release [--apply] [--commit <sha>] [--remote <name>] [--branch <name>] [--repo <owner/name>] [<tag>]
+#   release [--apply] [--commit <sha>] [--remote <name>] [--branch <name>] [--repo <owner/name>] [--wait <seconds>]
+#           [--ignore-check <name>] [<tag>]
 #
 # Run it from a clone of the repository that is released (the public copy, for a public release). It
 #   1. fetches <branch> (default main) and the tags from <remote> (default origin) and takes the commit to release: the tip of
@@ -11,12 +12,17 @@
 #   3. checks that the tag is new, on <remote> and here (a tag is never moved or deleted), and that its version is higher than
 #      every existing v* tag's (semantic-version order, a pre-release below its release);
 #   4. checks that the commit is green on GitHub: every check in .github/required-checks (as it is at that commit) has completed
-#      with success, from the app the list names, and no other check run on the commit has failed or is still running;
+#      with success, from the app the list names, no other check run on the commit has failed or is still running, and no
+#      commit status on it is failed or pending. With --wait, while nothing has failed but a check is still running (or a
+#      required one is not reported yet), it reads them again every GP_RELEASE_POLL seconds (default 20), for up to that many
+#      seconds. --ignore-check leaves out the check runs of that name from GitHub Actions: the tag workflow's own job, which
+#      runs on the commit while it is read (a required check cannot be left out);
 #   5. prints the plan. With --apply it then makes an annotated tag on that commit and pushes it, plainly (never a force). The
-#      release workflow runs on that tag. This script is the only thing that cuts one.
+#      release workflow runs on that tag. This script cuts every tag: by hand, or from the tag workflow (ci/tag).
 #
 # GitHub is read with gh (GH_HOST, GH_TOKEN as gh takes them); <owner/name> comes from <remote>'s address unless --repo is given.
-# Needs git, gh and jq. Exit 0: the plan holds (and was applied). Exit 2: refused, with the reason.
+# Needs git, gh and jq. Exit 0: the plan holds (and was applied). Exit 2: refused, with the reason. Exit 3: the remote refused the
+# push of the tag (the local tag is removed, and nothing is tried another way).
 set -euo pipefail
 
 die() { echo "release: $*" >&2; exit 2; }
@@ -26,6 +32,8 @@ commit=""
 remote=origin
 branch=main
 repo=""
+wait=0
+ignore=""
 tag=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -34,6 +42,8 @@ while [ $# -gt 0 ]; do
     --remote) [ $# -ge 2 ] || die "--remote needs a value"; remote=$2; shift 2 ;;
     --branch) [ $# -ge 2 ] || die "--branch needs a value"; branch=$2; shift 2 ;;
     --repo) [ $# -ge 2 ] || die "--repo needs a value"; repo=$2; shift 2 ;;
+    --wait) [ $# -ge 2 ] || die "--wait needs a value"; wait=$2; shift 2 ;;
+    --ignore-check) [ $# -ge 2 ] || die "--ignore-check needs a value"; ignore=$2; shift 2 ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d;s/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$tag" ] || die "one tag only"; tag=$1; shift ;;
@@ -43,6 +53,9 @@ for tool in git gh jq; do command -v "$tool" >/dev/null 2>&1 || die "$tool is no
 git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git repository"
 case $remote in '' | -*) die "bad remote name" ;; esac
 case $branch in '' | -* | *[!A-Za-z0-9._/-]*) die "bad branch name" ;; esac
+[[ $wait =~ ^[0-9]{1,5}$ ]] || die "--wait takes a number of seconds"
+poll=${GP_RELEASE_POLL:-20}
+[[ $poll =~ ^[0-9]{1,4}$ ]] || die "GP_RELEASE_POLL takes a number of seconds"
 url=$(git remote get-url "$remote" 2>/dev/null) || die "no remote named $remote"
 
 if [ -z "$repo" ]; then
@@ -128,18 +141,41 @@ git cat-file -e "$commit:.github/required-checks" 2>/dev/null \
   || die "$commit has no .github/required-checks: there is no way to tell what green means"
 required=$(git show "$commit:.github/required-checks" | sed 's/#.*//' | awk 'NF >= 2 { print $1 "\t" $2 }')
 [ -n "$required" ] || die ".github/required-checks at $commit lists no check"
-runs=$(gh api --paginate "repos/$repo/commits/$commit/check-runs?per_page=100" 2>/dev/null | jq -s '[.[] | (.check_runs // [])[]]') \
-  || die "cannot read the checks of $commit on GitHub ($repo)"
-green_report=""
-bad=0
-while IFS=$'\t' read -r app name; do
-  state=$(jq -r --arg app "$app" --arg name "$name" \
-    '[.[] | select(.name == $name and ((.app.id | tostring) == $app))] | if length == 0 then "not reported" else (.[0] | if .status != "completed" then "not finished (" + .status + ")" elif .conclusion == "success" then "success" else "failed (" + (.conclusion // "?") + ")" end) end' <<<"$runs")
-  green_report+="  required: $name  $state"$'\n'
-  [ "$state" = success ] || bad=$((bad + 1))
-done <<<"$required"
-others=$(jq -r '.[] | select(.status != "completed" or (.conclusion | IN("success", "neutral", "skipped") | not)) | "  not green: " + .name + "  " + (if .status != "completed" then "not finished (" + .status + ")" else "failed (" + (.conclusion // "?") + ")" end)' <<<"$runs")
-if [ -n "$others" ]; then bad=$((bad + $(wc -l <<<"$others"))); fi
+if [ -n "$ignore" ] && cut -f2 <<<"$required" | grep -qxF -e "$ignore"; then die "--ignore-check $ignore: that check is required"; fi
+# read_checks: sets green_report, others, red (failed) and waiting (still running, pending or not reported yet).
+read_checks() {
+  local runs statuses state app name
+  runs=$(gh api --paginate "repos/$repo/commits/$commit/check-runs?per_page=100" 2>/dev/null | jq -s '[.[] | (.check_runs // [])[]]') \
+    || die "cannot read the checks of $commit on GitHub ($repo)"
+  statuses=$(gh api --paginate "repos/$repo/commits/$commit/statuses?per_page=100" 2>/dev/null | jq -s 'add // []') \
+    || die "cannot read the statuses of $commit on GitHub ($repo)"
+  green_report=""
+  red=0
+  waiting=0
+  while IFS=$'\t' read -r app name; do
+    state=$(jq -r --arg app "$app" --arg name "$name" \
+      '[.[] | select(.name == $name and ((.app.id | tostring) == $app))] | if length == 0 then "not reported" else (.[0] | if .status != "completed" then "not finished (" + .status + ")" elif .conclusion == "success" then "success" else "failed (" + (.conclusion // "?") + ")" end) end' <<<"$runs")
+    green_report+="  required: $name  $state"$'\n'
+    case $state in success) ;; failed*) red=$((red + 1)) ;; *) waiting=$((waiting + 1)) ;; esac
+  done <<<"$required"
+  # Every other check run (less the one left out), and the newest status of each context.
+  others=$(jq -r --arg ignore "$ignore" '.[] | select(($ignore != "" and .name == $ignore and .app.id == 15368) | not)
+      | select(.status != "completed" or (.conclusion | IN("success", "neutral", "skipped") | not))
+      | "  not green: " + .name + "  " + (if .status != "completed" then "not finished (" + .status + ")" else "failed (" + (.conclusion // "?") + ")" end)' <<<"$runs")
+  others+=$(jq -r 'reduce .[] as $s ({}; if has($s.context) then . else .[$s.context] = $s.state end) | to_entries[]
+      | select(.value != "success") | "\n  not green: status " + .key + "  " + (if .value == "pending" then "not finished (pending)" else "failed (" + .value + ")" end)' <<<"$statuses")
+  others=$(grep . <<<"$others" || true)
+  red=$((red + $(grep -c 'failed (' <<<"$others" || true)))
+  waiting=$((waiting + $(grep -c 'not finished (' <<<"$others" || true)))
+}
+deadline=$((SECONDS + wait))
+read_checks
+while [ "$red" -eq 0 ] && [ "$waiting" -gt 0 ] && [ "$SECONDS" -lt "$deadline" ]; do
+  echo "release: $waiting check(s) of $(git rev-parse --short "$commit") not finished; reading them again in ${poll}s" >&2
+  sleep "$poll"
+  read_checks
+done
+bad=$((red + waiting))
 
 # 5. The plan.
 short=$(git rev-parse --short "$commit")
@@ -158,6 +194,7 @@ git var GIT_COMMITTER_IDENT >/dev/null 2>&1 || die "git has no name and email to
 git tag -a "$tag" -m "Release $tag" "$commit"
 if ! git push --quiet "$remote" "refs/tags/$tag"; then
   git tag -d "$tag" >/dev/null
-  die "the push of $tag was refused; the local tag was removed, and nothing was forced"
+  echo "release: the push of $tag was refused; the local tag was removed, and nothing was forced" >&2
+  exit 3
 fi
 echo "release: pushed $tag to $remote"

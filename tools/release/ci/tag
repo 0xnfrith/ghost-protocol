@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# The tag workflow's step (.github/workflows/release-tag.yml): cuts the release tag of a version change on main once the commit is
+# green, with tools/release/release, and starts the release workflow on that tag. Runs from the root of a full clone of main whose
+# remote origin is the repository, with git, gh and jq on the PATH, and:
+#   GH_TOKEN           the workflow run's own token: it pushes the tag (contents: write) and starts the release workflow (actions:
+#                      write). A tag pushed with it starts no workflow by itself, so the step starts release.yml on the tag.
+#   GITHUB_REPOSITORY  the repository, owner/name
+#   GP_TAG_COMMIT      the commit of main whose Tests run passed (40 hex)
+#   GP_TAG_WAIT        (optional) how long to wait for the commit's other checks to finish, in seconds; default 1800
+#   GP_TAG_SELF        (optional) the tag job's own check, left out of the checks it waits for; default release-tag
+#   GP_TAG_HOST        (optional) the host of the repository, default github.com
+# It tags only a commit whose .claude-plugin/plugin.json version differs from its first parent's, as v<version>, and only when that
+# tag is not there yet: a tag is never moved or used again. The tag is annotated, by "GP Publisher" with a noreply address, and
+# pushed plainly; a push the remote refuses is not tried again another way. The token goes to git in its environment, as an extra
+# header for the host only: it is never in a command line, a URL, a file or the log.
+# Exit 0: tagged and the release started, or nothing to do (not a version change; the tag is there). Exit 1: a version change that
+# was not tagged, or whose release did not start, with the reason. Exit 2: the settings are wrong.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+die() { echo "tag: $*" >&2; exit 2; }
+: "${GH_TOKEN:?GH_TOKEN is not set}"
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
+: "${GP_TAG_COMMIT:?GP_TAG_COMMIT is not set}"
+host=${GP_TAG_HOST:-github.com}
+wait=${GP_TAG_WAIT:-1800}
+self=${GP_TAG_SELF:-release-tag}
+repo=$GITHUB_REPOSITORY
+commit=$GP_TAG_COMMIT
+[[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$ ]] || die "GITHUB_REPOSITORY is not owner/name"
+[[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$ ]] || die "GP_TAG_HOST is not a host name"
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || die "GP_TAG_COMMIT is not a full commit id"
+[[ $wait =~ ^[0-9]{1,5}$ ]] || die "GP_TAG_WAIT is not a number of seconds"
+[[ $self =~ ^[A-Za-z0-9._/\ -]+$ ]] || die "GP_TAG_SELF is not a check name"
+[[ $GH_TOKEN =~ ^[A-Za-z0-9_.-]+$ ]] || die "GH_TOKEN has a character that a token does not"
+[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || die "not a full clone; the workflow checks out with fetch-depth 0"
+
+# The credential, for this host only, in git's environment (gh takes GH_TOKEN itself).
+auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0="http.https://$host/.extraheader"
+export GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+unset GIT_TRACE GIT_TRACE_CURL GIT_CURL_VERBOSE GIT_TRACE_PACKET
+
+git fetch --quiet --tags --no-recurse-submodules origin "+refs/heads/main:refs/remotes/origin/main" || die "cannot fetch main"
+git cat-file -e "$commit^{commit}" 2>/dev/null || die "no commit $commit on main"
+git merge-base --is-ancestor "$commit" refs/remotes/origin/main || die "$commit is not in the history of main"
+
+# A version change: plugin.json's version at the commit differs from its first parent's.
+version_at() { git show "$1:.claude-plugin/plugin.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true; }
+version=$(version_at "$commit")
+before=""
+if parent=$(git rev-parse --verify --quiet "$commit^1"); then before=$(version_at "$parent"); fi
+short=$(git rev-parse --short "$commit")
+if [ -z "$version" ]; then
+  echo "::notice title=Nothing tagged::$short has no version in .claude-plugin/plugin.json."
+  exit 0
+fi
+if [ "$version" = "$before" ]; then
+  echo "::notice title=Nothing tagged::$short does not change the version in .claude-plugin/plugin.json ($version)."
+  exit 0
+fi
+tag=v$version
+
+# There already: never moved, never used again.
+tag_there() { [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; }
+if tag_there; then
+  echo "::notice title=Nothing tagged::$tag is already there; a tag is never moved."
+  exit 0
+fi
+
+# Green, then the tag: tools/release/release, as by hand.
+rc=0
+GIT_COMMITTER_NAME="GP Publisher" GIT_COMMITTER_EMAIL="gp-publisher@users.""noreply.github.com" \
+  "$here/../release" --apply --commit "$commit" --remote origin --repo "$repo" --wait "$wait" --ignore-check "$self" "$tag" || rc=$?
+case $rc in
+  0) ;;
+  3)
+    if tag_there; then
+      echo "::notice title=Nothing tagged::The push of $tag was refused, and $tag is there now: it was tagged elsewhere."
+      exit 0
+    fi
+    echo "::error title=Not tagged::The push of $tag was refused, and the tag is not there. Nothing was tried another way."
+    exit 1 ;;
+  *)
+    echo "::error title=Not tagged::$tag was not tagged on $short; the reason is above."
+    exit 1 ;;
+esac
+
+# A tag pushed with the run's own token starts no workflow: start the release on it, as a pushed tag would.
+if ! gh workflow run release.yml --repo "$repo" --ref "$tag"; then
+  echo "::error title=Release not started::$tag is tagged, but the release workflow did not start; run it on $tag from the Actions tab."
+  exit 1
+fi
+echo "tag: $tag is tagged on $short, and the release workflow started on it"

@@ -1,6 +1,6 @@
 # tools/release
 
-`release` cuts a release tag. It is a dry run unless `--apply` is given.
+`release` cuts a release tag. It is a dry run unless `--apply` is given. The tag workflow (below) runs it by itself when a version change lands on main and is green, so the steps by hand are for a re-run or an older commit.
 
 ```sh
 tools/release/release            # the plan for the version in plugin.json, from the tip of origin/main
@@ -11,9 +11,21 @@ Run it from a clone of the repository that is released. It refuses unless:
 
 - the tag is `v<version>`, where `<version>` is the one in `.claude-plugin/plugin.json` at the commit it tags;
 - the tag is new, on the remote and here, and higher than every existing `v*` tag (a pre-release is below its release); a tag is never moved or deleted;
-- the commit is green: every check in `.github/required-checks` has completed with success, from the app the list names, and no other check run on the commit has failed or is still running.
+- the commit is green: every check in `.github/required-checks` has completed with success, from the app the list names, no other check run on the commit has failed or is still running, and no commit status on it has failed or is pending.
 
-`--commit <sha>` releases an older commit of `main` (the tag must then be that commit's version). The push is plain, never forced. Tests: `tools/release/test`, in temporary repositories with a stand-in `gh`.
+`--commit <sha>` releases an older commit of `main` (the tag must then be that commit's version). `--wait <seconds>` reads the checks again (every `GP_RELEASE_POLL` seconds, 20 by default) while nothing has failed and some are still running, for up to that long. `--ignore-check <name>` leaves out GitHub Actions' check runs of that name (not a required one). The push is plain, never forced; a push the remote refuses exits 3. Tests: `tools/release/test`, in temporary repositories with a stand-in `gh`.
+
+## The tag workflow: a version change on main tags itself
+
+`.github/workflows/release-tag.yml` runs `tools/release/ci/tag` when the Tests run of a push to `main` has passed. Deciding to release stays a person's: it is the pull request that changes the version in `.claude-plugin/plugin.json`. Once it is merged and published, the tag follows with no step by hand:
+
+1. The job runs only for a Tests run that was a push (not a pull request, a merge group or a run by hand), on `main`, of this repository (not a fork), that passed, and only in a public repository: the private source this one is published from never tags.
+2. `ci/tag` reads the commit's `plugin.json`. A commit whose version is the same as its first parent's is not a version change, and nothing happens. Nor when `v<version>` is already there: a tag is never moved or used again.
+3. It runs `release --apply --commit <sha> --wait 1800 --ignore-check release-tag`: the same checks as by hand (every check and status green, the version higher than every tag). A check that is still running when Tests ends is waited for (up to `GP_TAG_WAIT` seconds); the job's own check is left out. A red commit, one still running at the end of the wait, or a version that is not higher, is not tagged, and the job fails, saying why.
+4. The tag is annotated, made as "GP Publisher" with a noreply address, and pushed plainly. A push the remote refuses is not tried again: if the tag is there by then, it was tagged elsewhere and the job passes; if not, it fails.
+5. A tag pushed with the run's own token starts no workflow, so `ci/tag` starts `release.yml` on the tag (`gh workflow run release.yml --ref v<version>`). That run is the same as a pushed tag's: the release, then the release check and the promotion.
+
+The credential is the workflow run's own token: GitHub makes it for each run and it ends with the job, so nothing is stored. Its permissions are the tag (`contents: write`), starting the release workflow (`actions: write`), and reading the commit's checks and statuses. Tests: `tools/release/t/tag.sh`, which also evaluates the job's condition against each kind of run.
 
 ## agree
 
