@@ -264,6 +264,17 @@ export const CONTAINER_PART = [
   "",
 ].join("\n");
 
+/**
+ * The persona as this install runs it: a hosted agent (one an order service booted, `hosted.json`) runs on its own virtual machine, not in a
+ * container on its owner's machine, and says so; every other install keeps the template's words.
+ */
+export function personaText(tpl, name, hosted) {
+  const text = tpl.replaceAll("{{name}}", name);
+  if (!hosted) return `${text}\n${CONTAINER_PART}`;
+  const own = text.replace("You run in a container on your\nowner's machine, with Claude Code,", "You run on your own virtual\nmachine, with Claude Code,");
+  return `${own}\n${CONTAINER_PART.replace("## In this container", "## On this machine")}`;
+}
+
 /** The allowed folders with the owner's folders as they are now: every entry under /host replaced by the kept mirrors, the rest kept. */
 export function sharedDirectories(list, kept) {
   const others = (Array.isArray(list) ? list : []).filter((d) => typeof d !== "string" || !(d === "/host" || d.startsWith("/host/")));
@@ -307,7 +318,7 @@ export function setup(env = process.env) {
 
   const tpl = readFileSync(join(GP_ROOT, "persona", "agent.md"), "utf8");
   const foldersPart = foldersText(shared);
-  writeFileAtomic(L.persona, tpl.replaceAll("{{name}}", cfg.name || "GHOST") + `\n${CONTAINER_PART}` + (foldersPart ? `\n${foldersPart}` : ""), 0o644);
+  writeFileAtomic(L.persona, personaText(tpl, cfg.name || "GHOST", existsSync(L.hosted)) + (foldersPart ? `\n${foldersPart}` : ""), 0o644);
 
   if (!existsSync(join(L.home, ".git"))) execFileSync("git", ["init", "-q", L.home]);
   writeFileAtomic(L.manifest, manifestText(), 0o644);

@@ -12,7 +12,7 @@ const data = mkdtempSync(join(tmpdir(), "gp-signinbuzz-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { login } = await import("../claude.mjs");
-const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, LINK_LIFE_MS, NUDGE_MS, POLL_MS } = await import("../signin.mjs");
+const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, LINK_LIFE_MS, NUDGE_MS, POLL_MS, waitFrom, BEFORE_BOOT_S } = await import("../signin.mjs");
 const { writeJson, writeFileAtomic } = await import("../files.mjs");
 // Where the checkout is is the image's business (paths.mjs: GP_ROOT, /opt/ghost-protocol), and a test run elsewhere sets GP_ROOT.
 const { adapter } = await import("../paths.mjs");
@@ -394,6 +394,39 @@ test("signinBuzz makes the channel's cursor, waits, marks the code messages and 
   const state = new State(file, { slack: 120, now: () => Math.floor(Date.now() / 1000) }).load();
   assert.deepEqual([...state.seen.keys()], ["1".padStart(64, "0")], "the code message is marked as delivered, and no other");
   assert.ok(existsSync(L.signin), "what was handled is kept in the volume");
+});
+
+test("the wait and the channel's cursor start an hour before the box booted, so what the owner wrote before the sign-in reaches the agent", async () => {
+  const now = Date.parse("2026-12-09T18:40:00Z");
+  assert.equal(waitFrom("2026-12-09T18:19:00.000Z", now), Math.floor(Date.parse("2026-12-09T18:19:00Z") / 1000) - BEFORE_BOOT_S);
+  assert.equal(waitFrom(undefined, now), now / 1000, "no boot time: now, as before");
+  assert.equal(waitFrom("not a time", now), now / 1000);
+  assert.equal(waitFrom("2027-01-01T00:00:00Z", now), now / 1000, "never later than now");
+
+  // A volume an order service booted: the owner's "yo", written while the box was being made, is in the cursor's reach and the wait's.
+  const agentKey = "07".repeat(32);
+  const agent = "cd".repeat(32);
+  writeFileAtomic(L.key, `${agentKey}\n`);
+  const booted = Date.now() - 10 * 60_000;
+  writeJson(L.hosted, { order_url: "https://orders.example.com", agent_pubkey: agent, booted_at: new Date(booted).toISOString() });
+  const file = stateFileFor(L.buzz, "wss://relay.test", agent);
+  rmSync(file, { force: true });
+  const h = harness();
+  h.at(10_000, () => h.say(goodCode(1)));
+  const asked = [];
+  const tools = { ...h.tools, since: async (channel, seconds) => (asked.push(seconds), h.tools.since(channel, seconds)) };
+  const out = { header() {}, kv() {}, log() {} };
+  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", secret: Buffer.from(agentKey, "hex"), agent, authTag: null });
+  rmSync(L.signin, { force: true });
+  try {
+    await signinBuzz(out, { settings, tools, startLogin: h.startLogin, signedIn: () => h.signed, timing: { now: () => h.t, sleep: h.sleep } });
+    const from = Math.floor(booted / 1000) - BEFORE_BOOT_S;
+    const state = new State(file, { slack: 120, now: () => Math.floor(Date.now() / 1000) }).load();
+    assert.equal(state.cursor.created_at, from, "the channel replays from before the boot");
+    assert.ok(asked.length > 0 && asked.every((s) => s === from), "the wait reads the owner's words from the same time");
+  } finally {
+    rmSync(L.hosted, { force: true });
+  }
 });
 
 test("a sign-in is seen by the setup token or by Claude Code's own credentials, and by nothing else", () => {

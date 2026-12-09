@@ -156,10 +156,11 @@ const DONE = "You are signed in. I am starting now; what you wrote while you wai
  * the agent is signed in. Returns "signed-in" when it is. `store` keeps what was handled: { load(), save(state) }; `onDone(messages)` is told the messages that were the sign-in's (codes and
  * requests for a link), once it is done, so that they are not delivered to the agent as its owner's words.
  */
-export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
+export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {}, from }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
-  const since = Number.isInteger(saved.since) ? saved.since : Math.floor(now() / 1000);
+  // Where the owner's words are read from: `from` (in seconds) when the caller says, which is the channel's cursor, or now.
+  const since = Number.isInteger(saved.since) ? saved.since : Number.isInteger(from) ? from : Math.floor(now() / 1000);
   // Whether a link was posted before: a wait that starts again after one (a restart) has lost that link's sign-in program, and says so with the new one.
   let linked = saved.linked === true;
   store.save({ since, handled: [...handled], linked });
@@ -399,6 +400,16 @@ export async function settings() {
   return { owner: cfg.owner, relay: relaySocketUrl(cfg.relay_url), secret, agent: publicKeyOf(secret), authTag };
 }
 
+/** How long before the box booted the owner's words are read from: the agent is in Buzz from its Create, minutes before its box is up. */
+export const BEFORE_BOOT_S = 3600;
+
+/** Where the channel's cursor and the wait start, in seconds: an hour before the box booted (`hosted.json`'s `booted_at`), or now when that is not known. Never later than now. */
+export function waitFrom(bootedAt, nowMs) {
+  const nowS = Math.floor(nowMs / 1000);
+  const booted = typeof bootedAt === "string" ? Date.parse(bootedAt) : NaN;
+  return Number.isFinite(booted) ? Math.min(nowS, Math.floor(booted / 1000) - BEFORE_BOOT_S) : nowS;
+}
+
 /** gp claude signin-buzz */
 export async function signinBuzz(out, deps = {}) {
   const s = await (deps.settings ?? settings)();
@@ -406,8 +417,11 @@ export async function signinBuzz(out, deps = {}) {
   const { State, stateFileFor } = await import(adapter("src/state.mjs"));
   const { login } = await import("./claude.mjs");
   const file = stateFileFor(L.buzz, s.relay, s.agent);
-  // The channel's cursor starts here, so that what the owner says while the agent waits is read when it starts.
-  new State(file, { slack: 120, now: () => Math.floor(Date.now() / 1000) }).load();
+  // The channel's cursor starts before the box booted, so that what the owner says before the wait (as soon as Buzz shows the agent, while
+  // its box is still being made) and during it is read when the agent starts. An agent's key is new with its box, so nothing older is
+  // there to replay; a cursor already made is kept.
+  const from = waitFrom(readJson(L.hosted).booted_at, Date.now());
+  new State(file, { slack: 120, now: () => from }).load();
   const tools = deps.tools ?? buzzTools({ url: s.relay, secret: s.secret, authTag: s.authTag, owner: s.owner, Client: RelayClient, dm: (who) => openDm({ owner: who, secret: s.secret, relay: s.relay, authTag: s.authTag }) });
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-signin: ${line}\n`);
   out.header();
@@ -419,6 +433,7 @@ export async function signinBuzz(out, deps = {}) {
     store: { load: () => readJson(L.signin), save: (v) => writeJson(L.signin, v) },
     onDone: (messages) => markDelivered(file, messages, { State }),
     log,
+    from,
     ...(deps.timing ?? {}),
   });
   out.kv("SIGNIN", "signed-in");

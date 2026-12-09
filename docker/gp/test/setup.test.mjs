@@ -7,7 +7,9 @@ import { join } from "node:path";
 const data = mkdtempSync(join(tmpdir(), "gp-setup-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { setup, slugOf, readJson } = await import("../setup.mjs");
+const { setup, slugOf, readJson, personaText } = await import("../setup.mjs");
+const { writeJson } = await import("../files.mjs");
+const { GP_ROOT } = await import("../paths.mjs");
 const OWNER = "ab".repeat(32);
 const mode = (p) => statSync(p).mode & 0o777;
 
@@ -55,6 +57,33 @@ test("an env file seeds the volume, and setup writes what start needs", () => {
   const persona = readFileSync(L.persona, "utf8");
   assert.match(persona, /^# Ada Lovelace$/m);
   assert.ok(!persona.includes("{{name}}"));
+  assert.match(persona, /You run in a container on your\nowner's machine/);
+  assert.match(persona, /^## In this container$/m);
+});
+
+test("a hosted agent's persona says it runs on its own virtual machine, and never in a container", () => {
+  // The template setup reads itself: under GP_ROOT, which is where the image keeps it (the tests run from /opt/gp/test there).
+  const tpl = readFileSync(join(GP_ROOT, "persona", "agent.md"), "utf8");
+  const hosted = personaText(tpl, "Pal", true);
+  assert.match(hosted, /^You are Pal, a GHOST Protocol agent\. You run on your own virtual\nmachine, with Claude Code, and you reach people only through Buzz\.$/m);
+  assert.match(hosted, /^## On this machine$/m);
+  assert.doesNotMatch(hosted, /container/i);
+  const local = personaText(tpl, "Pal", false);
+  assert.match(local, /You run in a container on your\nowner's machine/);
+  // The template's sentence is the one the hosted text replaces: a reworded template fails here, not silently on a box.
+  assert.notEqual(hosted.split("\n## ")[0], local.split("\n## ")[0]);
+});
+
+test("setup writes the hosted persona on a volume an order service booted", () => {
+  writeJson(L.hosted, { order_url: "https://orders.example.com", agent_pubkey: "cd".repeat(32), booted_at: "2026-12-09T18:19:00.000Z" });
+  try {
+    assert.equal(setup({}), "ok");
+    const persona = readFileSync(L.persona, "utf8");
+    assert.match(persona, /own virtual\nmachine/);
+    assert.doesNotMatch(persona, /container/i);
+  } finally {
+    rmSync(L.hosted, { force: true });
+  }
 });
 
 test("BUZZ_STATUS in the start's environment reaches the plugin's status_line, which is off without it", () => {
