@@ -219,7 +219,7 @@
     "status_line": {
       "type": "string",
       "title": "Status line",
-      "description": "off (the default): no status line. on: the agent publishes a short public status line (working, idle or waiting, on what task, for what) and its presence to the relay, where every member can read them. Built only from fixed words, event ids and the words the agent gives its status tool, never from a message's text. Only for an instance that install/service/start runs, and not with a key service. See adapters/buzz/README.md, Status line.",
+      "description": "off (the default): no status line. on: the agent publishes a short public status line (working, idle or waiting, on what task, for what) and its presence to the relay, where every member can read them. Built only from fixed words, event ids and the words the agent gives its status tool, never from a message's text. Only for an instance that install/service/start runs or the container image starts; with a key service its turns come from the pipe's advice. See adapters/buzz/README.md, Status line.",
       "options": ["off", "on"],
       "default": "off"
     },

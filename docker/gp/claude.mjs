@@ -12,7 +12,10 @@
 //   gp claude token    a setup token (claude setup-token) on stdin, way B. It
 //                      is tried once (one short claude -p) before it is kept
 //                      in the volume (0600); GP_CLAUDE=active, or
-//                      GP_ERROR=claude-token-invalid. Never printed.
+//                      GP_ERROR=claude-token-invalid. A token whose account is
+//                      at its usage limit signed in, so it is kept, with
+//                      GP_CLAUDE=limited and GP_ERROR=claude-usage-limit
+//                      (exit 75: try later, the token is good). Never printed.
 //   gp claude signin-buzz  the owner's sign-in over Buzz, for a hosted agent: it opens the owner's DM, posts the sign-in link there and gives Claude's sign-in the code the owner pastes back
 //                      (signin.mjs). It ends when the agent is signed in, in any way.
 //   gp claude model    the model and effort the agent's claude runs at:
@@ -65,20 +68,38 @@ export const tokenTrialArgs = () => [
   JSON.stringify({ enabledPlugins: { [PLUGIN_ID]: false } }),
 ];
 
-/** One short request with the token; resolves true when it was accepted. */
-export function tryToken(token, { timeoutMs = 90000 } = {}) {
+/** The exit code of a token that signed in while its account is at its usage limit: EX_TEMPFAIL, try later. */
+export const LIMITED_EXIT = 75;
+
+/**
+ * What the trial's JSON answer says of the token: "ok" when it was accepted, "limited" when Claude
+ * answered that the account is at its usage limit (HTTP 429, or the error rate_limit: the token signed
+ * in), and "invalid" for anything else (401, authentication_failed, no answer). is_error is true both
+ * for a limit and for a bad token, so it decides only that the answer was not "ok".
+ */
+export function trialVerdict(stdout) {
+  let j;
+  try {
+    j = JSON.parse(stdout);
+  } catch {
+    return "invalid";
+  }
+  if (j === null || typeof j !== "object" || Array.isArray(j) || j.type !== "result") return "invalid";
+  if (j.api_error_status === 429 || j.error === "rate_limit") return "limited";
+  if (j.api_error_status === 401 || j.error === "authentication_failed") return "invalid";
+  return j.is_error === true ? "invalid" : "ok";
+}
+
+/** One short request with the token; resolves "ok", "limited" or "invalid" (trialVerdict). A claude that exits non-zero still has its answer read: it does so on any API error. */
+export async function tryToken(token, timeoutMs = 120_000) {
   return new Promise((resolve) => {
     execFile(
       CLAUDE(),
       tokenTrialArgs(),
       { env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token }, timeout: timeoutMs, cwd: L.home },
       (err, stdout) => {
-        if (err) return resolve(false);
-        try {
-          resolve(JSON.parse(stdout).is_error !== true);
-        } catch {
-          resolve(false);
-        }
+        if (err && (err.killed || typeof stdout !== "string" || stdout === "")) return resolve("invalid");
+        resolve(trialVerdict(stdout));
       },
     );
   });
@@ -88,8 +109,14 @@ export async function token(out, { stdin = readStdin, tryIt = tryToken } = {}) {
   const t = firstLine(stdin()).trim();
   if (!TOKEN_SHAPE.test(t)) throw new GpError("claude-token-invalid", "that is not a Claude setup token (make one with: claude setup-token)");
   out.log("trying the token once");
-  if (!(await tryIt(t))) throw new GpError("claude-token-invalid", "Claude did not accept the token; make a new one with: claude setup-token");
+  const verdict = await tryIt(t);
+  if (verdict !== "ok" && verdict !== "limited") throw new GpError("claude-token-invalid", "Claude did not accept the token; make a new one with: claude setup-token");
   writeFileAtomic(L.token, t + "\n", 0o600);
+  if (verdict === "limited") {
+    out.kv("CLAUDE", "limited");
+    if (restartAgent()) out.log("the agent restarts to use the new sign-in");
+    throw new GpError("claude-usage-limit", "the token is good and is kept, but its Claude account is at its usage limit: the agent answers once the limit resets; do not make a new token", LIMITED_EXIT);
+  }
   out.kv("CLAUDE", "active");
   if (restartAgent()) out.log("the agent restarts to use the new sign-in");
   return 0;

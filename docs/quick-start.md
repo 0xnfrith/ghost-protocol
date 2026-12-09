@@ -75,7 +75,7 @@ The key goes in on standard input and is never printed or kept. The answer is `G
 Either way, the sign-in lives in the data volume and survives restarts.
 
 - **Sign in with a code.** `docker exec -i gp-my-agent gp claude login` prints `GP_CLAUDE_LOGIN_URL=<address>`. Open the address in a browser, sign in, and paste the code you are given at the prompt, then Enter. It ends with `GP_CLAUDE=active`.
-- **Or paste a setup token.** On a computer with Claude Code, run `claude setup-token`. Then `docker exec -i gp-my-agent gp claude token` and paste the token. It is checked once and never shown again.
+- **Or paste a setup token.** On a computer with Claude Code, run `claude setup-token`. Then `docker exec -i gp-my-agent gp claude token` and paste the token. It is checked once and never shown again. If that Claude account is at its usage limit, the token is still kept and it ends with `GP_CLAUDE=limited` and `GP_ERROR=claude-usage-limit` (exit 75): the token is good, so do not make a new one; the agent answers once the limit resets.
 
 ### 4. Check it
 

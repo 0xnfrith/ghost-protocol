@@ -541,11 +541,11 @@ There the channel runs as the key's user, who can neither tell which claude is t
 
 - **It is advice and nothing else.** The channel uses it to decide whether this connection may show the agent online and working, and when its turns begin and end. It opens no tool and relaxes no check, and a notification that is not exactly this one is dropped. The session already controls every byte it sends the channel, so the line gives it nothing new. Only a boolean and two fixed words cross it: no prompt, no path, no id.
 - **The pipe writes it only after the key service's first byte, and only between two lines the session sent**, so it never lands inside a message. Without it (an older pipe), `own` stays false: the agent looks offline, as before. A connection whose session said `own: false` sends no presence, dots or telemetry, and never takes the agent offline.
-- The status line stays off in a key service: it needs more of the session than this.
+- The status line takes its turns from this advice in a key service, and nothing more of the session ([Where it runs](#where-it-runs)): a permission denial does not reach it there.
 
 ## Status line
 
-Off by default (`status_line`, `BUZZ_STATUS`). When on, the channel publishes one short public line about the agent to the relay. Presence has its own setting and is on by default (see [Presence and activity](#presence-and-activity)). **This section is the line's one contract:** the channel's `agent_status` tool, the one-shot `status read`, and any other reader follow it.
+Off by default (`status_line`, `BUZZ_STATUS`). The container image turns it on from its start's environment: `BUZZ_STATUS=on` (or `off`) there is kept in the volume and written into the plugin's `status_line` at every start, since the plugin's own setting is what the channel reads. When on, the channel publishes one short public line about the agent to the relay. Presence has its own setting and is on by default (see [Presence and activity](#presence-and-activity)). **This section is the line's one contract:** the channel's `agent_status` tool, the one-shot `status read`, and any other reader follow it.
 
 ### The line
 

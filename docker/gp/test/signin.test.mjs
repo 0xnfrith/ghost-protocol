@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -12,7 +12,7 @@ const { L } = await import("../layout.mjs");
 const { writeJson, writeFileAtomic } = await import("../setup.mjs");
 const { signAuthTag } = await import("../nipoa.mjs");
 const { authTag } = await import("../authtag.mjs");
-const { token, login, tokenTrialArgs, stripEscapes } = await import("../claude.mjs");
+const { token, login, tokenTrialArgs, stripEscapes, trialVerdict, tryToken, LIMITED_EXIT } = await import("../claude.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
 
 const hex = (b) => Buffer.from(b).toString("hex");
@@ -70,18 +70,63 @@ test("auth-tag set refuses a bad tag, one for another key, and one from another 
 test("claude token: tried once, kept 0600, never printed; a refused one is claude-token-invalid", async () => {
   const t = "sk-ant-oat01-" + "x".repeat(40);
   let c = capture();
-  assert.equal(await token(c.o, { stdin: () => t + "\n", tryIt: async (x) => x === t }), 0);
+  assert.equal(await token(c.o, { stdin: () => t + "\n", tryIt: async (x) => (x === t ? "ok" : "invalid") }), 0);
   assert.equal(c.out, "GP_CLAUDE=active\n");
   assert.equal(statSync(L.token).mode & 0o777, 0o600);
   assert.ok(!c.out.includes(t) && !c.err.includes(t));
   c = capture();
-  await assert.rejects(token(c.o, { stdin: () => "sk-ant-oat01-" + "y".repeat(40), tryIt: async () => false }), (e) => e.code === "claude-token-invalid");
-  await assert.rejects(token(c.o, { stdin: () => "has spaces in it, not a token", tryIt: async () => true }), (e) => e.code === "claude-token-invalid");
-  await assert.rejects(token(c.o, { stdin: () => "\n", tryIt: async () => true }), (e) => e.code === "claude-token-invalid");
+  await assert.rejects(token(c.o, { stdin: () => "sk-ant-oat01-" + "y".repeat(40), tryIt: async () => "invalid" }), (e) => e.code === "claude-token-invalid");
+  await assert.rejects(token(c.o, { stdin: () => "has spaces in it, not a token", tryIt: async () => "ok" }), (e) => e.code === "claude-token-invalid");
+  await assert.rejects(token(c.o, { stdin: () => "\n", tryIt: async () => "ok" }), (e) => e.code === "claude-token-invalid");
   assert.equal(readFileSync(L.token, "utf8").trim(), t, "a refused token leaves the kept one");
   // One line is read: what follows the first line is not part of the token.
   c = capture();
-  assert.equal(await token(c.o, { stdin: () => t + "\nmore\n", tryIt: async (x) => x === t }), 0);
+  assert.equal(await token(c.o, { stdin: () => t + "\nmore\n", tryIt: async (x) => (x === t ? "ok" : "invalid") }), 0);
+});
+
+test("claude token: a usage limit keeps the token, says limited, and is claude-usage-limit with exit 75, never claude-token-invalid", async () => {
+  const t = "sk-ant-oat01-" + "z".repeat(40);
+  const c = capture();
+  await assert.rejects(token(c.o, { stdin: () => t + "\n", tryIt: async () => "limited" }), (e) => e.code === "claude-usage-limit" && e.exitCode === LIMITED_EXIT && LIMITED_EXIT === 75);
+  assert.equal(c.out, "GP_CLAUDE=limited\n");
+  assert.equal(readFileSync(L.token, "utf8").trim(), t, "the limited token signed in, so it is kept");
+  assert.equal(statSync(L.token).mode & 0o777, 0o600);
+  assert.ok(!c.out.includes(t) && !c.err.includes(t));
+});
+
+test("the trial's verdict: a 429 or rate_limit is limited, a 401 or authentication_failed is invalid, and is_error alone decides neither", () => {
+  const j = (o) => JSON.stringify({ type: "result", ...o });
+  assert.equal(trialVerdict(j({ subtype: "success", is_error: false, result: "OK" })), "ok");
+  assert.equal(trialVerdict(j({ is_error: true, api_error_status: 429, result: "x".repeat(10) })), "limited");
+  assert.equal(trialVerdict(j({ is_error: true, error: "rate_limit" })), "limited");
+  assert.equal(trialVerdict(j({ is_error: true, api_error_status: 401 })), "invalid");
+  assert.equal(trialVerdict(j({ is_error: true, error: "authentication_failed" })), "invalid");
+  assert.equal(trialVerdict(j({ is_error: true, api_error_status: 429, error: "authentication_failed" })), "limited", "the status decides first");
+  assert.equal(trialVerdict(j({ is_error: true })), "invalid", "an error that names neither is a token that did not work");
+  assert.equal(trialVerdict(j({ is_error: true, api_error_status: "429" })), "invalid", "only the number 429");
+  assert.equal(trialVerdict(JSON.stringify({ is_error: false })), "invalid", "only claude's result answer");
+  for (const bad of ["", "not json", "null", "[]", "42"]) assert.equal(trialVerdict(bad), "invalid", bad);
+});
+
+test("tryToken reads the answer of a claude that exits non-zero, as claude -p does on any API error", async () => {
+  const was = process.env.GP_CLAUDE;
+  const fakeTrial = join(data, "fake-claude-trial");
+  const run = async (body, code) => {
+    writeFileSync(fakeTrial, `#!/bin/sh\ncat <<'EOF'\n${body}\nEOF\nexit ${code}\n`);
+    chmodSync(fakeTrial, 0o755);
+    return tryToken("x".repeat(40), 10_000);
+  };
+  process.env.GP_CLAUDE = fakeTrial;
+  mkdirSync(L.home, { recursive: true });
+  try {
+    assert.equal(await run(JSON.stringify({ type: "result", is_error: true, api_error_status: 429 }), 1), "limited");
+    assert.equal(await run(JSON.stringify({ type: "result", is_error: true, api_error_status: 401 }), 1), "invalid");
+    assert.equal(await run(JSON.stringify({ type: "result", subtype: "success", is_error: false }), 0), "ok");
+    assert.equal(await run("", 1), "invalid");
+  } finally {
+    if (was === undefined) delete process.env.GP_CLAUDE;
+    else process.env.GP_CLAUDE = was;
+  }
 });
 
 // A stand-in for `claude auth login`: prints the address, reads the code, accepts "good-code".

@@ -57,6 +57,20 @@ test("an env file seeds the volume, and setup writes what start needs", () => {
   assert.ok(!persona.includes("{{name}}"));
 });
 
+test("BUZZ_STATUS in the start's environment reaches the plugin's status_line, which is off without it", () => {
+  const opts = () => readJson(L.settings).pluginConfigs["ghost-protocol@ghost-protocol"].options.status_line;
+  assert.equal(opts(), "off", "off by default");
+  assert.equal(setup({ BUZZ_STATUS: "on" }), "ok");
+  assert.equal(opts(), "on");
+  assert.equal(readJson(L.claudeSettings).pluginConfigs["ghost-protocol@ghost-protocol"].options.status_line, "on", "Claude Code's settings carry it too");
+  assert.equal(setup({}), "ok");
+  assert.equal(opts(), "on", "a start without it keeps the last one given");
+  assert.equal(setup({ BUZZ_STATUS: "maybe" }), "ok");
+  assert.equal(opts(), "on", "a bad value changes nothing");
+  assert.equal(setup({ BUZZ_STATUS: " OFF " }), "ok");
+  assert.equal(opts(), "off");
+});
+
 test("a second start keeps what the first wrote and what Claude Code added", () => {
   const cj = readJson(L.claudeJson);
   assert.equal(setup({}), "ok");

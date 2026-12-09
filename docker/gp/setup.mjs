@@ -52,6 +52,11 @@ export function seedFromEnv(env) {
   if (keys.length) (cfg.owner = keys[0]), (changed = true);
   if (v("BUZZ_CHANNELS")) (cfg.channels = v("BUZZ_CHANNELS")), (changed = true);
   if (v("GP_NAME")) (cfg.name = v("GP_NAME")), (changed = true);
+  // The status line (the plugin's status_line): the plugin's own setting is the one the channel reads, so a
+  // BUZZ_STATUS in the start's environment reaches it only through here. Off stays the default.
+  const status = v("BUZZ_STATUS").toLowerCase();
+  if (status === "on" || status === "off") (cfg.status_line = status), (changed = true);
+  else if (status) note("BUZZ_STATUS must be on or off; it is left as it was");
   if (changed) {
     cfg.name ??= "GHOST";
     cfg.slug = slugOf(cfg.name);
@@ -85,6 +90,7 @@ export function pluginOptions(cfg) {
     buzz_operator_pubkeys: cfg.owner,
     unattended: "on",
     load_proof: "off",
+    status_line: cfg.status_line === "on" ? "on" : "off",
   };
 }
 
