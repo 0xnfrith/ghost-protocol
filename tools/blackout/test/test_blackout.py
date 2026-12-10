@@ -624,7 +624,61 @@ def test_tools_missing():
           and "missing  imagemagick" in msg and "missing  tesseract" in msg and "install:" in msg, msg)
 
 
+WORKFLOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".github", "workflows", "blackout-test.yml")
+
+
+def install_step():
+    """The Linux install step's script, as blackout-test.yml has it (None when the file is not here)."""
+    if not os.path.isfile(WORKFLOW):
+        return None
+    lines = open(WORKFLOW, encoding="utf-8").read().split("\n")
+    start = lines.index("      - name: install ImageMagick and Tesseract (Linux)")
+    body, on = [], False
+    for line in lines[start + 1:]:
+        if line.startswith("      - "):
+            break
+        if line == "        run: |":
+            on = True
+            continue
+        if on:
+            body.append(line[10:])
+    return "\n".join(body) + "\n"
+
+
+def test_install_step_retry():
+    """The step is tried twice at most: a failed update or install once more, 30 s later; the tests are never in it."""
+    script = install_step()
+    if script is None:
+        skip("install step: one more try", "no .github/workflows here")
+        return
+    check("install step: the tests are not in it", "test_blackout" not in script and "blackout.py" not in script, script)
+    for name, plan, rc_want, tries in (("install fails once, then passes", "ok fail ok ok", 0, 2),
+                                       ("update fails once, then passes", "fail ok ok", 0, 2),
+                                       ("fails twice: red, no third try", "ok fail ok fail ok ok", 1, 2),
+                                       ("passes at once: one try, no wait", "ok ok", 0, 1)):
+        d = path("apt-" + name.split()[0] + "-" + str(len(plan)))
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "plan"), "w") as f:
+            f.write("\n".join(plan.split()) + "\n")
+        stubs = {"sudo": '#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n',
+                 "apt-get": '#!/bin/sh\necho "$1" >>"%s/calls"\nn=$(($(wc -l <"%s/calls")))\n'
+                            '[ "$(sed -n "${n}p" "%s/plan")" = ok ]\n' % (d, d, d),
+                 "sleep": '#!/bin/sh\necho "sleep $*" >>"%s/sleeps"\n' % d}
+        for n, text in stubs.items():
+            with open(os.path.join(d, n), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(d, n), 0o755)
+        p = subprocess.run(["bash", "-e", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env={"PATH": d + os.pathsep + os.environ.get("PATH", "")})
+        calls = open(os.path.join(d, "calls")).read().split() if os.path.exists(os.path.join(d, "calls")) else []
+        sleeps = open(os.path.join(d, "sleeps")).read() if os.path.exists(os.path.join(d, "sleeps")) else ""
+        check("install step: %s (exit %d, %d update%s)" % (name, rc_want, tries, "s" if tries > 1 else ""),
+              p.returncode == rc_want and calls.count("update") == tries and sleeps.count("sleep 30") == (1 if tries > 1 else 0),
+              "exit %d, calls %s, sleeps %r: %s" % (p.returncode, calls, sleeps, p.stdout.decode()))
+
+
 def main():
+    run_test(test_install_step_retry)
     for fn in (test_parse_box, test_fold_and_match, test_sniff, test_png_orientation_chunk):
         run_test(fn)
     if IM is None:

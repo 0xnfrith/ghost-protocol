@@ -6,9 +6,11 @@
 # evals/ci/run runs from the root of the repository, with node 22 and npm, python3, git, curl, jq, gzip, base64, shred and
 # flock on the PATH and the settings below in its environment. It needs no Docker on the runner: the image is built on the eval
 # box, and the runner reaches that box through boat's HTTPS API. Its exit code is the result: a failed eval fails `all-tests`, and
-# so does an eval that could not run (no box, no relay, a secret not set); the script says which it was. Runs go side by side:
-# none waits for another, each has its own boxes and relays, and the job's last step deletes this run attempt's boxes whatever
-# happened (evals/ci/clean).
+# so does an eval that could not run (no box, no relay, a secret not set); the script says which it was. One run's evals at a time:
+# before any box is made, evals/ci/run waits while the evals job of another run that started first is still in progress (the
+# queue, eval_ci_queue in evals/lib/eval.sh; two runs side by side failed the update scenarios). Not a `concurrency:` group: GitHub
+# keeps one pending job per group and cancels the others. Each run has its own boxes and relays, and the job's last step deletes
+# this run attempt's boxes whatever happened (evals/ci/clean), a cancel included.
 #
 # The outage switch: the repository variable GP_EVAL_OFF set to `on` turns this job into a pass with a warning, for a box
 # provider outage or spent credits, not for a failing eval. The hermetic tests and the gates still run and still gate.
@@ -60,11 +62,12 @@ jobs:
     permissions:
       contents: read
       actions: read # the status of the run attempt that made an eval box, for the start sweep (evals/ci/run)
-    # The job's clock starts when a runner takes it, so the wait for a free runner is not in it. Nothing in it waits for another
-    # run: it is the start sweep, the scenarios (22 to 28 minutes on GitHub's runners on 2026-11-17; most of it is the boxes' and
-    # the agent's time, which a slower runner does not change), a second try of a failed scenario when the time allows, and the
-    # clean-up, with room for a slower runner. GP_EVAL_JOB_MINUTES below must say the same as this limit.
-    timeout-minutes: 120
+    # The job's clock starts when a runner takes it, so the wait for a free runner is not in it. It is the start sweep, the queue
+    # (at most this limit less 90 minutes, behind the evals of runs that started first), the scenarios (22 to 28 minutes on
+    # GitHub's runners on 2026-11-17; most of it is the boxes' and the agent's time, which a slower runner does not change), a
+    # second try of a failed scenario when the time allows, and the clean-up, with room for a slower runner.
+    # GP_EVAL_JOB_MINUTES below must say the same as this limit.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -150,10 +153,11 @@ jobs:
           GP_EVAL_CI_RELEASE: ${{ inputs.release }}
           GP_EVAL_CI_RELEASE_VERSION: ${{ inputs.version }}
           GP_EVAL_CI_IMAGE: ${{ inputs.image }}
-          # The job's own token, read-only: the start sweep asks the API whether the run attempt that made an eval box is over.
+          # The job's own token, read-only: the start sweep asks the API whether the run attempt that made an eval box is over, and
+          # the queue which runs' evals jobs are in progress.
           GP_EVAL_GITHUB_TOKEN: ${{ github.token }}
           # The job's time limit, as above: evals/ci/run starts no second try later than 15 minutes before it.
-          GP_EVAL_JOB_MINUTES: 120
+          GP_EVAL_JOB_MINUTES: 210
           # Where the harness keeps its ledgers; the step after this one keeps them.
           GP_EVAL_STATE_DIR: ${{ runner.temp }}/eval-state
         run: |

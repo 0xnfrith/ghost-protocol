@@ -37,12 +37,24 @@ jobs:
         with:
           persist-credentials: false
       # From the Ubuntu archive, as root in the job's own machine (GitHub's runner) or its own single-use container (a self-hosted
-      # runner). sudo -n fails at once, instead of waiting for a password, where sudo needs one.
+      # runner). sudo -n fails at once, instead of waiting for a password, where sudo needs one. The update and the install are
+      # tried a second time, once, 30 s later: a mirror that publishes between the two answers 404 for a package the index just
+      # named (main's run of 2026-12-09, libheif). Only this step is tried again, never the tests (tools/blackout/test holds it).
       - name: install ImageMagick and Tesseract (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo -n apt-get update -qq
-          sudo -n apt-get install -y -qq --no-install-recommends imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          for try in 1 2; do
+            if sudo -n apt-get update -qq &&
+              sudo -n apt-get install -y -qq --no-install-recommends imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core; then
+              exit 0
+            fi
+            if [ "$try" = 1 ]; then
+              echo "::warning title=apt::the update or the install failed (a mirror mid-publish, say); one more try in 30 s"
+              sleep 30
+            fi
+          done
+          echo "::error title=apt::the packages could not be installed, twice"
+          exit 1
       - name: install ImageMagick and Tesseract (macOS)
         if: runner.os == 'macOS'
         run: brew install imagemagick tesseract
