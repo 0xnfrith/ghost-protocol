@@ -14,7 +14,7 @@
 //   gp name show|set               the agent's name, kept as it was given and changed only on its owner's own message (name.mjs)
 //   gp allow list|add|remove       the senders besides the owner, in a file the adapter reads again (allow.mjs)
 //   gp hosted start|sync|pulse|report  an agent made by an order service: its boot, config, skills pack, busy or idle and status (hosted.mjs)
-//   gp stop watch|now              the owner's `!cancel` or `/stop` from Buzz ends the turn under way and its jobs (stop.mjs)
+//   gp stop watch|now|restart      the owner's `!cancel` or `/stop` from Buzz ends the turn under way and its jobs, and the owner's `!restart` or `/restart` restarts the session (stop.mjs)
 //   gp guard watch|show            the owner's `/allow` from Buzz decides which Buzz tools that delete something a hosted agent may use (guard.mjs)
 //   gp onboarding status|next|answer  what a hosted agent asks its owner first, and the answers (onboarding.mjs)
 //   gp ads sign|trendtrack         the paid tools for ads through the order service, which holds the keys: a signed call's URL, and Trend Tracker's tools for claude (ads.mjs)

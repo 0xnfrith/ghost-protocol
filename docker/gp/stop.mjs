@@ -5,11 +5,17 @@
 //   gp stop watch   the entrypoint's: looks for the words every few seconds, as the agent, until it is stopped. On a hosted agent it also asks its order service whether the owner pressed Buzz's own
 //                   Stop button (below), every few seconds and only while the agent has work
 //   gp stop now     the same stop, at once, for a person who has the container (docker exec)
+//   gp stop restart the owner's restart (below), at once, for a person who has the container
+//
+// The owner's restart: a message of the owner's alone (not an allowed sender's) that is `!restart` or `/restart`, and nothing else, restarts the agent's session in place, for what loads only at a
+// session's start (a claude.ai connector the owner just added, a plugin). It is the watch's, a process of its own, so it works when the agent is stuck in a turn. The watch leaves the next session one
+// first prompt (L.restartPrompt, which the entrypoint gives to that one start), ends the agent's tmux session (restartAgent, as a new sign-in does), and reacts 🔄 on the message; the agent, started
+// again, answers in that message's thread with what loaded. An agent that is not running (waiting for its sign-in) is not restarted, and the reaction is 👌.
 //
 // The turn is ended with one Escape typed into the agent's claude (its tmux pane, the one start recorded), which is Claude Code's own interrupt; a second one would open its rewind menu. A turn that
 // is not under way gets none. The jobs get SIGTERM, and SIGKILL three seconds later when they are still there. The words are read only from the owner and the allowlist, as the channel reads them, and only in events whose signature checks. The channel does not matter: a stop in any channel the agent reads counts, and the reaction goes into that channel (an extra stop costs a restart; a stop that is missed is what this exists to prevent).
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { verifyEvent } from "nostr-tools/pure";
 import { GpError } from "./out.mjs";
 import { L, NAME } from "./layout.mjs";
@@ -18,9 +24,13 @@ import { adapter } from "./paths.mjs";
 import { busyReasons, workPids } from "./pulse.mjs";
 import { readAllowlist } from "./allow.mjs";
 import { agentSecret, booted, nip98, request } from "./hosted.mjs";
+import { restartAgent } from "./agentctl.mjs";
 
 export const POLL_MS = 4000;
 export const STOP_WORDS = /^\s*(?:!cancel|\/stop)\s*$/i;
+export const RESTART_WORDS = /^\s*(?:!restart|\/restart)\s*$/i;
+const RESTARTED = "\u{1F504}";
+const NOT_RUNNING = "\u{1F44C}";
 const KIND_MESSAGE = 9;
 const KIND_REACTION = 7;
 const HANDLED_KEPT = 200;
@@ -75,7 +85,23 @@ export async function stopNow({ env = process.env, proc, interrupt = interruptCl
   return { turn: Boolean(turn), jobs };
 }
 
+/** The restarted session's first prompt: where the owner asked, and what to answer there. Ids are a relay's hex and a channel's id, and nothing the owner wrote is in it. */
+export function restartPrompt(message) {
+  const channel = message.tags?.find((t) => t[0] === "h")?.[1] ?? "";
+  const where = /^[0-9a-f]{64}$/.test(message.id ?? "") && /^[A-Za-z0-9._:-]{1,128}$/.test(channel) ? ` (their message ${message.id} in channel ${channel})` : "";
+  return `Your owner restarted your session from Buzz with /restart${where}, so that what loads only at a session's start loads now. Reply in that message's thread with one short line: that you are back, and what loaded, by name: your connectors and MCP servers, and your plugins. Then go on as before.`;
+}
+
+/** The owner's restart: the next session's first prompt, then the session ended. False, and no prompt left, when the agent was not running. */
+export function restartNow(message, { restart = restartAgent, write = writeFileSync, remove = rmSync } = {}) {
+  if (message) write(L.restartPrompt, `${restartPrompt(message)}\n`, { mode: 0o600 });
+  if (restart()) return true;
+  if (message) remove(L.restartPrompt, { force: true });
+  return false;
+}
+
 /**
+ * Buzz's own Stop button./**
  * Buzz's own Stop button. Buzz shows it for a hosted agent only when the plugin's agent type can interrupt, and the plugin does it through the order service (the owner's session asks, POST
  * /v1/machines/{pubkey}/interrupt), because a plugin cannot post a message as its owner. The order service keeps the request, and the machine takes it here (POST /v1/machine/stop, signed with the
  * agent's own key, an empty object for a body): true to the one call that took a request that is not older than two minutes. A volume that was not booted from an order service has none to ask.
@@ -92,7 +118,7 @@ export async function takeOrderStop({ fetchImpl = fetch } = {}) {
  * The watch. `tools` is { since(authors, seconds) -> messages, react(message, content) }, `who()` the keys whose words count (the owner and the allowlist), `stop()` the stop. Each message
  * of those keys that is only the words is stopped for and reacted to once; `store` keeps the start and what was handled, so that a restart answers nothing twice.
  */
-export async function watch({ tools, who, stop, owner, store, orderStop, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
+export async function watch({ tools, who, stop, owner, store, orderStop, restart = restartNow, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   const since = Number.isInteger(saved.since) ? saved.since : Math.floor(now() / 1000);
@@ -107,6 +133,15 @@ export async function watch({ tools, who, stop, owner, store, orderStop, working
       lastError = "";
       for (const m of messages) from = Math.max(from, Math.min(Number.isInteger(m.created_at) ? m.created_at : 0, Math.floor(now() / 1000)) - 60);
       for (const m of messages) {
+        // The owner's restart: the owner's alone, never an allowed sender's.
+        if (!handled.has(m.id) && m.kind === KIND_MESSAGE && m.pubkey === owner && RESTART_WORDS.test(m.content ?? "")) {
+          handled.add(m.id);
+          store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
+          const restarted = await restart(m);
+          await tools.react(m, restarted ? RESTARTED : NOT_RUNNING);
+          log(restarted ? "restarted the agent's session for its owner" : "a restart was asked for, and the agent was not running");
+          continue;
+        }
         if (handled.has(m.id) || m.kind !== KIND_MESSAGE || !keys.includes(m.pubkey) || !STOP_WORDS.test(m.content ?? "")) continue;
         handled.add(m.id);
         store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
@@ -172,8 +207,12 @@ export function stopTools({ url, secret, authTag, Client }) {
 
 export async function stop(argv, out, deps = {}) {
   const [sub, ...rest] = argv;
-  if (!["watch", "now"].includes(sub) || rest.length) throw new GpError("usage", "usage: gp stop watch | gp stop now", 2);
+  if (!["watch", "now", "restart"].includes(sub) || rest.length) throw new GpError("usage", "usage: gp stop watch | gp stop now | gp stop restart", 2);
   out.header();
+  if (sub === "restart") {
+    out.kv("RESTART", (deps.restartNow ?? restartNow)(null) ? "restarted" : "not-running");
+    return 0;
+  }
   if (sub === "now") {
     const done = await (deps.stopNow ?? stopNow)();
     out.kv("STOP", done.turn || done.jobs > 0 ? "stopped" : "nothing-running");

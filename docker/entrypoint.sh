@@ -157,7 +157,8 @@ if [ "$hosted" = 1 ]; then
     sync_pid=$!
 fi
 
-# A hosted agent's owner can stop it from Buzz: `!cancel` or `/stop` ends the turn under way and the jobs it left running (gp stop watch, docker/gp/stop.mjs).
+# A hosted agent's owner can stop it from Buzz: `!cancel` or `/stop` ends the turn under way and the jobs it left running, and the owner's `!restart` or `/restart` restarts its session in
+# place (gp stop watch, docker/gp/stop.mjs).
 stop_pid=""
 if [ "$hosted" = 1 ]; then
     ( while :; do gp stop watch >/dev/null 2>>"$GPDIR/stop.log" || true; sleep 5; done ) &
@@ -194,7 +195,17 @@ stop() {
 trap stop TERM INT
 
 quick=0
+# The start prompt an operator set, if any (install/service/start reads GP_START_PROMPT). The owner's /restart (gp stop watch, docker/gp/stop.mjs) leaves one first prompt for the next start
+# alone, so the restarted agent says in the owner's thread what loaded; it is taken here, given to that one start, and gone after it.
+base_start_prompt="${GP_START_PROMPT:-}"
 while [ "$stopping" = 0 ]; do
+    if [ -s "$GPDIR/restart-prompt" ]; then
+        mv -f "$GPDIR/restart-prompt" "$GPDIR/start-prompt.once"
+        GP_START_PROMPT="$GPDIR/start-prompt.once"; export GP_START_PROMPT
+    else
+        rm -f "$GPDIR/start-prompt.once"
+        if [ -n "$base_start_prompt" ]; then GP_START_PROMPT="$base_start_prompt"; export GP_START_PROMPT; else unset GP_START_PROMPT; fi
+    fi
     # Read at each start, so a new tag or sign-in reaches the next claude.
     unset CLAUDE_CODE_OAUTH_TOKEN BUZZ_AUTH_TAG GP_GUARD_FILE GP_GUARD_OWNER
     if [ "$hosted" = 1 ]; then

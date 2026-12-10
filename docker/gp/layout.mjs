@@ -75,6 +75,7 @@ export const L = {
   pulse: join(GPDIR, "pulse.json"),
   signin: join(GPDIR, "signin.json"),
   stop: join(GPDIR, "stop.json"),
+  restartPrompt: join(GPDIR, "restart-prompt"),
   nameSaid: join(GPDIR, "name-said.json"),
   guard: join(GPDIR, "guard.json"),
   guardState: join(GPDIR, "guard-state.json"),

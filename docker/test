@@ -310,6 +310,13 @@ docker exec -u node "$d" sh -c 'printf "\n- a note of my own\n" >> /data/work/ag
 docker restart "$d" >/dev/null
 for _ in $(seq 1 30); do docker exec "$d" grep -q '^running ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
 check "a restart keeps an edited CLAUDE.md" docker exec "$d" grep -qx -- '- a note of my own' /data/work/agent/CLAUDE.md
+# The owner's restart (gp stop watch reads their /restart, docker/gp/stop.mjs): the first prompt it leaves in /data/.gp/restart-prompt goes to the next start alone. gp stop restart ends the
+# session as the watch does; the entrypoint takes the file for that one start, and the start gives it to claude as its first prompt.
+docker exec "$d" sh -c 'printf "%s\n" "restart-probe-prompt" > /data/.gp/restart-prompt'
+rs="$(docker exec "$d" gp stop restart 2>/dev/null)" || true
+check "gp stop restart restarts the running agent" sh -c "printf '%s\n' \"\$1\" | grep -qx GP_RESTART=restarted" - "$rs"
+# shellcheck disable=SC2016 # expands in the container
+check "the next start takes the restart's first prompt, and claude starts with it" sh -c "for _ in \$(seq 1 60); do docker exec '$d' sh -c '! test -e /data/.gp/restart-prompt && grep -qx restart-probe-prompt /data/.gp/start-prompt.once && pgrep -f restart-probe-prompt >/dev/null' && exit 0; sleep 1; done; exit 1"
 docker rm -f "$d" >/dev/null
 
 # An older version's volume (GP_TEST_OLD_IMAGE=<an older release's image>,

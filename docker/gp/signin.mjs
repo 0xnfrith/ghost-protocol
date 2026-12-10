@@ -149,7 +149,9 @@ const NUDGE = (url) => `I am waiting for your Claude sign-in before I can answer
 const FAILED = 'The Claude sign-in did not work: the code may be wrong, incomplete or expired. Say "sign in to Claude" for a fresh link.';
 const NO_LINK = (reason) =>
   `I could not make a Claude sign-in link, so I cannot sign in yet. Please ask whoever set this agent up for help: the program that makes the link gave me none I can use. I keep trying, and I will send the link here as soon as I have one.${reason ? `\n\nFor whoever helps: ${reason}` : ""}`;
-const DONE = "You are signed in. I am starting now; what you wrote while you waited is waiting for me.";
+// The welcome: the one message after an accepted code, in the same DM. It says the sign-in worked and the agent is online, says hello, and gets things moving (the owner's row on the first production run).
+// What the owner wrote while they waited is answered next: the agent's channel reads the DM from before the sign-in (docs/hosted.md, "The owner's Claude sign-in").
+export const WELCOME = "Signed in, and I'm online. Hello! What would you like to start with? (Anything you wrote while you waited is next in line for me.)";
 
 /**
  * The wait. `tools` is { channel(owner) -> id, post(channel, text), since(channel, seconds) -> the channel's messages }, `startLogin()` a sign-in { url, submit(code), done, cancel() }, `signedIn()` whether
@@ -266,7 +268,7 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     if (signedIn() || attempt?.ok) break;
     await sleep(pollMs);
   }
-  if (channel) await tools.post(channel, DONE).catch((err) => log(`${err?.message ?? err}`));
+  if (channel) await tools.post(channel, WELCOME).catch((err) => log(`${err?.message ?? err}`));
   onDone(consumed);
   return "signed-in";
 }

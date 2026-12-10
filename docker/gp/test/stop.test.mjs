@@ -2,7 +2,7 @@
 // tools; the stop itself against a turn marker, a /proc of the test's own and fakes of tmux and of kill.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finalizeEvent, generateSecretKey, getEventHash, getPublicKey } from "nostr-tools/pure";
@@ -10,7 +10,7 @@ import { finalizeEvent, generateSecretKey, getEventHash, getPublicKey } from "no
 const data = mkdtempSync(join(tmpdir(), "gp-stop-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { watch, stopNow, endJobs, interruptClaude, stopTools, signed, stop, takeOrderStop, STOP_WORDS, POLL_MS } = await import("../stop.mjs");
+const { watch, stopNow, endJobs, interruptClaude, stopTools, signed, stop, takeOrderStop, STOP_WORDS, POLL_MS, RESTART_WORDS, restartNow, restartPrompt } = await import("../stop.mjs");
 const { hosted } = await import("../hosted.mjs");
 const { makeOut } = await import("../out.mjs");
 const { fakeOrder } = await import("./fake-order.mjs");
@@ -430,3 +430,83 @@ test("gp stop watch asks the order service only for a hosted agent, and the stop
   assert.equal(s.stopAsks.length >= 2, true);
   await s.close();
 });
+
+// The owner's restart, for what loads only at a session's start (a claude.ai connector the owner just added), and that works when the agent is stuck in a turn.
+test("the restart words are only the words: !restart and /restart, alone, in any case, and they are no stop", () => {
+  for (const yes of ["!restart", "/restart", "  !RESTART ", "/Restart\n"]) assert.equal(RESTART_WORDS.test(yes), true, JSON.stringify(yes));
+  for (const no of ["please /restart", "/restarts", "restart", "!restart now", "//restart", ""]) assert.equal(RESTART_WORDS.test(no), false, JSON.stringify(no));
+  for (const w of ["!restart", "/restart"]) assert.equal(STOP_WORDS.test(w), false, w);
+});
+
+test("the owner's own restart restarts once, with the message, and is answered with 🔄; an allowed sender's and a stranger's restart nothing", async () => {
+  const h = harness();
+  const asked = [];
+  h.at(5_000, () => h.say("/restart", { from: SENDER }));
+  h.at(6_000, () => h.say("!restart", { from: STRANGER }));
+  h.at(10_000, () => h.say("/restart"));
+  await h.run({ restart: async (m) => (asked.push(m.id), true) });
+  assert.equal(asked.length, 1);
+  assert.equal(h.inbox.find((m) => m.id === asked[0]).pubkey, OWNER);
+  assert.deepEqual(h.reactions, [[asked[0], "\u{1F504}"]]);
+  assert.equal(h.stops, 0, "a restart is no stop");
+  assert.ok(h.logs.includes("restarted the agent's session for its owner"));
+});
+
+test("a restart while a turn is under way restarts all the same, and an agent that is not running is answered with 👌", async () => {
+  const h = harness();
+  setTurn("busy");
+  h.at(5_000, () => h.say("/restart"));
+  h.at(10_000, () => h.say("!restart"));
+  const answers = [true, false];
+  await h.run({ restart: async () => answers.shift() });
+  assert.deepEqual(h.reactions.map((r) => r[1]), ["\u{1F504}", "\u{1F44C}"]);
+  reset();
+});
+
+test("a restart is answered once, across a restart of the watch", async () => {
+  const store = { saved: {}, load() { return this.saved; }, save(v) { this.saved = JSON.parse(JSON.stringify(v)); } };
+  const first = harness({ store });
+  first.at(5_000, () => first.say("/restart"));
+  let n = 0;
+  await first.run({ restart: async () => (n++, true) });
+  const again = harness({ store });
+  again.inbox.push(...first.inbox);
+  again.at(5_000, () => undefined);
+  await again.run({ restart: async () => (n++, true) });
+  assert.equal(n, 1);
+});
+
+test("restartNow leaves the next session one first prompt, 0600, naming the message and its channel, and none when the agent was not running", () => {
+  reset();
+  mkdirSync(join(data, ".gp"), { recursive: true });
+  const m = { id: "e".repeat(64), pubkey: OWNER, content: "/restart and SECRET-OWNER-WORDS", tags: [["h", "dm-1"]] };
+  let ran = 0;
+  assert.equal(restartNow(m, { restart: () => (ran++, true) }), true);
+  const text = readFileSync(L.restartPrompt, "utf8");
+  assert.equal(text, `${restartPrompt(m)}\n`);
+  assert.match(text, new RegExp(`their message ${"e".repeat(64)} in channel dm-1`));
+  assert.match(text, /what loaded, by name: your connectors and MCP servers, and your plugins/);
+  assert.ok(!text.includes("SECRET-OWNER-WORDS"), "nothing the owner wrote is in it");
+  assert.ok(!text.includes("{{"), "no placeholder for the start script to fill");
+  assert.ok(Buffer.byteLength(text) < 3000, "a start prompt the start script takes");
+  assert.equal(statSync(L.restartPrompt).mode & 0o777, 0o600);
+  assert.equal(restartNow(m, { restart: () => false }), false);
+  assert.equal(existsSync(L.restartPrompt), false);
+  // an id or a channel that is not one is left out of the prompt
+  assert.ok(!restartPrompt({ id: "x; rm -rf", tags: [["h", "a b"]] }).includes("their message"));
+  assert.equal(ran, 1);
+});
+
+test("gp stop restart restarts at once, with no message and no prompt, and says which", async () => {
+  reset();
+  for (const [restarted, word] of [[true, "restarted"], [false, "not-running"]]) {
+    let lines = "";
+    const o = makeOut({ write: (t) => (lines += t) }, { write: () => {} });
+    const code = await stop(["restart"], o, { restartNow: (m) => (assert.equal(m, null), restarted) });
+    assert.equal(code, 0);
+    assert.match(lines, new RegExp(`^GP_RESTART=${word}$`, "m"));
+  }
+  assert.equal(existsSync(L.restartPrompt), false);
+  await assert.rejects(stop(["restart", "now"], makeOut({ write: () => {} }, { write: () => {} })), /usage: gp stop watch \| gp stop now \| gp stop restart/);
+});
+

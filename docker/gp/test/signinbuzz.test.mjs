@@ -12,7 +12,7 @@ const data = mkdtempSync(join(tmpdir(), "gp-signinbuzz-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { login } = await import("../claude.mjs");
-const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, LINK_LIFE_MS, NUDGE_MS, POLL_MS, waitFrom, BEFORE_BOOT_S } = await import("../signin.mjs");
+const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, LINK_LIFE_MS, NUDGE_MS, POLL_MS, waitFrom, BEFORE_BOOT_S, WELCOME } = await import("../signin.mjs");
 const { writeJson, writeFileAtomic } = await import("../files.mjs");
 // Where the checkout is is the image's business (paths.mjs: GP_ROOT, /opt/ghost-protocol), and a test run elsewhere sets GP_ROOT.
 const { adapter } = await import("../paths.mjs");
@@ -96,9 +96,37 @@ test("a code of the owner's is read, given to the sign-in that made the link, an
   assert.deepEqual(h.logins[0].submitted, [goodCode(1)]);
   assert.equal(h.posts.length, 2);
   assert.match(h.posts[0], /^Your agent is ready\. First it needs your own Claude account.*\n\nhttps:\/\/claude\.ai\/oauth\/authorize\?code=true&state=ST1$/s);
-  assert.match(h.posts[1], /^You are signed in\./);
+  assert.equal(h.posts[1], WELCOME);
   assert.deepEqual(h.consumed.map((m) => m.content), [goodCode(1)], "the code message is the sign-in's, and the channel must not hand it to the agent");
   assert.deepEqual(h.store.saved.handled.length, 1);
+});
+
+// The owner's wish from the first hosted run: the moment the code is accepted, the agent answers in that same DM: the sign-in worked, it is online, hello, and what would they like to start with.
+test("an accepted code is followed by exactly one welcome, in the same DM, as the last message: the sign-in worked, the agent is online, hello, and what to start with", async () => {
+  assert.match(WELCOME, /^Signed in, and I'm online\. Hello! What would you like to start with\?/);
+  const h = harness();
+  h.at(20_000, () => h.say(goodCode(1)));
+  assert.equal(await h.run(), "signed-in");
+  assert.equal(h.posts.filter((p) => p === WELCOME).length, 1);
+  assert.equal(h.posts.at(-1), WELCOME);
+  // and in the one DM: the harness's post refuses any other channel
+});
+
+test("a refused code gets its own words and no welcome: an older link's code, a wrong code, a code of a link that expired", async () => {
+  const until = (h, n) => h.run({ sleep: async (ms) => { h.t += ms; for (const p of h.plan.filter((x) => x.when <= h.t && !x.ran)) { p.ran = true; p.fn(); } if (++h.ticks >= n) throw Object.assign(new Error("end"), { end: true }); } }).catch((e) => { if (!e.end) throw e; });
+  const older = harness();
+  older.at(10_000, () => older.say(`${"x".repeat(25)}#ST9`));
+  await until(older, 40);
+  assert.ok(older.posts.some((p) => /^That code is from an older sign-in link\./.test(p)));
+  const wrong = harness();
+  wrong.at(10_000, () => wrong.say(`WRONGCODE${"7".repeat(20)}#ST1`));
+  await until(wrong, 40);
+  assert.ok(wrong.posts.some((p) => /^The Claude sign-in did not work/.test(p)));
+  const expired = harness();
+  expired.at(5_000, () => expired.logins[0].end());
+  await until(expired, 40);
+  assert.ok(expired.posts.some((p) => /^That link expired after 15 minutes\./.test(p)));
+  for (const h of [older, wrong, expired]) assert.ok(!h.posts.includes(WELCOME), "no welcome without an accepted code");
 });
 
 test("a stranger's code, a code that is not a message, and a code in a message of another kind are nothing", async () => {
@@ -725,7 +753,7 @@ test("a restart between the link and the code, then the code of the link sent af
   assert.match(h.posts[1], /^I restarted, so the sign-in link I sent before no longer works\..*state=ST2$/s);
   assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
   assert.ok(!h.posts.some((p) => /older sign-in link/.test(p)), "no refusal");
-  assert.match(h.posts.at(-1), /^You are signed in\./);
+  assert.equal(h.posts.at(-1), WELCOME);
 });
 
 test("a wait that starts before any link was sent says the first words, not the restart's", async () => {
