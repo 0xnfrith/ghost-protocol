@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# tools/check/test: tools/check/check, in a copy of a made-up repository with stand-ins on PATH. A Node that is not the pin is refused; a row that
+# cannot run here is skipped by name and never passed; a worktree with changes gets no record; a green run writes the record of its commit and tree;
+# a red row writes none. The workflows call the script for their rows, and every setup-node reads the pin file.
+set -uo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+fail=0
+ok() { printf 'ok    %s\n' "$1"; }
+bad() { printf 'FAIL  %s\n' "$1"; fail=1; }
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bin" "$tmp/home"
+# a stand-in node that says what NODE_SAYS says, and runs nothing
+cat >"$tmp/bin/node" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "v${NODE_SAYS:-22.24.0}"; exit 0; fi
+exit "${NODE_EXIT:-0}"
+EOF
+chmod +x "$tmp/bin/node"
+
+# A made-up repository: the script, the pin, a tests-to-run.sh that calls the rows ROWS names, and an origin with main.
+repo="$tmp/repo"
+mkdir -p "$repo/tools/check" "$repo/.github/check" "$repo/backlog/test"
+cp "$here/tools/check/check" "$repo/tools/check/check"
+printf '22.24.0\n' >"$repo/.github/check/node-version"
+cat >"$repo/.github/tests-to-run.sh" <<'EOF'
+#!/usr/bin/env bash
+for r in install-test blackout-test adapter-tests rollout-check-test backlog-test tool-tests evals gates; do
+  case " $ROWS " in *" $r "*) echo "$r=true" >>"$GITHUB_OUTPUT" ;; *) echo "$r=false" >>"$GITHUB_OUTPUT" ;; esac
+done
+EOF
+(cd "$repo" && git init -q -b main && git -c user.name=t -c user.email=t@example.com add -A && git -c user.name=t -c user.email=t@example.com commit -qm one)
+mkdir -p "$tmp/acme"; git clone -q --bare "$repo" "$tmp/acme/widget.git"
+(cd "$repo" && git remote add origin "$tmp/acme/widget.git" && git fetch -q origin)
+run() { (cd "$repo" && env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" "$@" ./tools/check/check "${ARGS[@]}"); }
+
+ARGS=(toolchain)
+if out="$(run NODE_SAYS=22.24.0 2>&1)" && [ "$out" = "node=22.24.0" ]; then ok "the pinned Node passes"; else bad "the pinned Node passes: $out"; fi
+if out="$(run NODE_SAYS=22.25.0 2>&1)"; then bad "another Node is refused"; else
+  case "$out" in *"node is 22.25.0, the pin is 22.24.0"*) ok "another Node is refused, naming both" ;; *) bad "the refusal names both: $out" ;; esac
+fi
+ARGS=(backlog-test)
+if run NODE_SAYS=22.24.1 >/dev/null 2>&1; then bad "a row that runs Node refuses another Node"; else ok "a row that runs Node refuses another Node"; fi
+ARGS=(evals)
+if out="$(run 2>&1)"; then bad "a row that cannot run here is refused when named"; else
+  case "$out" in *"needs_ci_claude_token"*) ok "a row that cannot run here is refused when named, with its reason" ;; *) bad "its reason: $out" ;; esac
+fi
+
+# the whole check: the rows tests-to-run.sh calls, skipped by name, and the record
+ARGS=()
+if (cd "$repo" && env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" ROWS="backlog-test evals blackout-test" ./tools/check/check >"$tmp/out" 2>&1); then
+  sha="$(git -C "$repo" rev-parse HEAD)"; tree="$(git -C "$repo" rev-parse 'HEAD^{tree}')"
+  rec="$tmp/home/.gp/checks/acme/widget/$sha"
+  if [ -f "$rec" ] && grep -qx "commit=$sha" "$rec" && grep -qx "tree=$tree" "$rec" && grep -qx "clean=yes" "$rec" && grep -qx "result=green" "$rec" && grep -qx "ran=backlog-test" "$rec"; then ok "a green run writes the record of its commit and tree"; else bad "the record: $(cat "$rec" 2>/dev/null)"; fi
+  if grep -qx "skipped=blackout-test:needs_macos_homebrew evals:needs_ci_claude_token" "$rec" && ! grep -q "^ran=.*evals" "$rec"; then ok "the rows it cannot run are skipped by name, never passed"; else bad "skipped: $(grep skipped "$rec")"; fi
+  log="${rec}.log"
+  if grep -qx "log_sha256=$(sha256sum "$log" | cut -d' ' -f1)" "$rec"; then ok "the record holds its log's hash"; else bad "the log's hash"; fi
+else
+  bad "a green whole check: $(cat "$tmp/out")"
+fi
+echo change >"$repo/backlog/x"
+if (cd "$repo" && env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" ROWS="backlog-test" ./tools/check/check >"$tmp/out" 2>&1); then bad "a worktree with changes is refused"; else
+  grep -q "the worktree has changes" "$tmp/out" && ok "a worktree with changes is refused, before anything runs" || bad "its words: $(cat "$tmp/out")"
+fi
+rm "$repo/backlog/x"
+(cd "$repo" && echo two >two && git add two && git -c user.name=t -c user.email=t@example.com commit -qm two)
+if (cd "$repo" && env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" NODE_EXIT=1 ROWS="backlog-test" ./tools/check/check >"$tmp/out" 2>&1); then bad "a red row writes no record"; else
+  [ ! -f "$tmp/home/.gp/checks/acme/widget/$(git -C "$repo" rev-parse HEAD)" ] && ok "a red row writes no record" || bad "a red row wrote a record"
+fi
+
+# CI calls the script, and every setup-node reads the pin file
+for pair in "adapter-tests.yml:tools/check/check adapter-tests" "rollout-check-test.yml:tools/check/check rollout-check-test" "backlog-test.yml:tools/check/check backlog-test" "install-test.yml:/bin/bash tools/check/check install-test"; do
+  f="${pair%%:*}"; want="${pair#*:}"
+  grep -qF "run: $want" "$here/.github/workflows/$f" && ok "$f runs: $want" || bad "$f runs: $want"
+done
+if grep -rnE '^\s*node-version:' "$here/.github/workflows" >/dev/null; then bad "a setup-node names its own version: $(grep -rlE '^\s*node-version:' "$here/.github/workflows")"; else ok "no setup-node names its own version"; fi
+n="$(grep -rc 'node-version-file: .github/check/node-version' "$here/.github/workflows" | awk -F: '{s+=$2} END {print s}')"
+[ "$n" -ge 1 ] && ok "$n setup-node steps read .github/check/node-version" || bad "no setup-node reads the pin"
+grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' "$here/.github/check/node-version" && ok "the pin is one exact version" || bad "the pin is not one exact version"
+exit "$fail"

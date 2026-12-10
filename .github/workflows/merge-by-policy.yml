@@ -20,7 +20,9 @@ name: merge-by-policy
 #         either way (the ruleset tool turns it off so that nothing waits). A pull request that changes the merge gate itself (any file under
 #         .github/ — the workflows, the tests list, the required checks, this job's tests, CODEOWNERS, the secret scan's config and ignore
 #         list — or any file under install/test/ (the clean-tree scan, the library it sources and the fixtures it skips), rename sources
-#         included, compared case-folded) is refused in this mode and waits for a merge by hand: with no approval, nothing else would read it;
+#         included, compared case-folded) needs what review mode needs, in this mode too: one approving review of THIS head from a login on
+#         MERGE_REVIEWER_LOGINS (the reviewer App), counted as below. With that list empty it waits for a merge by hand, as before. To merge a change
+#         under .github/workflows/ the merge App needs the Workflows permission (write); without it GitHub refuses the merge and the pull request waits;
 #       - REVIEW MODE (main requires 1 or more): main must also require the most recent push to be approved by someone other than its pusher, and
 #         the approvals below are needed;
 #   - the list of changed files is whole (it matches the pull request's changed_files and is under GitHub's 3,000 cap); every path, rename sources
@@ -81,7 +83,7 @@ name: merge-by-policy
 #   - the repository variable MERGE_APP_CLIENT_ID: the merge App's client ID. It is the on-switch: unset, every run is skipped and no token is minted,
 #     so merging this file changes nothing;
 #   - the repository variable MERGE_REVIEWER_LOGINS: the logins whose approvals count in review mode (for example a reviewer App's `<slug>[bot]`),
-#     comma-separated. In no-approval mode it is still parsed (an entry that is not a login fails the job) but not needed;
+#     comma-separated. In no-approval mode it is needed only for a change to the merge gate (see above); unset, such a change waits for a merge by hand;
 #   - the secret MERGE_APP_PRIVATE_KEY of the environment `merge-by-policy`, whose deployment branches are main only, so no branch's copy of a
 #     workflow can mint this token.
 #
@@ -509,10 +511,11 @@ jobs:
           def gate(x):
               return any(x.startswith(g[:-1]) if g.endswith("*") else (x.startswith(g) if g.endswith("/") else x == g) for g in GATE_PATHS)
 
-          if approvals == 0 and any(gate(x) for x in folded):
+          # In no-approval mode a change to the merge gate is not refused outright any more: it needs what review mode needs, one approval of this head
+          # from a login on MERGE_REVIEWER_LOGINS (the reviewer App), counted with the reviews below. With the list empty it still waits for a merge by hand.
+          gate_changed = approvals == 0 and any(gate(x) for x in folded)
+          if gate_changed:
               seen["merge gate files changed"] = "yes"
-              refuse("the pull request changes the merge gate itself (a file under .github/ or install/test/); "
-                     "with no approval required it waits for a merge by hand")
 
           # 5. The checks and the reviews, bound to this pull request into main as it is now. A check run is bound to a COMMIT, not to a pull request or
           # a base: a head first opened against another branch, then retargeted to main, would carry checks never computed for main. So every check and
@@ -634,15 +637,23 @@ jobs:
           if any(v["state"] == "CHANGES_REQUESTED" for v in latest.values()):
               seen["reviews"] = "changes requested"
               refuse("a reviewer's latest review requests changes")
-          if approvals > 0:
-              # review mode: the approvals main asks for, of this head, from the listed logins
+          if approvals > 0 or gate_changed:
+              # review mode, and a change to the merge gate in no-approval mode: the approvals needed (main's count, or one for the gate), of this head,
+              # from the listed logins
+              needed = approvals if approvals > 0 else 1
               seen["reviewer logins set"] = str(len(reviewers))
               if not reviewers:
+                  if gate_changed:
+                      refuse("the pull request changes the merge gate itself (a file under .github/ or install/test/), and MERGE_REVIEWER_LOGINS is unset "
+                             "or empty, so no approval counts: it waits for a merge by hand")
                   refuse("MERGE_REVIEWER_LOGINS is unset or empty, so no approval counts")
               good = [login for login, v in latest.items()
                       if v["state"] == "APPROVED" and v.get("commit_id") == head and after_base_change(v.get("submitted_at")) and login in reviewers and login not in (author, ours, "github-actions[bot]")]
               seen["approvals of this head"] = str(len(good))
-              if len(good) < approvals:
+              if len(good) < needed:
+                  if gate_changed:
+                      refuse("the pull request changes the merge gate itself (a file under .github/ or install/test/), and it needs a listed reviewer's "
+                             "approval of this head; a review of this head runs this job again")
                   refuse("main asks for %d approving review(s) of this head and it has %d; a review of this head runs this job again" % (approvals, len(good)))
 
           # 6. The pull request again: the reads above describe this head, it is still open, still unheld, and its auto-merge is as read

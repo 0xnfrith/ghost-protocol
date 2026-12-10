@@ -66,4 +66,4 @@ jobs:
           "$RUNNER_TEMP/bin/shellcheck" --version | sed -n 2p
       # /bin/bash: on macOS that is bash 3.2, the version the installer must run under.
       - name: install tests
-        run: /bin/bash install/test/run.sh
+        run: /bin/bash tools/check/check install-test

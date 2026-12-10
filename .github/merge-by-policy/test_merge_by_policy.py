@@ -526,6 +526,40 @@ class NoApproval(Base):
                 self.refused(r, "changes the merge gate itself")
                 self.assertIn("merge gate files changed | yes", r.summary)
 
+    def gate_world(self, *reviews):
+        w = changing(".github/workflows/tests.yml")
+        w[RULES_Q] = {"out": rules(approvals=0, last_push=False)}
+        w[REVIEWS_Q] = {"out": list(reviews)}
+        return w
+
+    def test_a_gate_change_merges_by_policy_once_a_listed_reviewer_approves_this_head(self):
+        for names in ((".github/workflows/tests.yml",), (".github/workflows/merge-by-policy.yml",), ("install/test/run.sh",), ("plugins/x/a.ts", ".github/tests-to-run.sh")):
+            with self.subTest(names):
+                w = changing(*names)
+                w[RULES_Q] = {"out": rules(approvals=0, last_push=False)}
+                w[REVIEWS_Q] = {"out": [review("reviewer-bot[bot]")]}
+                r = run_script(w, REVIEWER_LOGINS="reviewer-bot[bot]")
+                self.assertTrue(r.enabled)
+                self.assertIn("approvals of this head | 1", r.summary)
+
+    def test_a_gate_change_waits_without_that_approval(self):
+        for reviews, why in (((), "needs a listed reviewer's approval of this head"),
+                             ((review("reviewer-bot[bot]", commit=OTHER),), "needs a listed reviewer's approval of this head"),
+                             ((review("drive-by-user"),), "needs a listed reviewer's approval of this head"),
+                             ((review("reviewer-bot[bot]", id=60), review("reviewer-bot[bot]", "DISMISSED", id=61)), "needs a listed reviewer's approval of this head"),
+                             ((review("reviewer-bot[bot]", "CHANGES_REQUESTED"),), "requests changes")):
+            with self.subTest(reviews):
+                r = run_script(self.gate_world(*reviews), REVIEWER_LOGINS="reviewer-bot[bot]")
+                self.refused(r, why)
+                self.assertFalse(r.enabled)
+
+    def test_a_gate_change_approved_by_its_own_author_or_the_merge_app_does_not_count(self):
+        w = self.gate_world(review("author"))
+        self.refused(run_script(w, REVIEWER_LOGINS="author"), "needs a listed reviewer's approval of this head")
+
+    def test_an_ordinary_change_in_no_approval_mode_still_needs_no_approval(self):
+        self.assertTrue(run_script(no_approval_world(), REVIEWER_LOGINS="reviewer-bot[bot]").enabled)
+
     def test_a_gate_change_this_app_switched_on_is_switched_off(self):
         w = changing(".github/tests-to-run.sh")
         w[RULES_Q] = {"out": rules(approvals=0, last_push=False)}

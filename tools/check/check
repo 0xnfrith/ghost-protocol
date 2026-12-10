@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# tools/check/check: this repository's tests, run on a builder's machine exactly as CI runs them, and the record that they passed at a commit.
+#
+#   tools/check/check                 what CI would run for this branch against origin/main (.github/tests-to-run.sh decides, as the `changes` job
+#                                     does), every row it can run here, then the record
+#   tools/check/check <row> ...       one or more rows by name, as the test workflows call it (no record)
+#   tools/check/check toolchain       the pinned tools only: exit 2 when one is not the pinned version
+#   tools/check/check rows            the rows this script knows, and what each runs
+#
+# THE PINS. Node is one exact version, in .github/check/node-version (never a major alone): the workflows' setup-node steps read that same file
+# (`node-version-file`), and this script refuses to run a row with any other Node. Python and the rest are the runner's own, as in CI.
+#
+# THE ROWS it cannot run on a builder's machine are SKIPPED BY NAME, with the reason, and never counted as passed: `blackout-test` (CI runs it on
+# macOS too, with Homebrew's ImageMagick and Tesseract), `evals` (a real agent signed in with CI's secret Claude token), and the secret scan of
+# `gates` (CI fetches its pinned gitleaks; this script runs the rest of `gates`).
+#
+# THE RECORD (the same in every repository of ours, so a pull request can be opened only from a commit that passed): on a green run with no row named,
+# ~/.gp/checks/<owner>/<repo>/<commit> and the log beside it, <commit>.log. key=value lines: repo, commit, tree, clean, result, started, ended, ran,
+# skipped (name:reason), toolchain, log_sha256. A worktree with changes is refused before anything runs: a record describes a commit.
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$here" || exit 2
+# owner/name, from the clone's origin (https://host/owner/name(.git), git@host:owner/name(.git), or a path ending owner/name(.git)).
+REPO="$(git config --get remote.origin.url 2>/dev/null | sed -E 's#\.git/?$##; s#^.*[:/]([^/:]+/[^/]+)$#\1#')"
+PIN_FILE=".github/check/node-version"
+
+die() { printf 'check: %s\n' "$1" >&2; exit "${2:-2}"; }
+
+pinned_node() {
+  local want got
+  want="$(tr -d ' \n' <"$PIN_FILE")" || die "no pin file $PIN_FILE"
+  [[ "$want" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the pin in $PIN_FILE is not one exact version: $want"
+  got="$(node --version 2>/dev/null | sed 's/^v//')"
+  [ "$got" = "$want" ] || die "node is ${got:-missing}, the pin is $want ($PIN_FILE): put the pinned Node first on PATH"
+  printf 'node=%s' "$got"
+}
+
+# Each row: what its workflow's test step runs, word for word (the workflows call this script with the row's name).
+run_row() {
+  case "$1" in
+    install-test) /bin/bash install/test/run.sh ;;
+    adapter-tests) (cd adapters/buzz && npm ci --ignore-scripts && npm test) ;;
+    rollout-check-test) ROLLOUT_CHECK_TEST_REQUIRE=1 node --test tools/rollout-check/test/*.test.mjs ;;
+    backlog-test) node --test backlog/test/*.test.mjs ;;
+    tool-tests)
+      local t rc=0
+      for t in tools/*/test docker/test; do
+        [ -f "$t" ] || continue
+        [ -x "$t" ] || { echo "check: $t is not executable"; rc=1; continue; }
+        "./$t" || { echo "check: FAIL $t"; rc=1; }
+      done
+      return "$rc"
+      ;;
+    gates) bash install/test/run.sh clean-tree && python3 -I .github/merge-by-policy/test_merge_by_policy.py ;;
+    *) echo "check: no row $1"; return 2 ;;
+  esac
+}
+skip_reason() {
+  case "$1" in
+    blackout-test) echo needs_macos_homebrew ;;
+    evals) echo needs_ci_claude_token ;;
+    *) echo "" ;;
+  esac
+}
+# The rows that run Node, and so need the pinned one. install-test and gates run on the runner's own shell and Python (install-test also on macOS).
+needs_node() { case "$1" in adapter-tests | rollout-check-test | backlog-test | tool-tests) return 0 ;; *) return 1 ;; esac; }
+KNOWN="install-test blackout-test adapter-tests rollout-check-test backlog-test tool-tests evals gates"
+
+case "${1:-}" in
+  toolchain) pinned_node; echo; exit 0 ;;
+  rows) for r in $KNOWN; do s="$(skip_reason "$r")"; echo "$r${s:+ (skipped here: $s)}"; done; exit 0 ;;
+  "") ;;
+  *)
+    rc=0
+    for r in "$@"; do
+      s="$(skip_reason "$r")"
+      [ -z "$s" ] || die "row $r is not run here ($s)"
+      if needs_node "$r"; then pinned_node >/dev/null || exit 2; fi
+      run_row "$r" || rc=1
+    done
+    exit "$rc"
+    ;;
+esac
+
+# The whole check of the branch, and its record.
+[[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "the clone's origin names no owner/name, so the record would have no place"
+[ -z "$(git status --porcelain)" ] || die "the worktree has changes: commit them, then check (a record describes a commit)"
+commit="$(git rev-parse HEAD)" || die "no HEAD"
+tree="$(git rev-parse 'HEAD^{tree}')"
+tc="$(pinned_node)" || exit 2
+git fetch -q origin main 2>/dev/null || true
+out="$(mktemp)"
+EVENT=pull_request BASE="$(git merge-base origin/main HEAD)" HEAD="$commit" GITHUB_OUTPUT="$out" GITHUB_STEP_SUMMARY=/dev/null bash .github/tests-to-run.sh >/dev/null || die "tests-to-run.sh failed"
+mapfile -t called < <(grep -E '^[a-z-]+=true$' "$out" | cut -d= -f1)
+rm -f "$out"
+dir="$HOME/.gp/checks/$REPO"
+mkdir -p "$dir"
+log="$dir/$commit.log"
+started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+ran=() skipped=() rc=0
+: >"$log"
+for r in "${called[@]}"; do
+  s="$(skip_reason "$r")"
+  if [ -n "$s" ]; then skipped+=("$r:$s"); echo "skipped: $r ($s)" | tee -a "$log"; continue; fi
+  echo "== $r" | tee -a "$log"
+  if run_row "$r" >>"$log" 2>&1; then ran+=("$r"); echo "PASS $r"; else rc=1; echo "FAIL $r (log: $log)"; fi
+done
+ended="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+[ "$rc" -eq 0 ] || die "a row failed: no record is written" 1
+[ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain)" ] || die "the worktree changed while the check ran: no record is written" 1
+{
+  echo "repo=$REPO"
+  echo "commit=$commit"
+  echo "tree=$tree"
+  echo "clean=yes"
+  echo "result=green"
+  echo "started=$started"
+  echo "ended=$ended"
+  echo "ran=${ran[*]}"
+  echo "skipped=${skipped[*]}"
+  echo "toolchain=$tc"
+  echo "log_sha256=$(sha256sum "$log" | cut -d' ' -f1)"
+} >"$dir/$commit"
+echo "check: green at ${commit:0:12}; record $dir/$commit${skipped:+ (skipped: ${skipped[*]})}"

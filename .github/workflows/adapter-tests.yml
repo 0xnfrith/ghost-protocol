@@ -27,8 +27,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
-      - name: install (exact versions from package-lock.json)
-        run: npm ci --ignore-scripts
+          node-version-file: .github/check/node-version
+      # The same command a builder runs (tools/check/check): npm ci --ignore-scripts (exact versions from package-lock.json), then npm test, in adapters/buzz.
       - name: adapter tests
-        run: npm test
+        working-directory: .
+        run: tools/check/check adapter-tests

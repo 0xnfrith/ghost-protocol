@@ -67,7 +67,7 @@ jobs:
           fetch-depth: 0 # the whole history, so the base of the change is there to diff against
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version-file: .github/check/node-version
       - name: The test of the script that picks the tests
         run: node --test .github/tests-to-run.test.mjs
       - name: The changed files, and the tests they call

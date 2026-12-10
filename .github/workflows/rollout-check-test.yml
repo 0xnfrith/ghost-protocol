@@ -26,8 +26,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version-file: .github/check/node-version
+      # The same command a builder runs: tools/check/check sets ROLLOUT_CHECK_TEST_REQUIRE=1 and runs node --test tools/rollout-check/test/*.test.mjs.
       - name: rollout-check tests
-        env:
-          ROLLOUT_CHECK_TEST_REQUIRE: "1"
-        run: node --test tools/rollout-check/test/*.test.mjs
+        run: tools/check/check rollout-check-test

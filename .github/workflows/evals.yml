@@ -72,7 +72,7 @@ jobs:
           fetch-depth: 0 # the history, so the eval can name and build the exact commit under test
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version-file: .github/check/node-version
       # What the evals need, checked on the runner that took the job before any eval starts, so that a missing tool or a network
       # that cannot reach boat's API or GitHub's API fails here with its name and not halfway through a run. On a
       # self-hosted runner a missing tool is installed from the Ubuntu archive first, as root in the job's own single-use
