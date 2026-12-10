@@ -124,12 +124,14 @@ Turn it on with the plugin setting `task_roots` (`BUZZ_TASK_ROOTS=on`). It needs
 |---|---|---|
 | `open` | `task_open_emoji`, default ⭕ | Something is still left in the thread, whoever holds it. |
 | `done` | `task_done_emoji`, default ✅ | Nothing is left; the thread's last message says why. |
-| `emergency` | 🚨 | An emergency, and still open. |
+| `emergency` | `task_emergency_emoji`, default 🚨 | An emergency, and still open. |
 | `none` | none | No state. |
 
 A root's state is the agent's newest state reaction on it; only the agent's own reactions count. Setting a state replaces the old one, never stacks: the new reaction goes on first, then the agent's earlier state reactions on that message are deleted (NIP-09, kind 5). Any move is allowed except out of `done`.
 
-**Custom emoji.** A workspace's custom emoji is a name and an image. Set `task_open_emoji` (or `task_done_emoji`) to the name (lower-case letters, digits, `_` and `-`) and `task_open_emoji_url` to its image's `https://` address: the reaction carries it (a NIP-30 `emoji` tag), or Buzz shows the name as text. A reaction is written the way Buzz's own app writes one: kind 7, content `:name:` (or the plain emoji), tags `h` (the channel), `e` (the message) and, for a custom emoji, `emoji`.
+The three reactions must differ.
+
+**Custom emoji.** A workspace's custom emoji is a name and an image. Set `task_open_emoji` (or `task_done_emoji`, or `task_emergency_emoji`) to the name (lower-case letters, digits, `_` and `-`) and `task_open_emoji_url` to its image's `https://` address: the reaction carries it (a NIP-30 `emoji` tag), or Buzz shows the name as text. A reaction is written the way Buzz's own app writes one: kind 7, content `:name:` (or the plain emoji), tags `h` (the channel), `e` (the message) and, for a custom emoji, `emoji`.
 
 **The tools,** on the channel's own server, so they sign with the key the channel holds; in a [key service](#key-service) they run on the key's side, and the session holds no key:
 
@@ -714,8 +716,8 @@ The plugin asks for the settings that have a plugin name. The rest are environme
 | `buzz_allowed_pubkeys` | `BUZZ_ALLOWED_PUBKEYS` | no | Comma-separated public keys (hex or `npub1…`) whose messages may reach the agent. Setting this or `BUZZ_ALLOWLIST_FILE` turns on the sender allowlist (see [Who can reach the agent](#who-can-reach-the-agent)). |
 | `buzz_allowlist_file` | `BUZZ_ALLOWLIST_FILE` | no | A JSON file of allowed public keys, read again when it changes. |
 | `task_roots` | `BUZZ_TASK_ROOTS` | no | `on`: [DM task roots](#dm-task-roots), in the channel's instructions. `off` (the default): no task states (a DM is still answered in its thread). The reply guard reads the same plugin setting; with a key service the channel reads `BUZZ_TASK_ROOTS` from the key service's settings instead, so set both. |
-| `task_open_emoji`, `task_done_emoji` | `BUZZ_TASK_OPEN_EMOJI`, `BUZZ_TASK_DONE_EMOJI` | no | The reactions of the open and done states: a plain emoji, or a custom emoji's name. Defaults: ⭕ and ✅. |
-| `task_open_emoji_url`, `task_done_emoji_url` | `BUZZ_TASK_OPEN_EMOJI_URL`, `BUZZ_TASK_DONE_EMOJI_URL` | no | A custom emoji's image, `https://`. Empty for a plain emoji. A bad emoji setting turns the task tools off (they answer with the reason, and the log says it at start); the channel keeps running. A plain emoji is no ASCII and no space, at most 64 bytes. |
+| `task_open_emoji`, `task_done_emoji`, `task_emergency_emoji` | `BUZZ_TASK_OPEN_EMOJI`, `BUZZ_TASK_DONE_EMOJI`, `BUZZ_TASK_EMERGENCY_EMOJI` | no | The reactions of the open, done and emergency states: a plain emoji, or a custom emoji's name. Defaults: ⭕, ✅ and 🚨. The three must differ. |
+| `task_open_emoji_url`, `task_done_emoji_url`, `task_emergency_emoji_url` | `BUZZ_TASK_OPEN_EMOJI_URL`, `BUZZ_TASK_DONE_EMOJI_URL`, `BUZZ_TASK_EMERGENCY_EMOJI_URL` | no | A custom emoji's image, `https://`. Empty for a plain emoji. A bad emoji setting turns the task tools off (they answer with the reason, and the log says it at start); the channel keeps running. A plain emoji is no ASCII and no space, at most 64 bytes. |
 | `task_channel` | `BUZZ_TASK_CHANNEL` | no | Where `task_open` posts when the agent names no channel ([Opening a task](#opening-a-task)). Empty by default. |
 | `task_assignee_label` | `BUZZ_TASK_ASSIGNEE_LABEL` | no | The word before the assignee on a task root's second line. Empty: `Assignee`. |
 | `buzz_operator_pubkeys` | `BUZZ_OPERATOR_PUBKEYS` | no | The reply guard's operator (see [its settings](#its-settings)). The channel reads it only to warn at start when task roots are on and an operator key is not trusted. |

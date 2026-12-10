@@ -81,6 +81,15 @@ test("a custom emoji: a name and its image's https URL; content :name:", () => {
   assert.equal(stateOf(":done:", f), undefined);
 });
 
+test("the emergency reaction is a setting too, a custom emoji included, and then 🚨 is no state", () => {
+  const f = taskForms({ BUZZ_TASK_EMERGENCY_EMOJI: "fire-alarm", BUZZ_TASK_EMERGENCY_EMOJI_URL: IMAGE });
+  assert.deepEqual(f.emergency, { content: ":fire-alarm:", name: "fire-alarm", url: IMAGE });
+  assert.equal(stateOf(":fire-alarm:", f), "emergency");
+  assert.equal(stateOf("🚨", f), undefined);
+  // with emergency moved, 🚨 is free for open or done
+  assert.equal(taskForms({ BUZZ_TASK_EMERGENCY_EMOJI: "🔥", BUZZ_TASK_OPEN_EMOJI: "🚨" }).open.content, "🚨");
+});
+
 test("bad emoji settings are refused, without repeating the value", () => {
   const cases = [
     { BUZZ_TASK_OPEN_EMOJI: "open-loop" }, // a custom name with no image
@@ -92,6 +101,9 @@ test("bad emoji settings are refused, without repeating the value", () => {
     { BUZZ_TASK_DONE_EMOJI: "<b>x</b>" },
     { BUZZ_TASK_DONE_EMOJI: "⭕" }, // the same as open
     { BUZZ_TASK_OPEN_EMOJI: "🚨" }, // emergency's
+    { BUZZ_TASK_EMERGENCY_EMOJI: "✅" }, // done's
+    { BUZZ_TASK_EMERGENCY_EMOJI: "fire-alarm" }, // a custom name with no image
+    { BUZZ_TASK_EMERGENCY_EMOJI: "🔥", BUZZ_TASK_EMERGENCY_EMOJI_URL: IMAGE }, // a URL for a plain emoji
   ];
   for (const env of cases) {
     let err;

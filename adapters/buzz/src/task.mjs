@@ -13,14 +13,15 @@
 // A root's state is the agent's newest state reaction on it. Only the agent's
 // own reactions count, never anyone else's.
 //
-// THE REACTIONS: open and done come from the settings, a plain emoji or a
+// THE REACTIONS: each comes from the settings, a plain emoji or a
 // workspace's custom emoji (a name and its image's URL, which a reaction must
 // carry, or Buzz shows the name as text):
-//   BUZZ_TASK_OPEN_EMOJI, BUZZ_TASK_OPEN_EMOJI_URL   default ⭕, no URL
-//   BUZZ_TASK_DONE_EMOJI, BUZZ_TASK_DONE_EMOJI_URL   default ✅, no URL
+//   BUZZ_TASK_OPEN_EMOJI, BUZZ_TASK_OPEN_EMOJI_URL             default ⭕, no URL
+//   BUZZ_TASK_DONE_EMOJI, BUZZ_TASK_DONE_EMOJI_URL             default ✅, no URL
+//   BUZZ_TASK_EMERGENCY_EMOJI, BUZZ_TASK_EMERGENCY_EMOJI_URL   default 🚨, no URL
 // A custom emoji is a name of lower-case letters, digits, _ and - (with or
 // without colons); its reaction's content is :name:, with an `emoji` tag
-// (NIP-30) naming its image. Emergency is always 🚨.
+// (NIP-30) naming its image. The three must differ.
 //
 // THE MOVES: any state to any other, except out of done: a done root is never
 // reopened, and new work in it gets a new root. `reopen` lets a move out of
@@ -57,6 +58,7 @@ import {
 export { TaskError };
 
 export const STATES = ["open", "done", "emergency", "none"];
+/** The emergency state's reaction when BUZZ_TASK_EMERGENCY_EMOJI is not set. */
 export const EMERGENCY = "🚨";
 export const KIND_REACTION = 7;
 export const KIND_DELETION = 5;
@@ -101,11 +103,12 @@ function emojiForm(env, name, fallback) {
 export function taskForms(env) {
   const open = emojiForm(env, "BUZZ_TASK_OPEN_EMOJI", "⭕");
   const done = emojiForm(env, "BUZZ_TASK_DONE_EMOJI", "✅");
+  const emergency = emojiForm(env, "BUZZ_TASK_EMERGENCY_EMOJI", EMERGENCY);
   if (open.content === done.content) throw new ConfigError("BUZZ_TASK_OPEN_EMOJI and BUZZ_TASK_DONE_EMOJI must differ");
-  if (open.content === EMERGENCY || done.content === EMERGENCY) {
-    throw new ConfigError(`${EMERGENCY} is the emergency state's reaction; pick another emoji for open and done`);
+  if (open.content === emergency.content || done.content === emergency.content) {
+    throw new ConfigError(`${emergency.content} is the emergency state's reaction (BUZZ_TASK_EMERGENCY_EMOJI); open, done and emergency must all differ`);
   }
-  return { open, done, emergency: { content: EMERGENCY } };
+  return { open, done, emergency };
 }
 
 /** taskForms' result, or the error that says why the settings are not usable. */

@@ -216,6 +216,18 @@
       "description": "Only for a custom Task done emoji: its image's https:// address, which the reaction carries (without it, Buzz shows the name as text). Empty (the default) for a plain emoji.",
       "default": ""
     },
+    "task_emergency_emoji": {
+      "type": "string",
+      "title": "Task emergency emoji",
+      "description": "The reaction that marks a task root an emergency: a plain emoji, or the name of your workspace's custom emoji (lower-case letters, digits, _ and -), which then needs its image's URL below. It must differ from the open and done emoji. Empty (the default): 🚨.",
+      "default": ""
+    },
+    "task_emergency_emoji_url": {
+      "type": "string",
+      "title": "Task emergency emoji image",
+      "description": "Only for a custom Task emergency emoji: its image's https:// address, which the reaction carries (without it, Buzz shows the name as text). Empty (the default) for a plain emoji.",
+      "default": ""
+    },
     "status_line": {
       "type": "string",
       "title": "Status line",

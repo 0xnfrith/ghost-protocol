@@ -169,7 +169,7 @@ KS_MIN_SYSTEMD=253
 KS_MIN_NODE=22
 # Settings buzz.env may hold, in the order it is written. The units set the
 # rest (the state folder, buzz-mcp's path and root, the lock).
-KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL BUZZ_TASK_CHANNEL BUZZ_TASK_ASSIGNEE_LABEL BUZZ_STATUS GP_SITREP_URL"
+KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL BUZZ_TASK_EMERGENCY_EMOJI BUZZ_TASK_EMERGENCY_EMOJI_URL BUZZ_TASK_CHANNEL BUZZ_TASK_ASSIGNEE_LABEL BUZZ_STATUS GP_SITREP_URL"
 
 KS_NAME=""; KS_AGENT=""; KS_AGENT_UID=""; KS_AGENT_GROUP=""; KS_AGENT_GIDS=""
 KS_KEY_USER=""; KS_KEY_EXISTS=0; KS_ME=""
@@ -1155,15 +1155,15 @@ ks_setting_problem() {   # key value
         BUZZ_STATUS)
             # The agent's status line (adapters/buzz/src/status.mjs): on or off.
             case "$v" in on|off) ;; *) echo "BUZZ_STATUS must be on or off" ;; esac ;;
-        BUZZ_TASK_OPEN_EMOJI|BUZZ_TASK_DONE_EMOJI)
+        BUZZ_TASK_OPEN_EMOJI|BUZZ_TASK_DONE_EMOJI|BUZZ_TASK_EMERGENCY_EMOJI)
             # A custom emoji's name, or one plain emoji (no ASCII at all); the
-            # channel checks the rest (its image, open and done apart).
+            # channel checks the rest (its image, the three states apart).
             re='^[a-z0-9_-]{1,64}$'
             if ! [[ $v =~ $re ]] && { [ "$(printf '%s' "$v" | LC_ALL=C wc -c | tr -d ' ')" -gt 64 ] \
                 || [ -n "$(printf '%s' "$v" | LC_ALL=C tr -d '\200-\377')" ]; }; then
                 echo "$k must be a custom emoji's name (lower-case letters, digits, _ and -) or one plain emoji"
             fi ;;
-        BUZZ_TASK_OPEN_EMOJI_URL|BUZZ_TASK_DONE_EMOJI_URL)
+        BUZZ_TASK_OPEN_EMOJI_URL|BUZZ_TASK_DONE_EMOJI_URL|BUZZ_TASK_EMERGENCY_EMOJI_URL)
             re='^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~/-]+$'
             [[ $v =~ $re ]] || echo "$k must be an https:// URL with a host and a path" ;;
         GP_SITREP_URL)
@@ -1222,7 +1222,7 @@ ks_read_settings() {   # file
         [ -n "$v" ] || ks_problem "the settings must set $key"
     done
     # A custom task emoji (a name) needs its image, and only a custom one takes it.
-    for key in BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_DONE_EMOJI; do
+    for key in BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_DONE_EMOJI BUZZ_TASK_EMERGENCY_EMOJI; do
         eval "v=\${ksv_$key:-}; u=\${ksv_${key}_URL:-}"
         if [[ $v =~ ^[a-z0-9_-]{1,64}$ ]] && [ -z "$u" ]; then
             ks_problem "$key names a custom emoji: give its image as ${key}_URL"

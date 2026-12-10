@@ -428,11 +428,15 @@ echo "BUZZ_TASK_DONE_EMOJI_URL=http://media.example.com/done.gif" >>"$SETTINGS"
 install_ks
 refused "a task emoji image that is not https" "BUZZ_TASK_DONE_EMOJI_URL must be an https:// URL"
 setup
-printf 'BUZZ_TASK_ROOTS=on\nBUZZ_TASK_OPEN_EMOJI=open-loop\nBUZZ_TASK_OPEN_EMOJI_URL=https://media.example.com/open.gif\nBUZZ_TASK_DONE_EMOJI=✅\n' >>"$SETTINGS"
+echo "BUZZ_TASK_EMERGENCY_EMOJI=fire-alarm" >>"$SETTINGS"
+install_ks
+refused "a custom emergency emoji without its image" "BUZZ_TASK_EMERGENCY_EMOJI names a custom emoji: give its image as BUZZ_TASK_EMERGENCY_EMOJI_URL"
+setup
+printf 'BUZZ_TASK_ROOTS=on\nBUZZ_TASK_OPEN_EMOJI=open-loop\nBUZZ_TASK_OPEN_EMOJI_URL=https://media.example.com/open.gif\nBUZZ_TASK_DONE_EMOJI=✅\nBUZZ_TASK_EMERGENCY_EMOJI=fire-alarm\nBUZZ_TASK_EMERGENCY_EMOJI_URL=https://media.example.com/fire.gif\n' >>"$SETTINGS"
 printf '%s\n' "$STANDIN" >"$T/key-in"
 ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"
 check "the DM task roots settings: a dry run, READY" sh -c "[ $RC = 0 ] && grep -q '^READY\$' '$OUT'"
-check "the DM task roots settings: accepted, and in buzz.env" sh -c "grep -q '| BUZZ_TASK_ROOTS=on' '$OUT' && grep -q '| BUZZ_TASK_OPEN_EMOJI_URL=https://media.example.com/open.gif' '$OUT' && grep -q '| BUZZ_TASK_DONE_EMOJI=✅' '$OUT'"
+check "the DM task roots settings: accepted, and in buzz.env" sh -c "grep -q '| BUZZ_TASK_ROOTS=on' '$OUT' && grep -q '| BUZZ_TASK_OPEN_EMOJI_URL=https://media.example.com/open.gif' '$OUT' && grep -q '| BUZZ_TASK_DONE_EMOJI=✅' '$OUT' && grep -q '| BUZZ_TASK_EMERGENCY_EMOJI_URL=https://media.example.com/fire.gif' '$OUT'"
 setup
 echo "BUZZ_TASK_CHANNEL=a/b" >>"$SETTINGS"
 install_ks
