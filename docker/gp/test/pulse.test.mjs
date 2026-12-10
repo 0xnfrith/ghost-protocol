@@ -11,7 +11,7 @@ const data = mkdtempSync(join(tmpdir(), "gp-pulse-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { hosted, pulse } = await import("../hosted.mjs");
-const { busyReasons, due, REPEAT_MS } = await import("../pulse.mjs");
+const { busyReasons, due, REPEAT_MS, TASKS_MAX_MS } = await import("../pulse.mjs");
 const { GpError, makeOut } = await import("../out.mjs");
 const { readJson } = await import("../files.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
@@ -74,6 +74,58 @@ test("a turn marker that is hours old is a turn that never ended", () => {
   assert.deepEqual(busyReasons({ env: {}, proc: none }), ["turn"]);
   setTurn("busy p1", 481 * 60_000);
   assert.deepEqual(busyReasons({ env: {}, proc: none }), []);
+});
+
+// Claude Code's record of a session it runs, as it writes one (the fields pulse reads, and a few it does not). The statuses are the ones a run with a real background shell and a
+// real background agent showed after the turn's Stop: `busy` in the turn, `shell` while the background work ran with the turn marker already `idle`, and `idle` once it ended.
+const setSession = (pid, status, ageMs = 0) => {
+  mkdirSync(L.claudeSessions, { recursive: true });
+  writeFileSync(join(L.claudeSessions, `${pid}.json`), JSON.stringify({ pid, sessionId: "s", kind: "interactive", status, statusUpdatedAt: Date.now() - ageMs }));
+};
+
+test("background work a turn left running in claude is busy (`tasks`): a shell, agent or workflow after the Stop, while the session runs, and idle once it ends", () => {
+  reset();
+  const proc = procOf([[4242, "claude", "claude"]]);
+  try {
+    // the turn ends with a background agent still running: the marker says idle, the session says shell
+    setTurn("idle p1");
+    setSession(4242, "shell");
+    assert.deepEqual(busyReasons({ env: {}, proc }), ["tasks"]);
+    // it ends: the session says idle
+    setSession(4242, "idle");
+    assert.deepEqual(busyReasons({ env: {}, proc }), []);
+    // in a turn, both say so
+    setTurn("busy p2");
+    setSession(4242, "busy");
+    assert.deepEqual(busyReasons({ env: {}, proc }), ["turn", "tasks"]);
+    setTurn("idle p2");
+    // a record whose process is gone (a session that ended without saying so) is no work
+    setSession(4242, "idle");
+    setSession(5151, "shell");
+    assert.deepEqual(busyReasons({ env: {}, proc }), []);
+    // what is not a session's record is passed over: another file, a record that does not read, one with no status or no time
+    writeFileSync(join(L.claudeSessions, "4242.4dc5.key"), "x");
+    writeFileSync(join(L.claudeSessions, "4242.json"), "{not json");
+    assert.deepEqual(busyReasons({ env: {}, proc }), []);
+    writeFileSync(join(L.claudeSessions, "4242.json"), JSON.stringify({ pid: 4242, status: "shell" }));
+    assert.deepEqual(busyReasons({ env: {}, proc }), []);
+  } finally {
+    rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test("background work holds the machine for TASKS_MAX_MS from the session's last change of status, six hours, below the order service's eight", () => {
+  reset();
+  const proc = procOf([[4242, "claude", "claude"]]);
+  try {
+    assert.equal(TASKS_MAX_MS, 360 * 60_000);
+    setSession(4242, "shell", 359 * 60_000);
+    assert.deepEqual(busyReasons({ env: {}, proc }), ["tasks"]);
+    setSession(4242, "shell", 361 * 60_000);
+    assert.deepEqual(busyReasons({ env: {}, proc }), []);
+  } finally {
+    rmSync(proc, { recursive: true, force: true });
+  }
 });
 
 test("a job counts by its program's name or its script's, as the image's maker says, and nothing counts with neither said", () => {

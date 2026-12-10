@@ -1,7 +1,7 @@
 // What a hosted agent tells its order service about its work: `busy` while it is working and `idle` once it stopped (docs/hosted.md). An order service that stops an agent's machine
 // when it has been quiet reads these, so a machine is never stopped under a turn, a long job or a sign-in that waits for its owner. This file decides what the agent is doing and
 // when a report is due; `gp hosted pulse` (hosted.mjs) keeps the last report and sends it. Nothing here reads a message or a prompt: only whether there is work.
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { L } from "./layout.mjs";
 
@@ -61,6 +61,39 @@ export function workPids(env = process.env, proc = "/proc", self = process.pid) 
   ).map(Number);
 }
 
+/**
+ * How long a session's background work holds the machine awake, from the session's last change of status: six hours, below the order service's own cap of eight, so a record that
+ * never changes again (a session that hangs) cannot hold a machine for good. GP_TASKS_MAX_MINUTES overrides it.
+ */
+export const TASKS_MAX_MS = (Number(process.env.GP_TASKS_MAX_MINUTES) || 360) * 60_000;
+
+/**
+ * Whether a Claude Code session of the agent still runs work after its turn ended: a background shell, agent or workflow. The turn marker says `idle` at the Stop, and a background
+ * agent or workflow runs inside claude itself, so no process of GP_BUSY_PROGRAMS or GP_BUSY_SCRIPTS shows it. Claude Code keeps a record of each session it runs,
+ * `~/.claude/sessions/<pid>.json`, whose `status` is `busy` in a turn, `shell` once the turn ended with background work still running, and `idle` with none: any status but `idle`
+ * counts, for a session whose process is still running (its pid is in `proc`) and whose status changed less than TASKS_MAX_MS ago.
+ */
+function backgroundTasks(now, proc) {
+  let names;
+  try {
+    names = readdirSync(L.claudeSessions);
+  } catch {
+    return false;
+  }
+  return names.some((name) => {
+    const pid = /^(\d+)\.json$/.exec(name)?.[1];
+    if (pid === undefined || !existsSync(join(proc, pid))) return false;
+    let record;
+    try {
+      record = JSON.parse(read(join(L.claudeSessions, name)));
+    } catch {
+      return false;
+    }
+    const at = Number(record?.statusUpdatedAt);
+    return typeof record?.status === "string" && record.status !== "idle" && Number.isFinite(at) && now - at < TASKS_MAX_MS;
+  });
+}
+
 /** How long a brand change that could not be saved yet holds the machine awake, so that a push is not left for days on a machine that sleeps. */
 const BRAND_AWAKE_MS = 5 * 60_000;
 
@@ -74,11 +107,12 @@ function brandUnsaved(now) {
   }
 }
 
-/** Why the agent is busy, as words: `signin` (waiting for its owner's Claude sign-in), `turn`, `work`, `brand` (a brand change not saved yet). An empty list is idle. */
+/** Why the agent is busy, as words: `signin` (waiting for its owner's Claude sign-in), `turn`, `tasks` (background work a turn left running in claude), `work`, `brand` (a brand change not saved yet). An empty list is idle. */
 export function busyReasons({ env = process.env, now = Date.now(), proc = "/proc", self = process.pid } = {}) {
   const reasons = [];
   if (/^needs-claude\b/.test(read(L.agentState))) reasons.push("signin");
   if (inTurn(now)) reasons.push("turn");
+  if (backgroundTasks(now, proc)) reasons.push("tasks");
   if (heavyWork(env, proc, self)) reasons.push("work");
   if (brandUnsaved(now)) reasons.push("brand");
   return reasons;

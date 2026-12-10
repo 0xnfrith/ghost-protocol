@@ -43,6 +43,7 @@ GP_ORDER_URL=<the order service's address>
 The agent tells its order service when it has work, so that an order service that stops a quiet machine never stops one that is working. `gp hosted pulse` looks every fifteen seconds and reports `busy` when the agent is:
 
 - in a turn, from the marker that the turn-state hook keeps (a marker hours old is a turn that never ended, and counts for nothing: `GP_BUSY_MAX_MINUTES`, 480);
+- still running work a turn left inside Claude Code after its Stop: a background shell, agent or workflow (`tasks`). Claude Code keeps a record of each session it runs, `~/.claude/sessions/<pid>.json`; its `status` reads `busy` or `shell` while such work runs after the turn, and `idle` once it ends. A record whose process is gone counts for nothing, and neither does one whose status last changed more than six hours ago (`GP_TASKS_MAX_MINUTES`, 360, below the order service's own cap of eight hours);
 - waiting for its owner's Claude sign-in (`needs-claude`);
 - running a job a turn left behind: a process whose name matches the pattern in `GP_BUSY_PROGRAMS`, or whose first three words match `GP_BUSY_SCRIPTS`. The image's maker sets both patterns (a render, a transcription, a browser); with neither set no job counts.
 
