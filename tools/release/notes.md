@@ -1,3 +1,3 @@
-# v0.23.7
+# v0.23.8
 
-- pulse: background work a turn left running in claude keeps the agent busy (tasks), for six hours at most
+- hosted: the owner is welcomed once signed in, and the owner's /restart restarts the agent's session in place
