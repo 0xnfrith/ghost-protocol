@@ -1982,4 +1982,66 @@ FAKE
     touch "$T/state/real.exit.1" "$T/state/real.exit.2" "$T/state/real.exit.3"
 fi
 
+# ---------------------------------------------------------------- managed drop-ins
+
+# 22. The managed settings are read as Claude Code reads them: the file, then every
+#     *.json of managed-settings.d beside it, in alphabetical order (hidden files and
+#     other names left out), single values replaced by the later one, lists and blocks
+#     merged. A box whose channel keys, plugin options and unattended mode are in a
+#     baseline drop-in is started as one whose file holds them.
+dropin() {   # name json
+    mkdir -p "$T/managed-settings.d"
+    printf '%s\n' "$2" >"$T/managed-settings.d/$1"
+}
+printf '{}\n' >/dev/null
+setup
+printf '{}\n' >"$MANAGED_F"
+dropin 10-gp-baseline.json "$(printf '{"channelsEnabled": true, "allowedChannelPlugins": [{"plugin": "ghost-protocol", "marketplace": "ghost-protocol"}], "pluginConfigs": {"%s": {"options": {"unattended": "on"}}}}' "$PLUGIN")"
+run_start --dry-run
+check "drop-ins: the channel keys only in a drop-in: ready" rc_is 0
+check "drop-ins: the channel is allowed (read from the drop-in)" out_has "ok +channel plugin:ghost-protocol@ghost-protocol allowed in"
+check "drop-ins: unattended on, from the drop-in alone: --permission-mode auto" out_has '--permission-mode +auto'
+check "drop-ins: the preflight says the drop-ins parse" out_has 'ok +the managed settings and their drop-ins are JSON objects'
+
+dropin 20-later.json "$(printf '{"pluginConfigs": {"%s": {"options": {"unattended": "off"}}}}' "$PLUGIN")"
+run_start --dry-run
+check "drop-ins: a later drop-in replaces a single value (unattended off): no --permission-mode auto" sh -c "! grep -qE -- '--permission-mode +auto' '$OUT'"
+rm -f "$T/managed-settings.d/20-later.json"
+
+# A hidden file sorts before the baseline, so only a value the baseline does not set shows it was read: where buzz-mcp is built.
+mkdir -p "$T/elsewhere"; printf 'built\n' >"$T/elsewhere/buzz-mcp.mjs"
+dropin .hidden.json "$(printf '{"pluginConfigs": {"%s": {"options": {"buzz_mcp_path": "%s"}}}}' "$PLUGIN" "$T/elsewhere/buzz-mcp.mjs")"
+dropin 30-notes.txt "$(printf '{"pluginConfigs": {"%s": {"options": {"buzz_mcp_path": "%s"}}}}' "$PLUGIN" "$T/elsewhere/buzz-mcp.mjs")"
+run_start --dry-run
+check "drop-ins: a hidden file and a file not ending in .json are left out" sh -c "[ $RC -eq 0 ] && grep -qE -- '--permission-mode +auto' '$OUT' && ! grep -q elsewhere '$OUT'"
+
+dropin 15-not-an-object.json '[1, 2]'
+run_start --dry-run
+check "drop-ins: a drop-in that is not a JSON object fails the preflight" rc_is 1
+check "drop-ins: and it says which check" out_has 'MISSING +the managed settings and their drop-ins are JSON objects'
+rm -f "$T/managed-settings.d/15-not-an-object.json"
+dropin 15-broken.json '{"channelsEnabled": '
+run_start --dry-run
+check "drop-ins: a drop-in that is not JSON fails the preflight" rc_is 1
+rm -rf "$T/managed-settings.d/15-broken.json" "$T/managed-settings.d/.hidden.json" "$T/managed-settings.d/30-notes.txt"
+
+# A Buzz option from a drop-in (managed settings outrank the settings file and the user's): where buzz-mcp is built.
+dropin 12-options.json "$(printf '{"pluginConfigs": {"%s": {"options": {"buzz_mcp_path": "%s"}}}}' "$PLUGIN" "$T/elsewhere/buzz-mcp.mjs")"
+run_start --dry-run
+check "drop-ins: a Buzz option from a drop-in is read (buzz_mcp_path)" out_has "ok +buzz-mcp built \\($T/elsewhere/buzz-mcp.mjs\\)"
+rm -f "$T/managed-settings.d/12-options.json"
+
+# A box with no managed file and only drop-ins is not a box with no managed settings.
+rm -f "$MANAGED_F"
+run_start --dry-run
+check "drop-ins: no managed file, only drop-ins: still ready" rc_is 0
+
+# 23. The channel test cannot run where the managed settings carry the plugin's options: they
+#     outrank the test copy of the settings, which could not point the plugin at its unreachable relay.
+run_start --test
+check "drop-ins: --test is refused where a drop-in carries the plugin's options" rc_is 1
+check "drop-ins: and says why" out_has 'no channel test here'
+check "drop-ins: and starts no session" [ ! -s "$T/state/tmux.args" ]
+
+
 finish_tests

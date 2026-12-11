@@ -513,9 +513,44 @@ fi
 PY_JSON='
 import json, os, sys, time
 
-def load(path):
+def merge(a, b):
+    # How Claude Code combines two managed files: single values, the later one; lists, both
+    # with duplicates left out; blocks, key by key.
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = dict(a)
+        for k, v in b.items():
+            out[k] = merge(a[k], v) if k in a else v
+        return out
+    if isinstance(a, list) and isinstance(b, list):
+        return a + [x for x in b if x not in a]
+    return b
+
+def dropins(path):
+    # The drop-ins of a managed settings file: managed-settings.d beside it, every *.json
+    # that is not hidden, in alphabetical order.
+    d = os.path.join(os.path.dirname(path), "managed-settings.d")
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".json") and not n.startswith("."))
+    except OSError:
+        return []
+    return [os.path.join(d, n) for n in names]
+
+def load_one(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+def load(path):
+    # The managed file is read as Claude Code reads it: the file, then its drop-ins merged over it.
+    # A file or drop-in that is not a JSON object is an error here, as it stops Claude Code.
+    if os.path.basename(path) != "managed-settings.json":
+        return load_one(path)
+    v = {}
+    for p in ([path] if os.path.isfile(path) else []) + dropins(path):
+        s = load_one(p)
+        if not isinstance(s, dict):
+            raise ValueError("not an object")
+        v = merge(v, s)
+    return v
 
 def unattended(s):
     # No dialog offering to teach auto mode; a safeguard flag switches the
@@ -534,10 +569,12 @@ try:
                 sys.exit(1)
             v = v[k]
         print(v if isinstance(v, str) else json.dumps(v))
+    elif cmd == "managed-ok":
+        load(args[0])
     elif cmd == "mcp-denied":
         found = False
         for path in args[1:]:
-            if not os.path.isfile(path):
+            if not os.path.isfile(path) and not (os.path.basename(path) == "managed-settings.json" and dropins(path)):
                 continue
             s = load(path)
             denied = s.get("deniedMcpServers") if isinstance(s, dict) else None
@@ -903,6 +940,11 @@ managed_settings() {
     esac
 }
 MANAGED="$(managed_settings)"
+# A settings file is there when the file is, and for the managed settings also when only its drop-ins (managed-settings.d beside it) are.
+settings_present() {   # file
+    [ -f "$1" ] && return 0
+    [ "${1##*/}" = managed-settings.json ] && [ -d "${1%/*}/managed-settings.d" ] && ls "${1%/*}"/managed-settings.d/*.json >/dev/null 2>&1
+}
 
 # shellcheck disable=SC2317,SC2329  # called through check
 plugin_installed() {
@@ -917,7 +959,7 @@ plugin_enabled() {
     local f v
     for f in "$MANAGED" "$SETTINGS" "$HOME_DIR/.claude/settings.local.json" \
              "$HOME_DIR/.claude/settings.json" "$HOME/.claude/settings.json"; do
-        [ -f "$f" ] || continue
+        settings_present "$f" || continue
         if v="$(claude_json get "$f" enabledPlugins "$GP_PLUGIN_ID")"; then [ "$v" = "true" ]; return; fi
     done
     return 1
@@ -929,7 +971,7 @@ plugin_enabled() {
 unattended_option() {
     local f
     for f in "$MANAGED" "$SETTINGS"; do
-        [ -f "$f" ] || continue
+        settings_present "$f" || continue
         if claude_json get "$f" pluginConfigs "$GP_PLUGIN_ID" options unattended; then return 0; fi
     done
     return 1
@@ -948,12 +990,13 @@ if [ -z "$PERM_MODE" ] && [ "$UNATTENDED" = 1 ]; then PERM_MODE=auto; fi
 # asks at startup to confirm it, which an unattended start would wait at.
 # shellcheck disable=SC2317,SC2329  # called through check
 perm_mode_ok() { case "$1" in acceptEdits | auto | dontAsk | manual | plan) return 0 ;; esac; return 1; }
-# A Buzz option of the plugin, from the settings file, else the user's
-# settings: the first that sets it to something. Nothing when neither does.
+# A Buzz option of the plugin, from the managed settings (a baseline drop-in
+# has the box's own), else the settings file, else the user's settings: the
+# first that sets it to something. Nothing when none does.
 buzz_option() {   # option
     local f v
-    for f in "$SETTINGS" "$HOME/.claude/settings.json"; do
-        [ -f "$f" ] || continue
+    for f in "$MANAGED" "$SETTINGS" "$HOME/.claude/settings.json"; do
+        settings_present "$f" || continue
         if v="$(claude_json get "$f" pluginConfigs "$GP_PLUGIN_ID" options "$1")" && [ -n "$v" ]; then
             printf '%s' "$v"; return
         fi
@@ -1071,6 +1114,9 @@ preflight() {
     local py=1 from="" src="unattended mode" n rc
     echo "start: checks for instance $NAME"
     check "claude at $CLAUDE_BIN" test -x "$CLAUDE_BIN"
+    if [ -d "${MANAGED%/*}/managed-settings.d" ] && settings_present "$MANAGED"; then
+        check "the managed settings and their drop-ins are JSON objects (one that is not stops Claude Code)" claude_json managed-ok "$MANAGED"
+    fi
     check "the instance's home $HOME_DIR is a git checkout" test -e "$HOME_DIR/.git"
     check "tmux" command -v tmux
     if [ -f "$SETTINGS" ]; then echo "  ok       settings $SETTINGS"
@@ -1234,6 +1280,11 @@ if [ "$MODE" = "test" ]; then
     TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gp-start-test.XXXXXX")" || { log "could not make a temporary folder"; exit 1; }
     TEST_SETTINGS="$TEST_DIR/settings.json"
     from=""; [ -f "$SETTINGS" ] && from="$SETTINGS"
+    # The test copy points the plugin at an unreachable relay with a key that is never read, through --settings. Managed settings outrank it: a baseline drop-in that carries the
+    # plugin's options would send the test to the real relay with the real key, so there is no channel test on such a box.
+    if settings_present "$MANAGED" && claude_json get "$MANAGED" pluginConfigs "$GP_PLUGIN_ID" options >/dev/null 2>&1; then
+        log "the managed settings carry the plugin's options and outrank the test copy of the settings, which could not point the plugin at its unreachable relay: no channel test here"; exit 1
+    fi
     # shellcheck disable=SC2016  # the key command is text, run later by the plugin's /bin/sh
     if ! claude_json test-settings "$from" "$TEST_SETTINGS" "$GP_PLUGIN_ID" "https://127.0.0.1:9" \
             'od -An -N32 -tx1 /dev/urandom | tr -d " \n"' "$UNATTENDED"; then
