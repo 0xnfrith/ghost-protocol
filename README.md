@@ -42,7 +42,7 @@ The repository is also a Claude Code plugin and a one-plugin marketplace. The pl
 
 ## Install as a plugin
 
-The plugin is for Claude Code 2.1.314, the one version the image pins and the one that is tested. In a session:
+The plugin is for Claude Code 2.1.319, the one version the image pins and the one that is tested. In a session:
 
 ```
 /plugin install ghost-protocol --marketplace 0xnfrith/ghost-protocol
