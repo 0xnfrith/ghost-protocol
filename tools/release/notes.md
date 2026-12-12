@@ -1,3 +1,3 @@
-# v0.23.11
+# v0.23.12
 
-- evals: keep the burn rows in the job's log, not as an artifact
+- hosted: the profile tool's server is named by a setting, and Trend Tracker's tools follow the config
