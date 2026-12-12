@@ -14,7 +14,6 @@
 //   .gp/updater-seen           when the update helper last polled (ISO time)
 //   .gp/handoff.json           how the last update or way back went, for the agent
 //   .gp/update-asked.json      the versions the agent was asked about (once each)
-//   .gp/note-pending.json      the note last typed into claude, until a turn took it (watch.mjs)
 //   .gp/profile.json           the agent's profile the relay last took (gp profile)
 //   .gp/claude-defaults.json   the Claude Code settings the image set once (model, effort), and those it found set or the owner picked
 //   .gp/claude-md.json         the sha256 of the CLAUDE.md the image last wrote in the home
@@ -65,7 +64,7 @@ export const L = {
   updaterSeen: join(GPDIR, "updater-seen"),
   handoff: join(GPDIR, "handoff.json"),
   updateAsked: join(GPDIR, "update-asked.json"),
-  notePending: join(GPDIR, "note-pending.json"),
+  noteNudge: join(GPDIR, "note-nudge.json"),
   previousVersion: join(GPDIR, "previous-version"),
   profile: join(GPDIR, "profile.json"),
   claudeDefaults: join(GPDIR, "claude-defaults.json"),

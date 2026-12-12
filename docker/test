@@ -206,19 +206,19 @@ check "gp update offer takes the staging image pinned by digest" grep -qx "GP_UP
 out="$(docker exec "$c" gp status --json)" || true
 check "gp status --json carries the update image digest-pinned" python3 -c 'import json,sys; u=json.loads(sys.argv[1])["update"]; sys.exit(0 if u=={"available":True,"version":"99.0.0","image":sys.argv[2]+":99.0.0@"+sys.argv[3],"digest":sys.argv[3]} else 1)' "$out" "$repo" "$want"
 docker exec -u node "$c" rm -f /data/.gp/update-available.json /data/.gp/release-images.json
-# A note for the agent (here: the confirm after an update) is typed into its
-# claude once start --idle says it is idle.
-if docker exec -u node "$c" /opt/ghost-protocol/install/service/start --root /data/work --name agent --idle >/dev/null 2>&1; then
-    docker exec -u node "$c" sh -c 'printf %s "{\"action\":\"update\",\"from\":\"0.0.1\",\"to\":\"0.0.2\",\"result\":\"done\",\"told\":false,\"at\":\"2020-01-01T00:00:00Z\"}" > /data/.gp/handoff.json'
-    told=0
-    for _ in $(seq 1 60); do docker exec "$c" grep -q '"told": true' /data/.gp/handoff.json 2>/dev/null && told=1 && break; sleep 1; done
-    check "the confirm note is given to the agent once it is idle" test "$told" = 1
-    # shellcheck disable=SC2016 # expands in the container
-    check "the note is in claude's pane" sh -c "docker exec -u node '$c' sh -c 'tmux -L agent capture-pane -p -J -t \"\$(cat /data/.local/state/ghost-protocol/agent/pane-id)\" -S -200' | grep -q 'GHOST Protocol\] You were updated from version 0.0.1 to 0.0.2'"
-    docker exec -u node "$c" rm -f /data/.gp/handoff.json
-else
-    echo "note  claude in the test container is busy: the note's delivery was not checked"
-fi
+# A note for the agent (here: the confirm after an update) is given as Claude Code's own additional context, by `gp notes take --hook`, which the plugin's notes hook runs at each prompt: the
+# UserPromptSubmit JSON, once, and the note is then marked given. Nothing is typed into claude's pane.
+# The turn marker is held busy while the note is due, so that gp update watch (which types an idle agent a line when a note is due) types nothing between these calls.
+docker exec -u node "$c" sh -c 'printf "busy probe\n" > /data/.local/state/ghost-protocol/agent/turn'
+docker exec -u node "$c" sh -c 'printf %s "{\"action\":\"update\",\"from\":\"0.0.1\",\"to\":\"0.0.2\",\"result\":\"done\",\"told\":false,\"at\":\"2020-01-01T00:00:00Z\"}" > /data/.gp/handoff.json'
+out="$(docker exec -u node "$c" gp notes take --hook 2>/dev/null)" || true
+check "the confirm note is given as a UserPromptSubmit hook's additional context" python3 -c 'import json,sys; o=json.loads(sys.argv[1])["hookSpecificOutput"]; sys.exit(0 if o["hookEventName"]=="UserPromptSubmit" and "[GHOST Protocol] You were updated from version 0.0.1 to 0.0.2" in o["additionalContext"] else 1)' "$out"
+check "the note is offered, not yet given, until the hook confirms it" sh -c "docker exec '$c' grep -Eq '\"told\": ?false' /data/.gp/handoff.json && [ \"\$(docker exec -u node '$c' gp notes take --hook 2>/dev/null)\" = \"\$1\" ]" - "$out"
+docker exec -u node "$c" gp notes confirm >/dev/null 2>&1 || true
+check "the note is marked given once confirmed, and not given twice" sh -c "docker exec '$c' grep -q '\"told\": true' /data/.gp/handoff.json && [ -z \"\$(docker exec -u node '$c' gp notes take --hook 2>/dev/null)\" ]"
+# shellcheck disable=SC2016 # expands in the container
+check "nothing of the note is in claude's pane" sh -c "! docker exec -u node '$c' sh -c 'tmux -L agent capture-pane -p -J -t \"\$(cat /data/.local/state/ghost-protocol/agent/pane-id)\" -S -200 2>/dev/null' | grep -q 'You were updated from version 0.0.1'"
+docker exec -u node "$c" rm -f /data/.gp/handoff.json /data/.local/state/ghost-protocol/agent/turn
 # gp update begin asks start --idle while claude runs: begun or busy, never an error.
 docker exec "$c" sh -c 'gp update poll && gp update offer 9.9.9 && gp update request' >/dev/null 2>&1
 out="$(docker exec "$c" gp update begin 2>/dev/null)" || true
@@ -313,10 +313,22 @@ check "a restart keeps an edited CLAUDE.md" docker exec "$d" grep -qx -- '- a no
 # The owner's restart (gp stop watch reads their /restart, docker/gp/stop.mjs): the first prompt it leaves in /data/.gp/restart-prompt goes to the next start alone. gp stop restart ends the
 # session as the watch does; the entrypoint takes the file for that one start, and the start gives it to claude as its first prompt.
 docker exec "$d" sh -c 'printf "%s\n" "restart-probe-prompt" > /data/.gp/restart-prompt'
+# The container was restarted just above: its state file says running (the session before it left that word) before start has launched claude, and gp stop restart waits for the session to be up, as
+# an owner's /restart does at that moment, and then ends it.
 rs="$(docker exec "$d" gp stop restart 2>/dev/null)" || true
 check "gp stop restart restarts the running agent" sh -c "printf '%s\n' \"\$1\" | grep -qx GP_RESTART=restarted" - "$rs"
 # shellcheck disable=SC2016 # expands in the container
 check "the next start takes the restart's first prompt, and claude starts with it" sh -c "for _ in \$(seq 1 60); do docker exec '$d' sh -c '! test -e /data/.gp/restart-prompt && grep -qx restart-probe-prompt /data/.gp/start-prompt.once && pgrep -f restart-probe-prompt >/dev/null' && exit 0; sleep 1; done; exit 1"
+# A note due for the agent (gp notes) and no first prompt of any kind: the next start gives claude one that says there is a note, once; the note itself comes with it from the plugin's hook.
+# Nothing may take the note before that start. The restart above gave claude a first prompt, whose notes hook has run once the turn marker is there; the marker is then held busy, so that gp update
+# watch (which types an idle agent a line when a note is due) types nothing, and only then is the note made due and the session ended.
+st=/data/.local/state/ghost-protocol/agent
+for _ in $(seq 1 60); do docker exec "$d" test -s "$st/pane-id" 2>/dev/null && docker exec "$d" test -s "$st/turn" 2>/dev/null && break; sleep 1; done
+docker exec -u node "$d" sh -c "printf 'busy probe\\n' > $st/turn"
+docker exec "$d" sh -c 'printf "%s\n" "{\"action\":\"update\",\"from\":\"1.0.0\",\"to\":\"1.1.0\",\"result\":\"done\",\"told\":false}" > /data/.gp/handoff.json'
+docker exec "$d" gp stop restart >/dev/null 2>&1 || true
+# shellcheck disable=SC2016 # expands in the container
+check "the next start with a note due gives claude one first prompt that says so" sh -c "for _ in \$(seq 1 60); do docker exec '$d' sh -c 'test \"\$(grep -c . /data/.gp/start-prompt.once)\" = 1 && grep -q \"a note for you is with this message\" /data/.gp/start-prompt.once && pgrep -f \"a note for you is with this message\" >/dev/null' && exit 0; sleep 1; done; exit 1"
 docker rm -f "$d" >/dev/null
 
 # An older version's volume (GP_TEST_OLD_IMAGE=<an older release's image>,

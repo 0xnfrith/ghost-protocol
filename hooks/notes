@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# notes: a Claude Code UserPromptSubmit hook. At each prompt of the instance's own
+# conversation it asks `gp notes take --hook` for the notes due to the agent (an update
+# to ask its operator about, the confirm after an update, the owner's onboarding, a brand
+# to join: docker/gp/notes.mjs) and adds them to the prompt as additional context, which
+# is Claude Code's own way of giving a session a note. They used to be typed into the
+# agent's terminal, which cut into a turn and was lost while claude could not take keys.
+# A note arrives with a prompt: a start with a note due gets a first prompt of its own (the
+# entrypoint), and an idle agent is typed one fixed line, with no note in it (gp update watch),
+# which is the prompt this hook adds the note to.
+#
+# Which sessions: only the instance's own claude, as hooks/turn-state: GP_INSTANCE_NAME is
+# set, and the hook was run by the claude whose pid start wrote to <state>/pane-pid
+# (hooks/lib/own-claude.sh), not a claude -p the agent runs, which would take the note
+# from the agent. Where there is no `gp` (an install outside the image) it does nothing.
+#
+# `gp notes take --hook` offers the notes and marks none; `gp notes confirm`, run once the JSON is printed, marks them given.
+#
+# It prints only the JSON of Claude Code's hook output, or nothing: anything else a
+# UserPromptSubmit hook prints would join the prompt. Reads nothing, and always exits 0.
+set -u
+cat >/dev/null 2>&1 || true
+command -v gp >/dev/null 2>&1 || exit 0
+name="${GP_INSTANCE_NAME:-}"
+case "$name" in '' | -* | *[!a-z0-9-]*) exit 0 ;; esac
+dir="${XDG_STATE_HOME:-$HOME/.local/state}/ghost-protocol/$name"
+[ -d "$dir" ] || exit 0
+# shellcheck source=lib/own-claude.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-claude.sh" 2>/dev/null || exit 0
+own_claude "$dir" || exit 0
+out="$(gp notes take --hook 2>/dev/null)" || exit 0
+case "$out" in
+  '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"'*)
+    printf '%s\n' "$out"
+    # The notes are marked given only now, once they are printed: a hook that fails before this (or is cut short) loses no note, which is offered again at the next prompt.
+    gp notes confirm >/dev/null 2>&1 || true ;;
+esac
+exit 0

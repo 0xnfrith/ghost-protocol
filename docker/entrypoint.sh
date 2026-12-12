@@ -216,6 +216,11 @@ while [ "$stopping" = 0 ]; do
     if [ -s "$GPDIR/claude-token" ]; then CLAUDE_CODE_OAUTH_TOKEN=$(cat "$GPDIR/claude-token"); export CLAUDE_CODE_OAUTH_TOKEN; fi
     if [ -s "$GPDIR/auth-tag" ]; then BUZZ_AUTH_TAG=$(cat "$GPDIR/auth-tag"); export BUZZ_AUTH_TAG; fi
     state running
+    # A note for the agent (gp notes) comes with a prompt, as the notes hook's context (an idle agent is typed one fixed line by gp update watch). A start with a note due and no first prompt of any kind (neither the
+    # operator's nor the owner's restart) gets one, which only says there is a note, so that the note is acted on without waiting for a message.
+    if [ -z "${GP_START_PROMPT:-}" ] && timeout 20 gp notes start-prompt "$GPDIR/start-prompt.once" >/dev/null 2>&1; then
+        GP_START_PROMPT="$GPDIR/start-prompt.once"; export GP_START_PROMPT
+    fi
     [ "$hosted" = 0 ] || gp hosted report online >/dev/null 2>&1 &
     began=$(date +%s)
     "$GP_ROOT/install/service/start" --root "$ROOT" --name "$NAME" &

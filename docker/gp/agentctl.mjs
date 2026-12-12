@@ -15,15 +15,18 @@ export function readStdin() {
   }
 }
 
-/** Ends the agent's tmux session; the entrypoint then starts start again, which reads the volume anew. */
-export function restartAgent() {
-  let phase = "";
+/** The agent's phase, the first word of its state file (running, needs-claude, ...), or "" when there is none. */
+export function agentPhase() {
   try {
-    phase = readFileSync(L.agentState, "utf8").split(/\s+/)[0];
+    return readFileSync(L.agentState, "utf8").split(/\s+/)[0];
   } catch {
-    return false;
+    return "";
   }
-  if (phase !== "running") return false;
+}
+
+/** Ends the agent's tmux session; the entrypoint then starts start again, which reads the volume anew. False when the agent is not running, or when its session is not up yet. */
+export function restartAgent() {
+  if (agentPhase() !== "running") return false;
   try {
     execFileSync("tmux", ["-L", NAME, "kill-server"], { stdio: "ignore" });
     return true;

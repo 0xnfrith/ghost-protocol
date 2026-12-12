@@ -1,6 +1,6 @@
 // gp onboarding: what a hosted agent asks its owner once, right after its first Claude sign-in, before any work. The questions are the order service's (its config's `onboarding`, which the
 // service's maker changes without a new machine); this keeps them, keeps the owner's answers where the agent can use them later, and says what is next, so that a restart in the middle goes on
-// where it stopped. The agent does the asking, in its own words: a note typed into its claude (watch.mjs) tells it to, once at each start until the onboarding is done.
+// where it stopped. The agent does the asking, in its own words: a note (watch.mjs's nextNote, given with a prompt by notes.mjs) tells it to, once at each start until the onboarding is done.
 //
 //   gp onboarding status           GP_ONBOARDING=none|pending|done, and how many questions are answered
 //   gp onboarding next [--json]    the next question (the intro too, before the first); when every one is answered, the closing text, and the onboarding is done

@@ -10,7 +10,7 @@
 // The owner's restart: a message of the owner's alone (not an allowed sender's) that is `!restart` or `/restart`, and nothing else, restarts the agent's session in place, for what loads only at a
 // session's start (a claude.ai connector the owner just added, a plugin). It is the watch's, a process of its own, so it works when the agent is stuck in a turn. The watch leaves the next session one
 // first prompt (L.restartPrompt, which the entrypoint gives to that one start), ends the agent's tmux session (restartAgent, as a new sign-in does), and reacts 🔄 on the message; the agent, started
-// again, answers in that message's thread with what loaded. An agent that is not running (waiting for its sign-in) is not restarted, and the reaction is 👌.
+// again, answers in that message's thread with what loaded. An agent that is not running (waiting for its sign-in) is not restarted, and the reaction is 👌; one whose start is under way (its session is not up yet) is waited for, for up to START_WAIT_MS.
 //
 // The turn is ended with one Escape typed into the agent's claude (its tmux pane, the one start recorded), which is Claude Code's own interrupt; a second one would open its rewind menu. A turn that
 // is not under way gets none. The jobs get SIGTERM, and SIGKILL three seconds later when they are still there. The words are read only from the owner and the allowlist, as the channel reads them, and only in events whose signature checks. The channel does not matter: a stop in any channel the agent reads counts, and the reaction goes into that channel (an extra stop costs a restart; a stop that is missed is what this exists to prevent).
@@ -24,7 +24,7 @@ import { adapter } from "./paths.mjs";
 import { busyReasons, workPids } from "./pulse.mjs";
 import { readAllowlist } from "./allow.mjs";
 import { agentSecret, booted, nip98, request } from "./hosted.mjs";
-import { restartAgent } from "./agentctl.mjs";
+import { agentPhase, restartAgent } from "./agentctl.mjs";
 
 export const POLL_MS = 4000;
 export const STOP_WORDS = /^\s*(?:!cancel|\/stop)\s*$/i;
@@ -35,6 +35,9 @@ const KIND_MESSAGE = 9;
 const KIND_REACTION = 7;
 const HANDLED_KEPT = 200;
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+// A restart asked for while a start is under way (the state says running, claude's session is not up yet) waits this long for the session, looking this often.
+export const START_WAIT_MS = 30000;
+const START_STEP_MS = 500;
 
 /** Ends the turn under way with one Escape in the agent's pane; true when it was sent. */
 export function interruptClaude({ exec = execFileSync } = {}) {
@@ -92,10 +95,17 @@ export function restartPrompt(message) {
   return `Your owner restarted your session from Buzz with /restart${where}, so that what loads only at a session's start loads now. Reply in that message's thread with one short line: that you are back, and what loaded, by name: your connectors and MCP servers, and your plugins. Then go on as before.`;
 }
 
-/** The owner's restart: the next session's first prompt, then the session ended. False, and no prompt left, when the agent was not running. */
-export function restartNow(message, { restart = restartAgent, write = writeFileSync, remove = rmSync } = {}) {
+/**
+ * The owner's restart: the next session's first prompt, then the session ended. A start under way (the agent's state says running, and claude's session is not up yet: the entrypoint writes the state
+ * before start launches claude) is waited for, up to START_WAIT_MS, and restarted once it is up. False, and no prompt left, when the agent was not running or its session did not come up.
+ */
+export async function restartNow(message, { restart = restartAgent, phase = agentPhase, sleep = sleepMs, wait = START_WAIT_MS, write = writeFileSync, remove = rmSync } = {}) {
   if (message) write(L.restartPrompt, `${restartPrompt(message)}\n`, { mode: 0o600 });
-  if (restart()) return true;
+  for (let waited = 0; ; waited += START_STEP_MS) {
+    if (restart()) return true;
+    if (waited >= wait || phase() !== "running") break;
+    await sleep(START_STEP_MS);
+  }
   if (message) remove(L.restartPrompt, { force: true });
   return false;
 }
@@ -210,7 +220,7 @@ export async function stop(argv, out, deps = {}) {
   if (!["watch", "now", "restart"].includes(sub) || rest.length) throw new GpError("usage", "usage: gp stop watch | gp stop now | gp stop restart", 2);
   out.header();
   if (sub === "restart") {
-    out.kv("RESTART", (deps.restartNow ?? restartNow)(null) ? "restarted" : "not-running");
+    out.kv("RESTART", (await (deps.restartNow ?? restartNow)(null)) ? "restarted" : "not-running");
     return 0;
   }
   if (sub === "now") {

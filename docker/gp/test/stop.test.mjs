@@ -476,12 +476,12 @@ test("a restart is answered once, across a restart of the watch", async () => {
   assert.equal(n, 1);
 });
 
-test("restartNow leaves the next session one first prompt, 0600, naming the message and its channel, and none when the agent was not running", () => {
+test("restartNow leaves the next session one first prompt, 0600, naming the message and its channel, and none when the agent was not running", async () => {
   reset();
   mkdirSync(join(data, ".gp"), { recursive: true });
   const m = { id: "e".repeat(64), pubkey: OWNER, content: "/restart and SECRET-OWNER-WORDS", tags: [["h", "dm-1"]] };
   let ran = 0;
-  assert.equal(restartNow(m, { restart: () => (ran++, true) }), true);
+  assert.equal(await restartNow(m, { restart: () => (ran++, true) }), true);
   const text = readFileSync(L.restartPrompt, "utf8");
   assert.equal(text, `${restartPrompt(m)}\n`);
   assert.match(text, new RegExp(`their message ${"e".repeat(64)} in channel dm-1`));
@@ -490,11 +490,52 @@ test("restartNow leaves the next session one first prompt, 0600, naming the mess
   assert.ok(!text.includes("{{"), "no placeholder for the start script to fill");
   assert.ok(Buffer.byteLength(text) < 3000, "a start prompt the start script takes");
   assert.equal(statSync(L.restartPrompt).mode & 0o777, 0o600);
-  assert.equal(restartNow(m, { restart: () => false }), false);
+  assert.equal(await restartNow(m, { restart: () => false, phase: () => "needs-claude" }), false);
   assert.equal(existsSync(L.restartPrompt), false);
   // an id or a channel that is not one is left out of the prompt
   assert.ok(!restartPrompt({ id: "x; rm -rf", tags: [["h", "a b"]] }).includes("their message"));
   assert.equal(ran, 1);
+});
+
+test("restartNow waits for a start under way: the session that is not up yet is ended once it is, within the wait, and the prompt stays for the start after it", async () => {
+  reset();
+  mkdirSync(join(data, ".gp"), { recursive: true });
+  const m = { id: "f".repeat(64), pubkey: OWNER, content: "/restart", tags: [["h", "dm-1"]] };
+  // the state says running, and the session is up on the fourth look
+  let looks = 0;
+  const slept = [];
+  const up = await restartNow(m, { restart: () => ++looks === 4, phase: () => "running", sleep: async (ms) => void slept.push(ms), wait: 30000 });
+  assert.equal(up, true);
+  assert.equal(looks, 4);
+  assert.equal(slept.length, 3, "it looked again after each wait");
+  assert.equal(readFileSync(L.restartPrompt, "utf8"), `${restartPrompt(m)}\n`, "the prompt is there for the start after");
+  // a session that never comes up is given up on at the wait's end, and no prompt is left
+  rmSync(L.restartPrompt, { force: true });
+  let waited = 0;
+  looks = 0;
+  const never = await restartNow(m, { restart: () => (looks++, false), phase: () => "running", sleep: async (ms) => void (waited += ms), wait: 2000 });
+  assert.equal(never, false);
+  assert.equal(waited, 2000, "it waited as long as it was told to, and no longer");
+  assert.equal(looks, 5, "the first look, and one after each of four waits");
+  assert.equal(existsSync(L.restartPrompt), false);
+  // an agent that is not running (waiting for its sign-in, or no state at all) is not waited for
+  for (const phase of ["needs-claude", "needs-auth-tag", ""]) {
+    waited = 0;
+    looks = 0;
+    assert.equal(await restartNow(m, { restart: () => (looks++, false), phase: () => phase, sleep: async (ms) => void (waited += ms) }), false, phase);
+    assert.equal(waited, 0, `${phase}: no wait`);
+    assert.equal(looks, 1, `${phase}: one look`);
+  }
+  // the state changes while it waits: a start that ended in a sign-in it needs is not waited for any longer
+  let n = 0;
+  const phases = ["running", "running", "needs-claude"];
+  assert.equal(await restartNow(m, { restart: () => false, phase: () => phases[Math.min(n++, 2)], sleep: async () => {} }), false);
+  assert.equal(n, 3);
+  // by default it waits half a minute, looking every half second
+  const real = [];
+  assert.equal(await restartNow(null, { restart: () => false, phase: () => "running", sleep: async (ms) => void real.push(ms) }), false);
+  assert.equal(real.length, 60);
+  assert.ok(real.every((ms) => ms === 500));
 });
 
 test("gp stop restart restarts at once, with no message and no prompt, and says which", async () => {
@@ -502,7 +543,7 @@ test("gp stop restart restarts at once, with no message and no prompt, and says 
   for (const [restarted, word] of [[true, "restarted"], [false, "not-running"]]) {
     let lines = "";
     const o = makeOut({ write: (t) => (lines += t) }, { write: () => {} });
-    const code = await stop(["restart"], o, { restartNow: (m) => (assert.equal(m, null), restarted) });
+    const code = await stop(["restart"], o, { restartNow: async (m) => (assert.equal(m, null), restarted) });
     assert.equal(code, 0);
     assert.match(lines, new RegExp(`^GP_RESTART=${word}$`, "m"));
   }

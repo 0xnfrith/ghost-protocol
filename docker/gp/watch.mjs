@@ -1,6 +1,13 @@
 // gp update watch: the agent's own side of updates, run by the entrypoint
 // beside the agent, as the agent's user. Every hour it looks for a newer
-// release; every few seconds it hands the agent's claude its notes:
+// release and puts it on offer (gp status --json carries it).
+//
+// The notes for the agent (dueNotes) are given by notes.mjs, which the plugin's
+// notes hook asks at each prompt, as Claude Code's own additional context. An
+// idle agent has no prompt coming, so while a note is due and it is idle, this
+// watch types it one fixed line (NUDGE_TEXT, with no note in it) every
+// NUDGE_AGAIN_MS, at most NUDGES times for the same notes, and the hook carries
+// the note with that prompt. The notes:
 //
 //   - a newer release (U1): once per version, a note asks the agent to ask
 //     its operator on Buzz (named by their key, the owner in config.json, so
@@ -10,29 +17,8 @@
 //     the operator instead, who updates by hand.
 //   - after an update, a way back or a failed one (U5): a note asks the agent
 //     to confirm it to its operator, in the thread where they said yes.
-//
-// A note is typed into the agent's claude (its tmux pane, the one start
-// recorded) only while start's idle test says it is idle, so it never cuts
-// into a turn. Each note starts with "[GHOST Protocol]".
-//
-// A note counts as given only once a turn took it: Claude Code's transcript
-// of the instance's home holds it as a prompt. Each typing ends the note with
-// a token of its own ("[note <token>]"), and that token is what is looked
-// for: a note whose first keys were lost still counts, and an earlier copy of
-// the same words (a resumed session, a handoff that comes again) does not.
-// Until then it is pending (note-pending.json), and it is not marked (asked,
-// told); a pending ask a newer note replaces is still marked if a turn took
-// it. Before the keys, claude's input line is cleared, so that a try whose
-// Enter was lost is not typed after itself. Keys typed into a
-// claude that cannot take them yet (its start, a dialog) are lost without a
-// word, and the idle test cannot tell: with no turn yet, a new claude looks
-// idle. So a note no turn took within CONFIRM_MS is typed again, at most
-// TRIES times in all; after that it is marked anyway (a log line says so), so
-// that a transcript that cannot be read never turns one note into many. A
-// pending note survives a restart: it is marked if a turn took it, typed
-// again if not. In the first HELPER_GRACE_MS of the watch no note is given
-// while the update helper has not been seen, so that a helper that is there
-// has had its first poll before the note says whether there is one.
+//   - the owner's onboarding, and a brand to join (onboarding.mjs, brand.mjs).
+// Each note starts with "[GHOST Protocol]".
 //
 // Releases are the image repository's tags (GP_IMAGE_REPO, which the release
 // build sets), read with the registry's own anonymous pull token. Only
@@ -44,8 +30,7 @@
 // (<repo>:<version>@sha256:<64 hex>), which gp status --json carries.
 //   gp update check   one check now: GP_UPDATE_AVAILABLE=yes|no, GP_UPDATE_VERSION,
 //                     GP_UPDATE_IMAGE, GP_UPDATE_DIGEST
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { L, NAME } from "./layout.mjs";
@@ -57,10 +42,13 @@ import { brandNote } from "./brand.mjs";
 
 export const CHECK_EVERY_MS = 60 * 60 * 1000;
 export const NOTE_EVERY_MS = 15 * 1000;
-export const CONFIRM_MS = 90 * 1000;
-export const TRIES = 4;
-export const HELPER_GRACE_MS = 30 * 1000;
+// The nudge: after one typing, no other for the same notes until this has passed (a turn that took the note makes them not due), and at most NUDGES in all.
+export const NUDGE_AGAIN_MS = 90 * 1000;
+export const NUDGES = 4;
+export const NUDGE_TEXT = "[GHOST Protocol] A note for you is with this message.";
 const WATCH_STARTED = Date.now();
+// The first stretch of a start, in which an update helper that is there has not yet had its first poll: the note about an update waits it out, so that it says whether there is one.
+export const HELPER_GRACE_MS = 30 * 1000;
 const STABLE = /^(\d+)\.(\d+)\.(\d+)$/;
 const PRE = /^(\d+)\.(\d+)\.(\d+)-/;
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -156,15 +144,19 @@ export async function check({ repo = process.env.GP_IMAGE_REPO || "", current = 
   return { version, image, digest };
 }
 
-/** The note for the agent now, and what to mark once it is given; or null. */
-export function nextNote({ current = currentVersion(), helper = updaterSeen() } = {}) {
+/**
+ * Every note for the agent now, in the order it is given, each with its key, its text and what marks it given (none is marked here): the confirm after an update, the owner's onboarding, a brand to
+ * join, a newer release to ask about (unless `holdAsk`).
+ */
+export function dueNotes({ current = currentVersion(), helper = updaterSeen(), holdAsk = false } = {}) {
+  const due = [];
   const h = readJson(L.handoff, null);
   if (h && h.told === false) {
     let text;
     if (h.result === "done" && h.action === "rollback") text = `[GHOST Protocol] You were moved back from version ${h.from} to ${h.to}, as asked. Tell your operator on Buzz, in the thread where they asked for it, that you now run ${h.to}.`;
     else if (h.result === "done") text = `[GHOST Protocol] You were updated from version ${h.from} to ${h.to}, as your operator asked. Confirm it to them on Buzz, in the thread where they said yes: you now run ${h.to}.`;
     else text = `[GHOST Protocol] The ${h.action === "rollback" ? "way back" : "update"} to version ${h.to} did not work (${h.reason || "see the helper's docker logs"}); you still run ${current}. Tell your operator on Buzz, in the thread where they asked for it.`;
-    return { key: `handoff ${h.action} ${h.from} ${h.to} ${h.result}`, text, mark: () => writeJson(L.handoff, { ...h, told: true }, 0o644) };
+    due.push({ key: `handoff ${h.action} ${h.from} ${h.to} ${h.result}`, text, mark: () => writeJson(L.handoff, { ...h, told: true }, 0o644) });
   }
   // The owner's onboarding comes before an offer of an update: it is the first thing the agent does, and once at each of its starts until it is done.
   const since = (() => {
@@ -175,25 +167,28 @@ export function nextNote({ current = currentVersion(), helper = updaterSeen() } 
     }
   })();
   const ob = onboardingNote({ since });
-  if (ob) return ob;
+  if (ob) due.push(ob);
   // A machine that waits to join a brand, and was added to a channel with a repository, is told once.
   const brand = brandNote();
-  if (brand) return brand;
+  if (brand) due.push(brand);
   const avail = readJson(L.updateAvailable, null)?.version;
   const asked = readJson(L.updateAsked, { versions: [] });
-  if (avail && avail !== current && !asked.versions.includes(avail)) {
+  if (!holdAsk && avail && avail !== current && !asked.versions.includes(avail)) {
     // Who the operator is, by key: at a first prompt (a start with a release already out) nothing else in the conversation says.
     const owner = readJson(L.config, {})?.owner;
     const who = /^[0-9a-f]{64}$/i.test(owner ?? "") ? `your operator (their Buzz key is ${owner.toLowerCase()}; open the DM with that key if there is none yet)` : "your operator";
     const text = helper
       ? `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. Ask ${who} once, in your DM with them on Buzz, whether to update now. If they say yes, run \`gp update request\`: the update waits until your turn has ended, then you come back on ${avail} with this conversation and your memory. If they say no, do nothing; you will not be asked about ${avail} again.`
       : `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. Tell ${who} once, in your DM with them on Buzz. This install has no update helper, so they update by hand, as the quick start says; your key, memory and sign-ins are kept.`;
-    return { key: `ask ${avail}`, text, mark: () => writeJson(L.updateAsked, { versions: [...asked.versions, avail].slice(-50) }, 0o644) };
+    due.push({ key: `ask ${avail}`, text, mark: () => writeJson(L.updateAsked, { versions: [...asked.versions, avail].slice(-50) }, 0o644) });
   }
-  return null;
+  return due;
 }
 
-/** Types text into the agent's claude, in the pane start recorded, after clearing its input line (C-u); true when it was sent. */
+/** The first of them, or null. */
+export const nextNote = (opts) => dueNotes(opts)[0] ?? null;
+
+/** Types one line into the agent's claude, in the pane start recorded, after clearing its input line (C-u); true when it was sent. */
 export function typeIntoClaude(text, { exec = execFileSync } = {}) {
   let pane;
   try {
@@ -212,73 +207,28 @@ export function typeIntoClaude(text, { exec = execFileSync } = {}) {
   }
 }
 
-/** The mark one typing of a note ends with: unique to that typing. */
-export const noteToken = (now) => `[note ${now.toString(36)}${Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, "0")}]`;
-
-/** Whether a transcript of the instance's home written since <since> (ms) holds <frag> (a note's token). */
-export function transcriptHas(frag, since, { dir = L.transcripts } = {}) {
-  let names;
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return false;
-  }
-  for (const n of names) {
-    if (!n.endsWith(".jsonl")) continue;
-    const f = join(dir, n);
-    try {
-      if (statSync(f).mtimeMs < since) continue;
-      if (readFileSync(f, "utf8").includes(JSON.stringify(frag).slice(1, -1))) return true;
-    } catch {
-      /* gone, or not readable: not this one */
-    }
-  }
-  return false;
-}
-
 /**
- * One round of notes: gives the next one when claude runs and is idle, and
- * marks it given once a turn took it (see the top). Returns "typed" when it
- * typed the note, "given" when it marked it, or false.
+ * One round of the nudge: when a note is due and claude runs and is idle (start's idle test, so never into a turn), types NUDGE_TEXT once; the notes hook then puts the note itself in that
+ * prompt and marks it given. Nothing due: nothing typed, and the record of earlier nudges is gone. The same notes are not nudged again within NUDGE_AGAIN_MS, nor more than NUDGES times.
+ * Returns "typed" or false.
  */
-export function deliver({
+export function nudge({
   idle = agentIdle,
   type = typeIntoClaude,
-  taken = transcriptHas,
   now = Date.now(),
   started = WATCH_STARTED,
   helper = updaterSeen(now),
   log = () => {},
 } = {}) {
-  const n = nextNote({ helper });
-  const p = readJson(L.notePending, null);
-  const tookIt = (q) => (q.tokens || []).some((t) => taken(t, q.first - 1000));
-  if (p && (!n || p.key !== n.key)) {
-    // The note it was typed for is not the next one any more (given, or replaced by a newer one). An ask a turn took is still
-    // marked as asked, so that it never comes again.
-    if (p.version && tookIt(p)) {
-      const a = readJson(L.updateAsked, { versions: [] });
-      if (!a.versions.includes(p.version)) writeJson(L.updateAsked, { versions: [...a.versions, p.version].slice(-50) }, 0o644);
-      log(`a turn took the note (${p.key})`);
-    }
-    writeJson(L.notePending, null, 0o644);
-  } else if (p) {
-    if (tookIt(p)) {
-      n.mark();
-      writeJson(L.notePending, null, 0o644);
-      log(`a turn took the note (${n.key})`);
-      return "given";
-    }
-    if (now - p.at < CONFIRM_MS) return false;
-    if (p.tries >= TRIES) {
-      n.mark();
-      writeJson(L.notePending, null, 0o644);
-      log(`no turn took the note (${n.key}) after ${p.tries} tries; marked as given`);
-      return "given";
-    }
+  const due = dueNotes({ helper, holdAsk: !helper && now - started < HELPER_GRACE_MS });
+  const p = readJson(L.noteNudge, null);
+  if (!due.length) {
+    if (p) writeJson(L.noteNudge, null, 0o644);
+    return false;
   }
-  if (!n) return false;
-  if (!helper && now - started < HELPER_GRACE_MS) return false;
+  const keys = due.map((n) => n.key).join("\n");
+  const same = p && p.keys === keys ? p : null;
+  if (same && (same.tries >= NUDGES || now - same.at < NUDGE_AGAIN_MS)) return false;
   let phase = "";
   try {
     phase = readFileSync(L.agentState, "utf8").split(/\s+/)[0];
@@ -286,27 +236,18 @@ export function deliver({
     return false;
   }
   if (phase !== "running" || !idle().idle) return false;
-  const same = p && p.key === n.key ? p : null;
   const tries = (same ? same.tries : 0) + 1;
-  const token = noteToken(now);
-  // Pending before it is typed: a restart in between types it again rather than losing it.
-  writeJson(L.notePending, {
-    key: n.key,
-    version: n.key.startsWith("ask ") ? n.key.slice(4) : null,
-    at: now,
-    first: same ? same.first : now,
-    tries,
-    tokens: [...(same ? same.tokens || [] : []), token],
-  }, 0o644);
-  if (!type(`${n.text} ${token}`)) {
-    writeJson(L.notePending, p && p.key === n.key ? p : null, 0o644);
+  // Written before it is typed: a typing that is cut short still counts as a try.
+  writeJson(L.noteNudge, { keys, at: now, tries }, 0o644);
+  if (!type(NUDGE_TEXT)) {
+    writeJson(L.noteNudge, same, 0o644);
     return false;
   }
-  log(`a note went to the agent (${n.key}, try ${tries})`);
+  log(`a nudge went to the agent (${due.map((n) => n.key.split(" ")[0]).join(", ")}; try ${tries} of ${NUDGES})`);
   return "typed";
 }
 
-export async function watch({ log = (l) => process.stderr.write(`${new Date().toISOString()} gp-update-watch: ${l}\n`), sleep = sleepMs } = {}) {
+export async function watch({ log = (l) => process.stderr.write(`${new Date().toISOString()} gp-update-watch: ${l}\n`), sleep = sleepMs, nudgeNow = nudge } = {}) {
   let lastCheck = 0;
   for (;;) {
     if (Date.now() - lastCheck >= CHECK_EVERY_MS) {
@@ -319,9 +260,9 @@ export async function watch({ log = (l) => process.stderr.write(`${new Date().to
       }
     }
     try {
-      deliver({ log });
+      nudgeNow({ log });
     } catch (e) {
-      log(`could not give the agent its note: ${e.message}`);
+      log(`could not nudge the agent: ${e.message}`);
     }
     await sleep(NOTE_EVERY_MS);
   }
