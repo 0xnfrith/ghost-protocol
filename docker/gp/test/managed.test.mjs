@@ -1,0 +1,321 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+
+const data = mkdtempSync(join(tmpdir(), "gp-managed-"));
+const etc = join(data, "etc-managed-settings.d");
+process.env.GP_DATA = data;
+process.env.GP_MANAGED_DIR = etc;
+const { L, ROOT, PLUGIN_ID } = await import("../layout.mjs");
+const M = await import("../managed.mjs");
+const { setup, pluginOptions } = await import("../setup.mjs");
+const { writeJson, readJson } = await import("../files.mjs");
+const OWNER = "ab".repeat(32);
+const sha = (b) => createHash("sha256").update(b).digest("hex");
+const cfg = { relay_url: "wss://relay.example.com", owner: OWNER, name: "Ada" };
+const options = () => pluginOptions(cfg);
+const mode = (p) => statSync(p).mode & 0o777;
+
+test.after(() => rmSync(data, { recursive: true, force: true }));
+test.beforeEach(() => {
+  rmSync(etc, { recursive: true, force: true });
+  rmSync(M.candidateDir(), { recursive: true, force: true });
+});
+
+// A candidate in the agent's folder, as the agent writes it.
+const writeCandidate = (obj, text = M.textOf(obj)) => {
+  mkdirSync(M.candidateDir(), { recursive: true });
+  writeFileSync(M.candidatePath(), text, { mode: 0o644 });
+};
+
+test("the baseline for the agent's own options passes its check, and holds only the one plugin's options", () => {
+  const b = M.baseline(options());
+  assert.deepEqual(M.checkBaseline(b), []);
+  assert.deepEqual(Object.keys(b).sort(), ["allowedChannelPlugins", "channelsEnabled", "permissions", "pluginConfigs"]);
+  assert.deepEqual(Object.keys(b.pluginConfigs), [PLUGIN_ID]);
+  assert.deepEqual(b.permissions.additionalDirectories, [ROOT]);
+  assert.deepEqual(b.permissions.allow, ["mcp__plugin_ghost-protocol_buzz", "mcp__plugin_ghost-protocol_buzz-channel"]);
+  assert.deepEqual(b.allowedChannelPlugins, [{ marketplace: "ghost-protocol", plugin: "ghost-protocol" }]);
+  assert.equal(b.permissions.denyInsteadOfPrompting, undefined);
+  assert.deepEqual(M.checkBaseline(M.baseline(options(), { denyInsteadOfPrompting: true })), []);
+  // a desktop-bridge agent's options have a watched key and no key command
+  const bridged = { ...options(), buzz_key_command: "", buzz_watch_pubkey: "cd".repeat(32) };
+  assert.deepEqual(M.checkBaseline(M.baseline(bridged)), []);
+});
+
+// Every shape the root helper must refuse, one mutant each: the check is what stops an agent that writes the candidate from putting anything else in managed settings.
+const mutants = {
+  "another top-level key (hooks)": (b) => ({ ...b, hooks: { PreToolUse: [] } }),
+  "another top-level key (env)": (b) => ({ ...b, env: { X: "1" } }),
+  "channelsEnabled false": (b) => ({ ...b, channelsEnabled: false }),
+  "a second channel plugin": (b) => ({ ...b, allowedChannelPlugins: [...b.allowedChannelPlugins, { marketplace: "x", plugin: "y" }] }),
+  "another plugin's options": (b) => ({ ...b, pluginConfigs: { ...b.pluginConfigs, "other@m": { options: {} } } }),
+  "a key beside the options": (b) => ({ ...b, pluginConfigs: { [PLUGIN_ID]: { options: b.pluginConfigs[PLUGIN_ID].options, extra: 1 } } }),
+  "an option that is not the plugin's": (b) => withOption(b, "buzz_extra", "x"),
+  "a relay with a space in it": (b) => withOption(b, "buzz_relay_url", "wss://relay.example.com x"),
+  "a relay with a newline": (b) => withOption(b, "buzz_relay_url", "wss://relay.example.com\n"),
+  "a relay that is not a URL": (b) => withOption(b, "buzz_relay_url", "file:///etc/shadow"),
+  "another key command": (b) => withOption(b, "buzz_key_command", "cat /etc/shadow"),
+  "a key socket": (b) => withOption(b, "buzz_key_socket", "/run/x"),
+  "another workspace root": (b) => withOption(b, "buzz_mcp_root", "/"),
+  "another allowlist file": (b) => withOption(b, "buzz_allowlist_file", "/etc/passwd"),
+  "an owner that is not a key": (b) => withOption(b, "buzz_allowed_pubkeys", "owner"),
+  "unattended off": (b) => withOption(b, "unattended", "off"),
+  "load_proof on": (b) => withOption(b, "load_proof", "on"),
+  "a missing relay": (b) => withoutOption(b, "buzz_relay_url"),
+  "a missing owner": (b) => withoutOption(b, "buzz_allowed_pubkeys"),
+  "an allow rule for everything": (b) => ({ ...b, permissions: { ...b.permissions, allow: [...b.permissions.allow, "Bash"] } }),
+  "an allow rule short of one tool": (b) => ({ ...b, permissions: { ...b.permissions, allow: b.permissions.allow.slice(1) } }),
+  "a deny list": (b) => ({ ...b, permissions: { ...b.permissions, deny: [] } }),
+  "a default mode": (b) => ({ ...b, permissions: { ...b.permissions, defaultMode: "bypassPermissions" } }),
+  "another folder": (b) => ({ ...b, permissions: { ...b.permissions, additionalDirectories: [ROOT, "/"] } }),
+  "denyInsteadOfPrompting false": (b) => ({ ...b, permissions: { ...b.permissions, denyInsteadOfPrompting: false } }),
+  "an array, not an object": () => [],
+  "null": () => null,
+};
+function withOption(b, k, v) {
+  return { ...b, pluginConfigs: { [PLUGIN_ID]: { options: { ...b.pluginConfigs[PLUGIN_ID].options, [k]: v } } } };
+}
+function withoutOption(b, k) {
+  const o = { ...b.pluginConfigs[PLUGIN_ID].options };
+  delete o[k];
+  return { ...b, pluginConfigs: { [PLUGIN_ID]: { options: o } } };
+}
+for (const [name, mutate] of Object.entries(mutants)) {
+  test(`the check refuses ${name}`, () => {
+    const bad = M.checkBaseline(mutate(M.baseline(options())));
+    assert.ok(bad.length > 0, `${name} passed the check`);
+    // the reasons never carry a value
+    assert.ok(!bad.join("\n").includes("shadow") && !bad.join("\n").includes("example.com"), "a reason named a value");
+  });
+}
+
+test("the root helper puts a good candidate in place, by a rename, mode 0644, and writes nothing in the agent's folder", () => {
+  writeCandidate(M.baseline(options()));
+  assert.equal(M.install(), "installed");
+  const f = join(etc, M.NAME);
+  assert.equal(mode(f), 0o644);
+  assert.deepEqual(readdirSync(etc), [M.NAME], "no temporary file is left");
+  assert.deepEqual(JSON.parse(readFileSync(f, "utf8")), M.baseline(options()));
+  assert.equal(M.installedSha(), sha(readFileSync(f)), "the agent reads what is installed from the drop-in itself");
+  assert.deepEqual(readdirSync(M.candidateDir()), [M.NAME], "root wrote nothing next to the candidate");
+  // the same candidate again installs nothing
+  assert.equal(M.install(), "unchanged");
+});
+
+test("what goes in is the checked object's own text: a comment or a duplicate key in the candidate does not ride along", () => {
+  const b = M.baseline(options());
+  writeCandidate(b, `${JSON.stringify(b)}\n`.replace("{", '{"channelsEnabled":true,'));
+  assert.equal(M.install(), "installed");
+  assert.equal(readFileSync(join(etc, M.NAME), "utf8"), M.textOf(b));
+});
+
+test("a candidate that fails any rule changes nothing: the installed file stays", () => {
+  writeCandidate(M.baseline(options()));
+  M.install();
+  const before = readFileSync(join(etc, M.NAME));
+  const bad = [
+    ["a candidate that is not JSON", () => writeCandidate(null, "{not json")],
+    ["a candidate with a key it may not have", () => writeCandidate(null, JSON.stringify({ ...M.baseline(options()), hooks: {} }))],
+    ["a candidate over 64 KiB that is otherwise a good baseline", () => writeCandidate(null, `${JSON.stringify(M.baseline({ ...options(), buzz_channels: "other" }))}${" ".repeat(70000)}\n`)],
+    ["a candidate that is a link", () => {
+      writeCandidate(M.baseline(options()));
+      const real = join(M.candidateDir(), "real.json");
+      writeFileSync(real, M.textOf(M.baseline(options())));
+      rmSync(M.candidatePath());
+      symlinkSync(real, M.candidatePath());
+    }],
+    ["a candidate that is a folder", () => {
+      rmSync(M.candidatePath(), { force: true });
+      mkdirSync(M.candidatePath());
+    }],
+  ];
+  for (const [name, make] of bad) {
+    rmSync(M.candidatePath(), { recursive: true, force: true });
+    make();
+    assert.throws(() => M.install(), (e) => /candidate/.test(e.message) && ["bad-candidate", "no-candidate"].includes(e.code), name);
+    assert.deepEqual(readFileSync(join(etc, M.NAME)), before, `${name}: the installed file changed`);
+    assert.deepEqual(readdirSync(etc), [M.NAME], `${name}: a temporary file is left`);
+  }
+});
+
+test("with no candidate the helper says so and writes nothing", () => {
+  assert.throws(() => M.install(), (e) => e.code === "no-candidate");
+  assert.ok(!existsSync(etc));
+});
+
+test("the agent's folder swapped for a link after the check: root writes nothing through it", () => {
+  writeCandidate(M.baseline(options()));
+  const victim = join(data, "victim");
+  mkdirSync(victim);
+  writeFileSync(join(victim, "keep"), "keep");
+  const moved = join(data, "moved-managed");
+  assert.equal(
+    M.install({
+      afterCheck: () => {
+        // the agent's move between root's check and root's writes
+        renameSync(M.candidateDir(), moved);
+        symlinkSync(victim, M.candidateDir());
+      },
+    }),
+    "installed",
+  );
+  assert.deepEqual(readdirSync(victim), ["keep"], "root wrote into the folder the link points at");
+  assert.equal(readFileSync(join(victim, "keep"), "utf8"), "keep");
+  assert.equal(M.installedSha(), sha(Buffer.from(M.textOf(M.baseline(options())))), "the drop-in is in place all the same");
+  assert.deepEqual(readdirSync(moved), [M.NAME], "and nothing was added where the folder went");
+});
+
+test("a link where the candidate's folder was before the helper looks is refused, and nothing is written", () => {
+  writeCandidate(M.baseline(options()));
+  const victim = join(data, "victim2");
+  mkdirSync(victim);
+  const moved = join(data, "moved-managed2");
+  renameSync(M.candidateDir(), moved);
+  symlinkSync(victim, M.candidateDir());
+  assert.throws(() => M.install(), (e) => e.code === "bad-candidate");
+  assert.deepEqual(readdirSync(victim), []);
+  assert.ok(!existsSync(etc) || readdirSync(etc).length === 0, "nothing installed");
+});
+
+test("the agent's side: nothing is written when the installed file is already these bytes, and the candidate is written otherwise", async () => {
+  const st = M.stage(options());
+  assert.equal(st.state, "staged");
+  assert.equal(mode(M.candidatePath()), 0o644);
+  assert.equal(sha(readFileSync(M.candidatePath())), st.want);
+  // nobody installs it: the wait ends as pending, quickly when told to
+  assert.equal(await M.waitInstalled(st.want, { waitMs: 30, pollMs: 5 }), "pending");
+  M.install();
+  assert.equal(await M.waitInstalled(st.want, { waitMs: 30, pollMs: 5 }), "installed");
+  rmSync(M.candidateDir(), { recursive: true, force: true });
+  assert.deepEqual(M.stage(options()), { state: "unchanged", want: st.want });
+  assert.ok(!existsSync(M.candidatePath()), "an unchanged baseline wrote a candidate");
+});
+
+test("the wait ends when the helper installs while the agent waits", async () => {
+  const st = M.stage(options());
+  const waiting = M.waitInstalled(st.want, { waitMs: 2000, pollMs: 5 });
+  setTimeout(() => M.install(), 40);
+  assert.equal(await waiting, "installed");
+});
+
+test("options the check refuses are an error of the agent's own setup, and nothing is written", () => {
+  assert.throws(() => M.stage({ ...options(), unattended: "off" }), (e) => e.code === "managed-baseline");
+  assert.ok(!existsSync(M.candidatePath()));
+});
+
+test("setup on a box with the baseline: the options and the Buzz allow are in the candidate and nowhere else, and the folder list is not added to the user's settings", () => {
+  rmSync(L.claudeSettings, { force: true });
+  rmSync(L.settings, { force: true });
+  writeJson(L.config, { name: "Ada", slug: "ada", relay_url: cfg.relay_url, owner: OWNER });
+  writeFileSync(L.key, "cd".repeat(32) + "\n", { mode: 0o600 });
+  assert.equal(setup({ GP_MANAGED_BASELINE: "1" }), "ok");
+  const cand = JSON.parse(readFileSync(M.candidatePath(), "utf8"));
+  assert.deepEqual(M.checkBaseline(cand), []);
+  assert.equal(cand.pluginConfigs[PLUGIN_ID].options.buzz_relay_url, cfg.relay_url);
+  const user = readJson(L.claudeSettings);
+  assert.equal(user.pluginConfigs, undefined, "the options are in the user's settings too");
+  assert.equal(user.permissions?.allow, undefined, "the Buzz allow is in the user's settings too");
+  assert.ok(!(user.permissions?.additionalDirectories ?? []).includes(join(ROOT, "repos")), "the layout step added the folders to the user's settings");
+  assert.deepEqual(readJson(L.settings), {}, "the instance's settings file carries the options too");
+});
+
+test("setup on any other box is as before: the options are in the user's settings and the instance's file, and no candidate is written", () => {
+  rmSync(L.claudeSettings, { force: true });
+  rmSync(L.settings, { force: true });
+  assert.equal(setup({}), "ok");
+  const user = readJson(L.claudeSettings);
+  assert.equal(user.pluginConfigs[PLUGIN_ID].options.buzz_relay_url, cfg.relay_url);
+  assert.ok(user.permissions.allow.includes("mcp__plugin_ghost-protocol_buzz"));
+  assert.equal(readJson(L.settings).pluginConfigs[PLUGIN_ID].options.unattended, "on");
+  assert.ok(user.permissions.additionalDirectories.includes(join(ROOT, "repos")), "the layout step's folder list is missing from the user's settings");
+  assert.ok(!existsSync(M.candidatePath()));
+});
+
+test("the permission modes of the files: an owner-readable candidate folder the agent owns, and a drop-in the agent can read", () => {
+  writeCandidate(M.baseline(options()));
+  chmodSync(M.candidateDir(), 0o755);
+  M.install();
+  assert.equal(mode(join(etc, M.NAME)) & 0o444, 0o444, "Claude Code must be able to read the drop-in as the agent's user");
+});
+
+// The pull's side (#18): a changed baseline reaches the helper and the session, and never ends a turn.
+const { refreshBaseline } = await import("../hosted.mjs");
+const owed = () => join(M.candidateDir(), "restart-owed");
+const state = (s) => writeFileSync(L.agentState, `${s} 2026-12-11T00:00:00Z\n`);
+
+test("a box without the baseline does nothing on a pull", async () => {
+  assert.equal(await refreshBaseline({ env: {} }), "off");
+  assert.ok(!existsSync(M.candidatePath()));
+});
+
+test("a pull that changes the baseline restarts the session once the helper has it, and not twice", async () => {
+  mkdirSync(join(L.agentState, ".."), { recursive: true });
+  writeJson(L.config, { name: "Ada", slug: "ada", relay_url: cfg.relay_url, owner: OWNER });
+  state("running");
+  const env = { GP_MANAGED_BASELINE: "1", GP_MANAGED_WAIT_S: "0.05", GP_MANAGED_DIR: etc };
+  let restarts = 0;
+  const restart = () => (restarts += 1);
+  // nobody installs it in time: the candidate is written, and no restart happens, because the session still has what it loaded
+  assert.match(await refreshBaseline({ env, restart, busy: () => [] }), /^pending$/);
+  assert.equal(restarts, 0);
+  M.install();
+  // the unchanged baseline after the helper took it: nothing owed
+  assert.equal(await refreshBaseline({ env, restart, busy: () => [] }), "unchanged");
+  assert.equal(restarts, 0);
+  // a change of the relay: staged, installed by the helper while the pull waits, then the restart
+  writeJson(L.config, { name: "Ada", slug: "ada", relay_url: "wss://other.example.com", owner: OWNER });
+  env.GP_MANAGED_WAIT_S = "2";
+  setTimeout(() => M.install(), 40);
+  assert.equal(await refreshBaseline({ env, restart, busy: () => [] }), "installed, restarted");
+  assert.equal(restarts, 1);
+  assert.ok(!existsSync(owed()));
+  assert.equal(await refreshBaseline({ env, restart, busy: () => [] }), "unchanged");
+  assert.equal(restarts, 1, "the same baseline restarted the session again");
+});
+
+test("a session in a turn is not restarted: the restart stays owed until it is quiet", async () => {
+  writeJson(L.config, { name: "Ada", slug: "ada", relay_url: "wss://third.example.com", owner: OWNER });
+  state("running");
+  const env = { GP_MANAGED_BASELINE: "1", GP_MANAGED_WAIT_S: "2", GP_MANAGED_DIR: etc };
+  let restarts = 0;
+  const restart = () => (restarts += 1);
+  setTimeout(() => M.install(), 40);
+  assert.equal(await refreshBaseline({ env, restart, busy: () => ["turn"] }), "installed, restart owed (busy)");
+  assert.equal(restarts, 0);
+  assert.ok(existsSync(owed()));
+  // still busy at the next look: still owed, and nothing is staged again
+  assert.equal(await refreshBaseline({ env, restart, busy: () => ["turn"] }), "unchanged, restart owed (busy)");
+  assert.equal(restarts, 0);
+  assert.equal(await refreshBaseline({ env, restart, busy: () => [] }), "unchanged, restarted");
+  assert.equal(restarts, 1);
+  assert.ok(!existsSync(owed()));
+});
+
+test("an agent that is not running yet is not restarted, and the restart is not owed", async () => {
+  writeJson(L.config, { name: "Ada", slug: "ada", relay_url: "wss://fourth.example.com", owner: OWNER });
+  state("needs-claude");
+  const env = { GP_MANAGED_BASELINE: "1", GP_MANAGED_WAIT_S: "2", GP_MANAGED_DIR: etc };
+  let restarts = 0;
+  setTimeout(() => M.install(), 40);
+  assert.equal(await refreshBaseline({ env, restart: () => (restarts += 1), busy: () => [] }), "installed");
+  assert.equal(restarts, 0);
+  assert.ok(!existsSync(owed()));
+});
+
+test("a restart that is owed waits while the agent is not running, and is not made", async () => {
+  writeJson(L.config, { name: "Ada", slug: "ada", relay_url: "wss://fifth.example.com", owner: OWNER });
+  state("running");
+  const env = { GP_MANAGED_BASELINE: "1", GP_MANAGED_WAIT_S: "2", GP_MANAGED_DIR: etc };
+  let restarts = 0;
+  setTimeout(() => M.install(), 40);
+  await refreshBaseline({ env, restart: () => (restarts += 1), busy: () => ["turn"] });
+  assert.ok(existsSync(owed()));
+  state("needs-claude");
+  assert.equal(await refreshBaseline({ env, restart: () => (restarts += 1), busy: () => [] }), "unchanged, restart owed");
+  assert.equal(restarts, 0);
+  assert.ok(existsSync(owed()), "the owed restart was forgotten");
+});

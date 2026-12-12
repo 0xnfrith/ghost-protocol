@@ -21,6 +21,7 @@
 //   gp chrome start|mcp            the agent's one shared Chrome on the machine's desktop, and the browser tools for claude (chrome.mjs)
 //   gp order call POST <path> ...  one signed call of a hosted agent to its order service: media links and reel counts (order.mjs)
 //   gp brand status|name|create|wait|look|join|media|posted|sync|watch  the brand's Buzz git repository: made or joined with the owner's yes, and saved by itself (brand.mjs)
+//   gp managed show|install        the managed baseline drop-in of a box with a root helper: what is installed, and the helper's check and install of the agent's candidate (managed.mjs)
 //   gp bridge                      the Desktop bridge's container end, for an agent whose key Buzz Desktop holds: JSON lines on stdin and stdout (bridge.mjs)
 import { GpError, makeOut } from "./out.mjs";
 
@@ -45,6 +46,7 @@ const COMMANDS = {
   stop: async (argv, out) => (await import("./stop.mjs")).stop(argv, out),
   guard: async (argv, out) => (await import("./guard.mjs")).guard(argv, out),
   onboarding: async (argv, out) => (await import("./onboarding.mjs")).onboarding(argv, out),
+  managed: async (argv, out) => (await import("./managed.mjs")).managed(argv, out),
   bridge: async (argv, out) => (await import("./bridge.mjs")).bridge(argv, out),
 };
 

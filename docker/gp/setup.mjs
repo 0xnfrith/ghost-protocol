@@ -29,8 +29,12 @@ import { CORE_MEMORY_MD, PROMPT_MAX, systemPrompt } from "./prompt.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
 import { currentFolders, foldersText } from "./folders.mjs";
 import { setProfileTool } from "./mcpentry.mjs";
+import { flagged as managedBaseline, stage as stageBaseline, waitInstalled } from "./managed.mjs";
 
 export { readJson, writeFileAtomic, writeJson } from "./files.mjs";
+
+// The managed baseline this run staged, which the run waits for after setup (managed.mjs).
+let staged = null;
 
 // A line for the container's log (stderr): stdout carries only the result.
 const note = (line) => process.stderr.write(`setup: ${line}\n`);
@@ -227,8 +231,11 @@ GP_DIR=$1
 bad=0
 layout_make_dirs "$2" 0 >&2 || bad=1
 layout_wire_hook "$2" 0 >&2
-layout_add_dirs "$2" 0
-[ "$DIRS_STATE" = already ] || say "$DIRS_LINE" >&2
+# The folder list is the managed baseline's when the box has one (managed.mjs): the workspace folder is there once, and the user's settings get no copy.
+if [ "\${3:-0}" = 1 ]; then DIRS_STATE=skipped; else
+    layout_add_dirs "$2" 0
+    [ "$DIRS_STATE" = already ] || say "$DIRS_LINE" >&2
+fi
 printf '%s %s %s\n' "$bad" "$HOOK_STATE" "$DIRS_STATE"
 `;
 
@@ -241,8 +248,8 @@ printf '%s %s %s\n' "$bad" "$HOOK_STATE" "$DIRS_STATE"
  * already there is left as it is; a part that cannot be done is said in the
  * log and the start goes on. Returns { bad, hook, dirs, log }.
  */
-export function layout() {
-  const r = spawnSync("bash", ["-c", LAYOUT_SH, "layout", GP_ROOT, ROOT], {
+export function layout({ skipDirs = false } = {}) {
+  const r = spawnSync("bash", ["-c", LAYOUT_SH, "layout", GP_ROOT, ROOT, skipDirs ? "1" : "0"], {
     encoding: "utf8",
     // LAYOUT_PRUNE=false, as the installer's update does: only add. Shared
     // folders the owner put in the list under another parent stay there.
@@ -318,10 +325,14 @@ export function setup(env = process.env) {
   setProfileTool(true);
   const opts = pluginOptions(cfg);
   const s = readJson(L.claudeSettings);
-  s.pluginConfigs ??= {};
-  s.pluginConfigs[PLUGIN_ID] = { ...(s.pluginConfigs[PLUGIN_ID] ?? {}), options: { ...(s.pluginConfigs[PLUGIN_ID]?.options ?? {}), ...opts } };
-  s.permissions ??= {};
-  s.permissions.allow = [...new Set([...(s.permissions.allow ?? []), "mcp__plugin_ghost-protocol_buzz", "mcp__plugin_ghost-protocol_buzz-channel"])].sort();
+  // A box with the root helper (GP_MANAGED_BASELINE=1) keeps the plugin's options and the Buzz tools' allow in the managed baseline (managed.mjs), once; any other agent keeps them here.
+  const managed = managedBaseline(env);
+  if (!managed) {
+    s.pluginConfigs ??= {};
+    s.pluginConfigs[PLUGIN_ID] = { ...(s.pluginConfigs[PLUGIN_ID] ?? {}), options: { ...(s.pluginConfigs[PLUGIN_ID]?.options ?? {}), ...opts } };
+    s.permissions ??= {};
+    s.permissions.allow = [...new Set([...(s.permissions.allow ?? []), "mcp__plugin_ghost-protocol_buzz", "mcp__plugin_ghost-protocol_buzz-channel"])].sort();
+  } else s.permissions ??= {};
   // The owner's folders (folders.mjs): those this start was given and the container really has go into the allowed folders; one under
   // /host that it no longer has comes out. The workspace's own folders are the layout step's, below.
   const shared = currentFolders(env);
@@ -332,7 +343,13 @@ export function setup(env = process.env) {
   if (defaults.seen) writeJson(L.claudeDefaults, defaults.seen);
   if (defaults.set.includes("model")) note(`Claude Code's model set to ${CLAUDE_DEFAULTS.model} (the owner had set none)`);
   if (defaults.set.includes("effort")) note(`Claude Code's effort for ${CLAUDE_DEFAULTS.model} set to ${CLAUDE_DEFAULTS.effort} (the owner had set none)`);
-  writeJson(L.settings, { pluginConfigs: { [PLUGIN_ID]: { options: opts } } });
+  // The instance's settings file (start's --settings) carries the same options for start's own reads; with the managed baseline they are there and nowhere else.
+  writeJson(L.settings, managed ? {} : { pluginConfigs: { [PLUGIN_ID]: { options: opts } } });
+  if (managed) {
+    // The candidate is written here; the wait for the root helper is the entrypoint run's, below, so that setup stays synchronous.
+    staged = stageBaseline(opts);
+    note(`managed baseline ${staged.state}`);
+  }
 
   const foldersPart = foldersText(shared);
   const given = givenPersona(env);
@@ -355,7 +372,7 @@ export function setup(env = process.env) {
   if (!existsSync(join(L.home, ".git"))) execFileSync("git", ["init", "-q", L.home]);
   writeFileAtomic(L.manifest, manifestText(), 0o644);
 
-  const lay = layout();
+  const lay = layout({ skipDirs: managed });
   for (const line of lay.log.split("\n")) if (line.trim()) note(`layout: ${line.trim()}`);
   if (lay.bad || lay.hook === "not" || lay.dirs === "not") note(`layout: not all of it is in place (folders ${lay.bad ? "in the way" : "ok"}, worktree hook ${lay.hook}, shared folders ${lay.dirs}); the start goes on`);
   const md = claudeMd(given ? CORE_MEMORY_MD : undefined);
@@ -371,6 +388,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     r = setup();
     // An update to this image's version is done once it starts (update.mjs).
     if (r === "ok") (await import("./update.mjs")).finish();
+    if (r === "ok" && staged && staged.state === "staged") {
+      const got = await waitInstalled(staged.want);
+      note(`managed baseline ${got}`);
+      if (got === "pending") note("the root helper did not take the managed baseline in time; the agent starts with the file it has");
+    }
   } catch (err) {
     r = `error ${String(err?.message ?? err).split("\n")[0]}`;
   }

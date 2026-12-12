@@ -7,10 +7,12 @@
 // The agent's key is kept in the volume the moment it arrives, before anything is checked, because it is given once. The token is read from the environment or from the boot
 // file (bootfile.mjs), sent once and never written; the file is removed once the service has answered. Nothing here prints the key, the token, a body the service sent or the pack's address.
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
-import { slugOf } from "./setup.mjs";
+import { pluginOptions, slugOf } from "./setup.mjs";
+import { candidateDir, flagged as managedBaseline, prepare as prepareBaseline } from "./managed.mjs";
 import { verifyAuthTag } from "./nipoa.mjs";
 import { adapter } from "./paths.mjs";
 import { ensureAllowlist, setOrderSenders } from "./allow.mjs";
@@ -147,6 +149,26 @@ async function boot(env, { fetchImpl, lookup }) {
   await apply(checkConfig(c), { lookup });
 }
 
+/**
+ * A box with the managed baseline (managed.mjs) keeps the plugin's options there, so a pull that changed one (the relay, the owner's keys) has to reach the root helper and the session:
+ * the baseline is made again and, when it changed, the agent's session is restarted by the existing restart path (agentctl restartAgent), which loads it. A session that is in a turn
+ * or has work running is left, and the restart is owed (a file) until the next look finds it quiet, so that a config change never ends a turn. Returns what it did, for the log.
+ */
+export async function refreshBaseline({ env = process.env, restart = null, busy = (e) => busyReasons({ env: e }) } = {}) {
+  if (!managedBaseline(env)) return "off";
+  const owed = join(candidateDir(), "restart-owed");
+  const got = await prepareBaseline(pluginOptions(readJson(L.config)), { env });
+  const running = /^running\b/.test(existsSync(L.agentState) ? readFileSync(L.agentState, "utf8") : "");
+  if (got === "installed" && running) writeFileAtomic(owed, "1\n", 0o644);
+  if (!existsSync(owed)) return got;
+  if (!running) return `${got}, restart owed`;
+  if (busy(env).length > 0) return `${got}, restart owed (busy)`;
+  const go = restart ?? (await import("./agentctl.mjs")).restartAgent;
+  rmSync(owed, { force: true });
+  go();
+  return `${got}, restarted`;
+}
+
 /** One pull of the config, applied. */
 export async function sync({ fetchImpl = fetch, lookup } = {}) {
   const h = booted();
@@ -218,6 +240,13 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     } catch (err) {
       await reportStatus("error", { fetchImpl, env }).catch(() => {});
       throw err;
+    }
+    // The managed baseline, made again from what the pull gave (a box with one): a failure of it is said, and never the pull's.
+    try {
+      const b = await refreshBaseline({ env });
+      if (b !== "off") out.log(`managed baseline: ${b}`);
+    } catch (err) {
+      out.log(`managed baseline: ${err?.message ?? err}`);
     }
     const running = /^running\b/.test(existsSync(L.agentState) ? readFileSync(L.agentState, "utf8") : "");
     out.kv("REPORTED", running ? await reportStatus("online", { fetchImpl, env }) : "none");
