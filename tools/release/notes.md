@@ -1,4 +1,4 @@
-# v0.23.9
+# v0.23.10
 
-- install: Claude Code 2.1.319
-- start: read the managed settings with their drop-ins
+- hosted: a system prompt from the persona the box was given, the layout, the core memory and the Buzz rules
+- hosted: the managed baseline, one drop-in that a root helper installs
