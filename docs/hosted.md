@@ -24,6 +24,14 @@ docker run -d --name gp-agent -v gp-agent-data:/data \
 
 The token is read from the environment, sent once and never written. The key is in the agent's volume and nowhere else: not in an env file, a log, the image or a command's output. A boot that fails after the token was spent has no second answer: its order must be ended and made again.
 
+## The system prompt
+
+A box can be given its own persona: `GP_PERSONA_TEMPLATE` names a file (placed by whoever makes the box, so its wording is not this repository's) with `{{name}}` in it, which `gp` fills in with the agent's name at each start. The system prompt is that persona, then this image's workspace layout (`persona/workspace-layout.md`: where the agent's files go and what is on the machine), the owner's shared folders when there are any, the core memory (`persona/core-memory.md`: the home's `CLAUDE.md` is the owner's index, which the agent keeps current) and the Buzz rules (`persona/buzz-rules.md`), written to `GP_PERSONA` and passed by `start` as text. The `buzz-rules` hook finds the rules' sentence in that file and adds nothing. A box with no such persona keeps `persona/agent.md`, and the hook adds the rules.
+
+- The home's `CLAUDE.md` then starts as `# Core Memory`. It replaces the layout copy this image wrote before, while that copy is unedited; an edited file stays as it is.
+- The prompt is held to 11,000 bytes: the parts of this image leave a persona 1,500 bytes (`docker/gp/test/prompt.test.mjs` fails otherwise), and `gp` says in its log when a prompt is over. Claude Code 2.1.319 refuses `/fork` and an in-session restart of a session whose persona was passed as a file, and `start` passes a persona over 12,000 bytes that way.
+- A persona file that cannot be read, or is empty, is said in the log and the image's own persona is used.
+
 ## The boot file
 
 `GP_BOOT_FILE` names a file that holds the two values, one to a line, in either order:

@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, statSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, statSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 const data = mkdtempSync(join(tmpdir(), "gp-setup-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { setup, slugOf, readJson, personaText } = await import("../setup.mjs");
+const { setup, slugOf, readJson, personaText, givenPersona, claudeMdText } = await import("../setup.mjs");
+const { CORE_MEMORY_MD, PROMPT_MAX, RULES_MARK } = await import("../prompt.mjs");
 const { writeJson } = await import("../files.mjs");
 const { GP_ROOT } = await import("../paths.mjs");
 const OWNER = "ab".repeat(32);
@@ -105,4 +107,90 @@ test("a second start keeps what the first wrote and what Claude Code added", () 
   assert.equal(setup({}), "ok");
   assert.deepEqual(readJson(L.claudeJson), cj);
   assert.equal(readJson(L.config).name, "Ada Lovelace");
+});
+
+// --- a persona the box was given (GP_PERSONA_TEMPLATE): the system prompt, and the core memory in the home's CLAUDE.md ---
+
+const given = join(data, "given-persona.md");
+const GIVEN = "# {{name}}\n\nYou are {{name}}, a personal agent.\n\n## How you work\n\n- Coordinate, don't implement.\n";
+// setup writes its notes to stderr: what it said while it ran.
+function said(fn) {
+  const real = process.stderr.write;
+  let out = "";
+  process.stderr.write = (chunk) => ((out += chunk), true);
+  try {
+    return { result: fn(), out };
+  } finally {
+    process.stderr.write = real;
+  }
+}
+
+test("a persona the box was given becomes the system prompt: it, the layout, the core memory and the Buzz rules", () => {
+  writeFileSync(given, GIVEN);
+  const { result } = said(() => setup({ GP_PERSONA_TEMPLATE: given }));
+  assert.equal(result, "ok");
+  const prompt = readFileSync(L.persona, "utf8");
+  const at = ["# Ada Lovelace\n", "## How you work", "## Workspace layout", "## Core memory", "# Buzz rules"].map((h) => prompt.indexOf(h));
+  assert.ok(at.every((i) => i >= 0) && at.every((v, i) => !i || v > at[i - 1]), `in order: ${at}`);
+  assert.ok(!/\{\{|\}\}/.test(prompt));
+  assert.ok(prompt.includes(`Your workspace is ${join(data, "work")},`), "the workspace is this volume's");
+  assert.ok(prompt.includes(`the CLAUDE.md in your working folder (${L.home}/CLAUDE.md)`));
+  assert.ok(prompt.includes(RULES_MARK));
+  assert.doesNotMatch(prompt, /container/i, "nothing of the image's own persona");
+  assert.ok(!prompt.includes("Updates: a note that starts with"), "the image's persona text is not in it");
+  assert.equal(mode(L.persona), 0o644);
+  assert.ok(Buffer.byteLength(prompt) <= PROMPT_MAX);
+});
+
+test("with that persona the home's CLAUDE.md is the core memory: it replaces the image's own copy, and never a file that was edited", () => {
+  // The first test's setup found the layout copy the image wrote earlier (its sha256 in the state file) and replaced it.
+  assert.equal(readFileSync(L.claudeMd, "utf8"), CORE_MEMORY_MD);
+  assert.equal(readJson(L.claudeMdState).sha256.length, 64);
+  assert.notEqual(claudeMdText(), CORE_MEMORY_MD, "the layout text is what the image writes without such a persona");
+  // The agent writes its memory there: that is the owner's now, and stays through a start.
+  writeFileSync(L.claudeMd, `${CORE_MEMORY_MD}- **Tone** — short answers (2026-12-11) → [leaf](rules/tone.md)\n`);
+  const edited = readFileSync(L.claudeMd, "utf8");
+  const { result, out } = said(() => setup({ GP_PERSONA_TEMPLATE: given }));
+  assert.equal(result, "ok");
+  assert.equal(readFileSync(L.claudeMd, "utf8"), edited);
+  assert.match(out, /is not the copy GHOST Protocol wrote: kept as it is/);
+  // Back to the image's own persona: an edited file is still kept.
+  assert.equal(said(() => setup({})).result, "ok");
+  assert.equal(readFileSync(L.claudeMd, "utf8"), edited);
+  // And one that is the image's copy is replaced by the other: no edit, no loss.
+  writeFileSync(L.claudeMd, CORE_MEMORY_MD);
+  writeJson(L.claudeMdState, { sha256: createHash("sha256").update(CORE_MEMORY_MD).digest("hex") });
+  assert.equal(said(() => setup({})).result, "ok");
+  assert.equal(readFileSync(L.claudeMd, "utf8"), claudeMdText(), "the layout text again, the image's copy that was not edited");
+});
+
+test("without a persona given, nothing of the system prompt: the image's persona, as before", () => {
+  assert.equal(said(() => setup({})).result, "ok");
+  const persona = readFileSync(L.persona, "utf8");
+  assert.match(persona, /^You are Ada Lovelace, a GHOST Protocol agent\./m);
+  assert.ok(!persona.includes("# Buzz rules"), "the hook adds the rules for this one");
+  assert.ok(!persona.includes("## Core memory"));
+  for (const env of [{ GP_PERSONA_TEMPLATE: "" }, { GP_PERSONA_TEMPLATE: "   " }]) assert.equal(givenPersona(env), null);
+});
+
+test("a persona that cannot be read, or has nothing in it, is said in the log and the image's persona is used", () => {
+  const empty = join(data, "empty-persona.md");
+  writeFileSync(empty, " \n\n");
+  for (const [path, why] of [[join(data, "nowhere.md"), /cannot be read \(ENOENT\)/], [data, /cannot be read \(EISDIR\)/], [empty, /is empty/]]) {
+    const { result, out } = said(() => setup({ GP_PERSONA_TEMPLATE: path }));
+    assert.equal(result, "ok", path);
+    assert.match(out, why);
+    assert.match(out, /the image's persona is used/);
+    assert.match(readFileSync(L.persona, "utf8"), /^You are Ada Lovelace, a GHOST Protocol agent\./m);
+  }
+});
+
+test("a system prompt over the size start passes as text is said in the log, and is still written", () => {
+  writeFileSync(given, `${GIVEN}\n${"A line of the persona that goes on and on.\n".repeat(60)}`);
+  const { result, out } = said(() => setup({ GP_PERSONA_TEMPLATE: given }));
+  assert.equal(result, "ok");
+  assert.match(out, new RegExp(`the system prompt is \\d+ bytes, over ${PROMPT_MAX}`));
+  assert.ok(Buffer.byteLength(readFileSync(L.persona, "utf8")) > PROMPT_MAX);
+  writeFileSync(given, GIVEN);
+  assert.doesNotMatch(said(() => setup({ GP_PERSONA_TEMPLATE: given })).out, /the system prompt is/);
 });

@@ -1,6 +1,6 @@
 # Buzz rules
 
-How you behave on Buzz, adapted from the base instructions of Buzz's own agents. Your owner's words and your persona come first, as Trust says.
+How you behave on Buzz, adapted from the base instructions of Buzz's own agents. These rules come first, then your owner, then your persona.
 
 ## Trust
 

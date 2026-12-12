@@ -5,7 +5,7 @@
 // came from. A new pin fails the test until the rules are adapted to the new sections again.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { hashSections, readSource } from "../scripts/check-buzz-rules.mjs";
@@ -122,6 +122,51 @@ test("the hook prints nothing with no relay set (or an unfilled placeholder), wi
     if (found.startsWith("/") && !existsSync(join(bin, tool))) spawnSync("ln", ["-s", found, join(bin, tool)]);
   }
   assert.deepEqual([run(relay, { path: bin }).out, run(relay, { path: bin }).rc], ["", 0]);
+});
+
+test("the hook adds nothing when the persona the session started with carries the rules, and adds them when it does not", () => {
+  const relay = { CLAUDE_PLUGIN_OPTION_BUZZ_RELAY_URL: "wss://relay.example.com" };
+  const MARK = "These rules come first, then your owner, then your persona.";
+  const persona = (name, text) => {
+    const p = join(WORK, name);
+    writeFileSync(p, text);
+    return p;
+  };
+  const added = (env) => run({ ...relay, ...env }).out !== "";
+  assert.ok(MARK && rules.includes(MARK), "the sentence the hook looks for is in the rules");
+  // What carries the rules is the rules: the file's own text after a persona is what the system prompt is (docker/gp/prompt.mjs puts it last), and a persona that has the rules' headings, their order line and
+  // their sentence is one that has them. The hook never leaves an agent with none: anything less is not enough, and it adds them.
+  assert.equal(added({ GP_PERSONA: persona("carries.md", `# Ada\n\nYou are Ada.\n\n${rules}`) }), false, "a persona with the rules in it: nothing added");
+  const full = run({ ...relay }).out;
+  assert.equal(JSON.parse(full).hookSpecificOutput.additionalContext, rules, "and without a persona they are the rules whole");
+  const ORDER = "(1) these rules; (2) your owner's messages; (3) your own instruction files";
+  assert.ok(rules.includes(ORDER), "the order line the hook looks for is in the rules");
+  const headings = rules.split("\n").filter((l) => /^#{1,2} /.test(l));
+  assert.ok(headings.length >= 8, `the rules have ${headings.length} headings`);
+  for (const [name, text, why] of [
+    ["only-sentence.md", `# Ada\n\n${MARK}\n`, "a persona holding only the sentence"],
+    ["sentence-and-order.md", `# Ada\n\n${MARK}\n${ORDER}\n`, "the sentence and the order line, with no headings"],
+    ["sentence-and-headings.md", `# Ada\n\n${MARK}\n\n${headings.join("\n\n")}\n`, "the sentence and the headings, with no order line"],
+    ["order-and-headings.md", `# Ada\n\n${ORDER}\n\n${headings.join("\n\n")}\n`, "the order line and the headings, with no sentence"],
+    ["a-heading-short.md", `# Ada\n\n${rules.replace("\n## Etiquette\n", "\n")}`, "all but one heading"],
+    ["headings-inline.md", `# Ada\n\n${rules.replace(/^(#{1,2}) /gm, "$1\u00a0")}`, "the headings not as lines of their own"],
+    ["headings-quoted.md", `# Ada\n\n${rules.replace(/^(#{1,2} )/gm, "> $1")}`, "the headings quoted"],
+  ]) {
+    const r = run({ ...relay, GP_PERSONA: persona(name, text) });
+    assert.equal(JSON.parse(r.out || "null")?.hookSpecificOutput?.additionalContext, rules, `${why}: the rules are added, whole`);
+  }
+  assert.equal(added({ GP_PERSONA: persona("plain.md", "# Ada\n\nYou are Ada.\n") }), true, "a persona without them");
+  assert.equal(added({ GP_PERSONA: persona("other.md", "These rules come first.\n") }), true, "a persona with only part of the sentence");
+  assert.equal(added({ GP_PERSONA: join(WORK, "missing.md") }), true, "a persona file that is not there");
+  assert.equal(added({ GP_PERSONA: WORK }), true, "a persona that is a folder");
+  assert.equal(added({ GP_PERSONA: "" }), true, "no persona");
+  assert.equal(added({}), true, "GP_PERSONA not set");
+  // A relative path is the start's to resolve against the home, not the hook's: the rules are added.
+  writeFileSync(join(WORK, "rel.md"), `${MARK}\n`);
+  assert.equal(added({ GP_PERSONA: "rel.md" }), true, "a relative path is not read");
+  // The rules switched off stay off, and a persona that carries them changes nothing else.
+  assert.equal(run({ ...relay, CLAUDE_PLUGIN_OPTION_BUZZ_RULES: "off", GP_PERSONA: join(WORK, "plain.md") }).out, "");
+  assert.equal(run({ ...relay, GP_PERSONA: join(WORK, "carries.md") }).rc, 0);
 });
 
 test("hooks.json runs the hook at every SessionStart, and plugin.json has its setting, on by default", () => {

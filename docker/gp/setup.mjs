@@ -3,7 +3,8 @@
 //   - Claude Code's own state: onboarding done, the instance's home trusted;
 //   - the plugin's options, in ~/.claude/settings.json and in the instance's
 //     settings file (start's GP_SETTINGS), with unattended on and load_proof off;
-//   - the persona, from the image's persona/agent.md with the name filled in;
+//   - the persona, from the image's persona/agent.md with the name filled in, or, where the box was given a persona of its own
+//     (GP_PERSONA_TEMPLATE), that persona with the workspace layout, the core memory and the Buzz rules after it (prompt.mjs);
 //   - the instance's home, a git checkout with a minimal instance manifest;
 //   - Claude Code's model and its effort, once per volume, where the owner set
 //     none (claudeDefaults);
@@ -11,7 +12,7 @@
 //     layout step (install/lib/layout.sh): the shared folders, the worktree
 //     hook and the folders in permissions.additionalDirectories (layout);
 //   - a CLAUDE.md in the home that describes that layout, from the image's
-//     persona/agent-workspace.md, never over one the owner wrote (claudeMd).
+//     persona/agent-workspace.md (with such a persona, just the title of the core memory), never over one the owner wrote (claudeMd).
 // The agent's settings come from .gp/config.json (init writes it). For a start
 // with an env file instead, the older way, these seed the volume first:
 //   GP_RELAY_KEY (the agent's secret key), BUZZ_RELAY_URL, BUZZ_ALLOWED_PUBKEYS
@@ -24,6 +25,7 @@ import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { DATA, L, NAME, ROOT, PLUGIN_ID } from "./layout.mjs";
 import { GP_ROOT } from "./paths.mjs";
+import { CORE_MEMORY_MD, PROMPT_MAX, systemPrompt } from "./prompt.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
 import { currentFolders, foldersText } from "./folders.mjs";
 import { setProfileTool } from "./mcpentry.mjs";
@@ -194,8 +196,7 @@ export function claudeMdText() {
  * an edited file, or one the image never wrote (the owner's own), is kept.
  * Returns written, updated, current or kept.
  */
-export function claudeMd() {
-  const text = claudeMdText();
+export function claudeMd(text = claudeMdText()) {
   const want = sha256(text);
   const st = readJson(L.claudeMdState);
   let cur = null;
@@ -275,6 +276,23 @@ export function personaText(tpl, name, hosted) {
   return `${own}\n${CONTAINER_PART.replace("## In this container", "## On this machine")}`;
 }
 
+/**
+ * The persona this box was given, the file GP_PERSONA_TEMPLATE names ({{name}} in it is filled in), or null: an install that was given none
+ * keeps the image's persona/agent.md. A file that cannot be read is said in the log and the image's persona is used.
+ */
+export function givenPersona(env = process.env) {
+  const path = (env.GP_PERSONA_TEMPLATE ?? "").trim();
+  if (!path) return null;
+  try {
+    const text = readFileSync(path, "utf8");
+    if (text.trim()) return text;
+    note(`the persona ${path} is empty; the image's persona is used`);
+  } catch (err) {
+    note(`the persona ${path} cannot be read (${err.code ?? err.message}); the image's persona is used`);
+  }
+  return null;
+}
+
 /** The allowed folders with the owner's folders as they are now: every entry under /host replaced by the kept mirrors, the rest kept. */
 export function sharedDirectories(list, kept) {
   const others = (Array.isArray(list) ? list : []).filter((d) => typeof d !== "string" || !(d === "/host" || d.startsWith("/host/")));
@@ -316,9 +334,23 @@ export function setup(env = process.env) {
   if (defaults.set.includes("effort")) note(`Claude Code's effort for ${CLAUDE_DEFAULTS.model} set to ${CLAUDE_DEFAULTS.effort} (the owner had set none)`);
   writeJson(L.settings, { pluginConfigs: { [PLUGIN_ID]: { options: opts } } });
 
-  const tpl = readFileSync(join(GP_ROOT, "persona", "agent.md"), "utf8");
   const foldersPart = foldersText(shared);
-  writeFileAtomic(L.persona, personaText(tpl, cfg.name || "GHOST", existsSync(L.hosted)) + (foldersPart ? `\n${foldersPart}` : ""), 0o644);
+  const given = givenPersona(env);
+  if (given) {
+    const prompt = systemPrompt({
+      template: given,
+      name: cfg.name || "GHOST",
+      vars: { root: ROOT, home: L.home, gp_root: GP_ROOT, gpdir: dirname(L.persona), data: DATA },
+      folders: foldersPart,
+      dir: join(GP_ROOT, "persona"),
+    });
+    const bytes = Buffer.byteLength(prompt);
+    if (bytes > PROMPT_MAX) note(`the system prompt is ${bytes} bytes, over ${PROMPT_MAX}: start passes one this long as a file, which Claude Code's /fork refuses`);
+    writeFileAtomic(L.persona, prompt, 0o644);
+  } else {
+    const tpl = readFileSync(join(GP_ROOT, "persona", "agent.md"), "utf8");
+    writeFileAtomic(L.persona, personaText(tpl, cfg.name || "GHOST", existsSync(L.hosted)) + (foldersPart ? `\n${foldersPart}` : ""), 0o644);
+  }
 
   if (!existsSync(join(L.home, ".git"))) execFileSync("git", ["init", "-q", L.home]);
   writeFileAtomic(L.manifest, manifestText(), 0o644);
@@ -326,7 +358,7 @@ export function setup(env = process.env) {
   const lay = layout();
   for (const line of lay.log.split("\n")) if (line.trim()) note(`layout: ${line.trim()}`);
   if (lay.bad || lay.hook === "not" || lay.dirs === "not") note(`layout: not all of it is in place (folders ${lay.bad ? "in the way" : "ok"}, worktree hook ${lay.hook}, shared folders ${lay.dirs}); the start goes on`);
-  const md = claudeMd();
+  const md = claudeMd(given ? CORE_MEMORY_MD : undefined);
   if (md === "kept") note(`${L.claudeMd} is not the copy GHOST Protocol wrote: kept as it is`);
   else if (md !== "current") note(`${L.claudeMd} ${md}`);
   return "ok";

@@ -49,7 +49,7 @@ rows=(
   "rollout-check-test  tools/rollout-check/ hooks/session-id hooks/turn-state hooks/load-proof hooks/lib/ install/lib/ install/test/fixtures/manifests/"
   "backlog-test   backlog/ .claude-plugin/plugin.json"
   "tool-tests     tools/ docker/ .dockerignore LICENSE NOTICE persona/ AGENTS.md README.md docs/quick-start.md docs/hosted.md hooks/hooks.json adapters/buzz/hooks/hosted-guard adapters/buzz/hooks/hosted-guard.mjs adapters/buzz/hooks/destructive-deny.py adapters/buzz/src/github-review.mjs adapters/buzz/src/owner-guard.mjs install/keyservice/setup install/lib/instance.sh install/lib/keyservice.sh install/pins.env install/service/"
-  "evals          .claude-plugin/ .mcp.json hooks/ agents/ bin/ statusline/ adapters/buzz/ !adapters/buzz/test/ docker/ .dockerignore !docker/test !docker/gp/test/ !docker/folders/get-scripts.test.mjs install/ !install/test/ persona/agent.md persona/agent-workspace.md persona/buzz-rules.md tools/attach/gp-attach tools/automode/watch tools/blackout/blackout.py tools/memory-size/memory-size evals/"
+  "evals          .claude-plugin/ .mcp.json hooks/ agents/ bin/ statusline/ adapters/buzz/ !adapters/buzz/test/ docker/ .dockerignore !docker/test !docker/gp/test/ !docker/folders/get-scripts.test.mjs install/ !install/test/ persona/agent.md persona/agent-workspace.md persona/buzz-rules.md persona/buzz-rules.source persona/core-memory.md persona/workspace-layout.md tools/attach/gp-attach tools/automode/watch tools/blackout/blackout.py tools/memory-size/memory-size evals/"
   "gates          *"
 )
 # The rows that a push to main calls whatever it changed: the evals, so that each merge is evaluated on main even when the pull

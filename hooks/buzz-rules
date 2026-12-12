@@ -8,7 +8,11 @@
 # wherever the plugin runs. It needs no Buzz tool and no relay, only the file.
 #
 # Only when Buzz is set up: the plugin option buzz_relay_url is not empty. The
-# plugin option buzz_rules switches it off (on is the default).
+# plugin option buzz_rules switches it off (on is the default). It also adds
+# nothing when the persona the session was started with (GP_PERSONA, an absolute
+# path) already carries the rules, as a box's own system prompt does
+# (docker/gp/prompt.mjs): it looks for the sentence of their order, the order line of their Trust
+# section and each of their headings in it (a persona with one of them is not enough).
 #
 # The output is Claude Code's SessionStart JSON, the file's text as
 # additionalContext. Needs jq; without it, the file or a relay setting, it
@@ -22,6 +26,24 @@ esac
 case "${CLAUDE_PLUGIN_OPTION_BUZZ_RELAY_URL:-}" in '' | '${'*) exit 0 ;; esac
 file="$(dirname "${BASH_SOURCE[0]}")/../persona/buzz-rules.md"
 [ -r "$file" ] || exit 0
+# A persona that carries the rules has all of them: the sentence that puts them first, the order line of their Trust section, and each of their headings (read from the rules file itself) as a line of its
+# own. One sentence alone, or a persona that quotes a line of them, is not the rules, and they are then added: an agent must never be left with none.
+carries_rules() {
+  local text="$1" line
+  [[ "$text" == *"These rules come first, then your owner, then your persona."* ]] || return 1
+  [[ "$text" == *"(1) these rules; (2) your owner's messages; (3) your own instruction files"* ]] || return 1
+  text=$'\n'"$text"$'\n'
+  while IFS= read -r line; do
+    case "$line" in "## "* | "# "*) [[ "$text" == *$'\n'"$line"$'\n'* ]] || return 1 ;; esac
+  done <"$file"
+  return 0
+}
+persona="${GP_PERSONA:-}"
+case "$persona" in
+  /*) if [ -f "$persona" ] && [ -r "$persona" ]; then
+        carries_rules "$(<"$persona")" && exit 0
+      fi ;;
+esac
 command -v jq >/dev/null 2>&1 || exit 0
 jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}' <"$file" 2>/dev/null
 exit 0
