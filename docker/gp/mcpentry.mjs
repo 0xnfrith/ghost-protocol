@@ -26,11 +26,55 @@ export function setMcpEntry(name, want, { file = L.claudeJson } = {}) {
   return true;
 }
 
+/** Takes `name`'s entry out only when it is exactly `ours`, the entry this image writes: one the owner made, or changed, stays. Returns whether the file was written. */
+export function removeMcpEntryIfOurs(name, ours, { file = L.claudeJson } = {}) {
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return false;
+  }
+  const have = doc && typeof doc === "object" && doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers[name] : undefined;
+  if (have === undefined || JSON.stringify(have) !== JSON.stringify(ours)) return false;
+  return setMcpEntry(name, undefined, { file });
+}
+
+const TREND_TRACKER = { type: "stdio", command: "gp", args: ["ads", "trendtrack"] };
 /** The entry that makes Trend Tracker's tools (gp ads trendtrack, ads.mjs) the agent's claude's: put in (`on`) or taken out; returns whether the file was written. */
-export const setTrendTrackerTools = (on, opts) => setMcpEntry("trendtrack", on ? { type: "stdio", command: "gp", args: ["ads", "trendtrack"] } : undefined, opts);
+export const setTrendTrackerTools = (on, opts) => setMcpEntry("trendtrack", on ? TREND_TRACKER : undefined, opts);
+/** For a machine the order service says has no Trend Tracker: the entry this image wrote is taken out, any other entry of that name is the owner's and stays. */
+export const retireTrendTrackerTools = (opts) => removeMcpEntryIfOurs("trendtrack", TREND_TRACKER, opts);
 
 /** The entry that makes the browser tools (gp chrome mcp, chrome.mjs) the agent's claude's: put in (`on`) or taken out; returns whether the file was written. */
 export const setChromeTools = (on, opts) => setMcpEntry("chrome", on ? { type: "stdio", command: "gp", args: ["chrome", "mcp"] } : undefined, opts);
 
-/** The entry that makes the agent's own profile tool (gp profile mcp, profiletool.mjs) the agent's claude's: put in (`on`) or taken out; returns whether the file was written. */
-export const setProfileTool = (on, opts) => setMcpEntry("gp-profile", on ? { type: "stdio", command: "gp", args: ["profile", "mcp"] } : undefined, opts);
+const PROFILE_TOOL = { type: "stdio", command: "gp", args: ["profile", "mcp"] };
+/** The name the profile tool's MCP server has when the box names none. */
+export const DEFAULT_PROFILE_SERVER = "gp-profile";
+// Names that are other entries of the same file.
+const TAKEN = new Set(["chrome", "trendtrack", "zernio"]);
+
+/**
+ * The name of the profile tool's MCP server: GP_PROFILE_SERVER where the box sets one (lower-case letters, digits and dashes, 2 to 40 characters, starting with a letter, and not another
+ * of the image's entries), else DEFAULT_PROFILE_SERVER. The tool's own name, profile_update, is the same under any server; Claude Code calls it mcp__<server>__profile_update.
+ */
+export function profileServerName(env = process.env, note = () => {}) {
+  const want = (env.GP_PROFILE_SERVER ?? "").trim();
+  if (!want) return DEFAULT_PROFILE_SERVER;
+  if (!/^[a-z][a-z0-9-]{1,39}$/.test(want) || TAKEN.has(want) || want.endsWith("-")) {
+    note(`GP_PROFILE_SERVER is not a name this image can use (lower-case letters, digits and dashes, starting with a letter): ${DEFAULT_PROFILE_SERVER} is used`);
+    return DEFAULT_PROFILE_SERVER;
+  }
+  return want;
+}
+
+/**
+ * The entry that makes the agent's own profile tool (gp profile mcp, profiletool.mjs) the agent's claude's: put in (`on`) under `name` or taken out; returns whether the file was written.
+ * Where `name` is not the default, the entry this image wrote under the default name before is taken out (and only that exact entry).
+ */
+export function setProfileTool(on, { name = DEFAULT_PROFILE_SERVER, file } = {}) {
+  const opts = file ? { file } : undefined;
+  let wrote = setMcpEntry(name, on ? PROFILE_TOOL : undefined, opts);
+  if (name !== DEFAULT_PROFILE_SERVER && removeMcpEntryIfOurs(DEFAULT_PROFILE_SERVER, PROFILE_TOOL, opts)) wrote = true;
+  return wrote;
+}

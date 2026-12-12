@@ -2,7 +2,7 @@
 // senders in the allowlist file, the pack, and the status. A volume is made new for each test, and what the commands print is read for the secrets.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync, existsSync, lstatSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync, existsSync, lstatSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -329,4 +329,42 @@ test("a pack that is not the one named is refused, and the pack kept stays", asy
   assert.deepEqual([(await gp(["sync"])).code, existsSync(join(L.skills, "extra", "SKILL.md"))], [0, true], "the right pack is taken when the order service gives it");
   await s.close();
   assert.ok(lstatSync(L.skills).isDirectory());
+});
+
+test("Trend Tracker's tools are in Claude's file unless the config says the machine has none: then only the entry this image wrote is taken out", async () => {
+  reset();
+  delete process.env.GP_CHROME_MCP_JS;
+  const tt = () => readJson(L.claudeJson).mcpServers?.trendtrack;
+  const OURS = { type: "stdio", command: "gp", args: ["ads", "trendtrack"] };
+  const s = await fakeOrder();
+  await boot(s);
+  assert.deepEqual(tt(), OURS, "a config with no word on it keeps them, as every config did before");
+  s.trendtrack = null;
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.deepEqual(tt(), OURS, "null is no word either");
+  s.trendtrack = true;
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.deepEqual(tt(), OURS);
+  s.trendtrack = false;
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.equal(tt(), undefined, "taken out");
+  assert.equal(readJson(L.claudeJson).mcpServers, undefined, "and no empty list of servers is left");
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.equal(tt(), undefined, "a second sync changes nothing");
+  // An entry the owner made under that name is theirs: it stays.
+  const doc = readJson(L.claudeJson);
+  writeFileSync(L.claudeJson, JSON.stringify({ ...doc, mcpServers: { trendtrack: { type: "http", url: "https://mine.example.com" }, other: { command: "x" } } }));
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.deepEqual(readJson(L.claudeJson).mcpServers, { trendtrack: { type: "http", url: "https://mine.example.com" }, other: { command: "x" } });
+  // Back to a machine that has them.
+  s.trendtrack = true;
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.deepEqual(tt(), OURS);
+  for (const bad of ["yes", 1, [], {}]) {
+    s.trendtrack = bad;
+    const r = await gp(["sync"]);
+    assert.equal(r.error, "bad-config", String(bad));
+  }
+  assert.deepEqual(tt(), OURS, "a config that is refused changes nothing");
+  await s.close();
 });

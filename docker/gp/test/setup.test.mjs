@@ -125,6 +125,26 @@ function said(fn) {
   }
 }
 
+test("GP_PROFILE_SERVER names the profile tool's server in Claude's file, and the default entry this image wrote before is taken out, once", () => {
+  const servers = () => readJson(L.claudeJson).mcpServers ?? {};
+  assert.equal(said(() => setup({})).result, "ok");
+  assert.ok("gp-profile" in servers(), "the default name where the box names none");
+  const { result, out } = said(() => setup({ GP_PROFILE_SERVER: "buzz-profile" }));
+  assert.equal(result, "ok");
+  assert.deepEqual(Object.keys(servers()), ["buzz-profile"]);
+  assert.deepEqual(servers()["buzz-profile"], { type: "stdio", command: "gp", args: ["profile", "mcp"] });
+  assert.doesNotMatch(out, /GP_PROFILE_SERVER is not a name/);
+  assert.equal(said(() => setup({ GP_PROFILE_SERVER: "buzz-profile" })).result, "ok");
+  assert.deepEqual(Object.keys(servers()), ["buzz-profile"], "a second start changes nothing");
+  // a name that is not usable is said, and the default is used (the named entry stays where it was: it is not ours to guess)
+  const bad = said(() => setup({ GP_PROFILE_SERVER: "Bad Name" }));
+  assert.equal(bad.result, "ok");
+  assert.match(bad.out, /GP_PROFILE_SERVER is not a name this image can use/);
+  assert.ok("gp-profile" in servers());
+  // the persona names no server: the tool is profile_update under any
+  assert.doesNotMatch(readFileSync(L.persona, "utf8"), /gp-profile/);
+});
+
 test("a persona the box was given becomes the system prompt: it, the layout, the core memory and the Buzz rules", () => {
   writeFileSync(given, GIVEN);
   const { result } = said(() => setup({ GP_PERSONA_TEMPLATE: given }));

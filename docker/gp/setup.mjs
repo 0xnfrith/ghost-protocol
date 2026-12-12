@@ -28,7 +28,7 @@ import { GP_ROOT } from "./paths.mjs";
 import { CORE_MEMORY_MD, PROMPT_MAX, systemPrompt } from "./prompt.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
 import { currentFolders, foldersText } from "./folders.mjs";
-import { setProfileTool } from "./mcpentry.mjs";
+import { profileServerName, setProfileTool } from "./mcpentry.mjs";
 import { flagged as managedBaseline, stage as stageBaseline, waitInstalled } from "./managed.mjs";
 
 export { readJson, writeFileAtomic, writeJson } from "./files.mjs";
@@ -268,7 +268,7 @@ export const CONTAINER_PART = [
   "",
   "- Python 3 with pip, Pillow, pandas, openpyxl, python-docx and pypdf, and ffmpeg, are installed. `pip install` and `npm install -g` keep what you install in /data, so it stays across updates.",
   "- Buzz sends files from /data/work (your home, media, scratch and the rest of the workspace) and from your owner's shared folders: give send the file's path. If a send is refused, the reason says why; gp-attach <file> prints a path that can be sent.",
-  "- To change your profile's about text or picture, use profile_update (the gp-profile tool), not agent_update, which cannot change you here. Your name is your owner's to change.",
+  "- To change your profile's about text or picture, use profile_update, not agent_update, which cannot change you here. Your name is your owner's to change.",
   "",
 ].join("\n");
 
@@ -321,8 +321,9 @@ export function setup(env = process.env) {
   cj.projects[L.home] = { ...(cj.projects[L.home] ?? {}), hasTrustDialogAccepted: true };
   writeJson(L.claudeJson, cj);
 
-  // The agent's own profile tool (profile_update, profiletool.mjs), which says so itself when Buzz Desktop holds the key.
-  setProfileTool(true);
+  // The agent's own profile tool (profile_update, profiletool.mjs), which says so itself when Buzz Desktop holds the key. Its server is named GP_PROFILE_SERVER where the box sets one; the entry
+  // this image wrote under the default name before is taken out then (exactly that entry), so a volume that moves to a named server keeps one tool.
+  setProfileTool(true, { name: profileServerName(env, note) });
   const opts = pluginOptions(cfg);
   const s = readJson(L.claudeSettings);
   // A box with the root helper (GP_MANAGED_BASELINE=1) keeps the plugin's options and the Buzz tools' allow in the managed baseline (managed.mjs), once; any other agent keeps them here.

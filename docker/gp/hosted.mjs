@@ -22,7 +22,7 @@ import { readBootFile, wipeBootFile } from "./bootfile.mjs";
 import { busyReasons, due } from "./pulse.mjs";
 import { keepQuestions, onboardingFrom } from "./onboarding.mjs";
 import { setZernioTools } from "./zernio.mjs";
-import { setTrendTrackerTools, setChromeTools } from "./mcpentry.mjs";
+import { retireTrendTrackerTools, setTrendTrackerTools, setChromeTools } from "./mcpentry.mjs";
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const ZERNIO_KEY = /^[A-Za-z0-9_.\-]{16,400}$/;
@@ -88,8 +88,9 @@ export function checkConfig(c, { owner = null } = {}) {
   if (claudeToken !== undefined && claudeToken !== null && (typeof claudeToken !== "string" || !claudeToken.trim())) throw bad("the Claude token is not a token or null");
   if (pack !== undefined && pack !== null && (typeof pack !== "object" || typeof pack.name !== "string" || !HEX64.test(pack.sha256 ?? "") || typeof pack.url !== "string")) throw bad("the pack is not described");
   if (zernioKey !== undefined && zernioKey !== null && (typeof zernioKey !== "string" || !ZERNIO_KEY.test(zernioKey))) throw bad("the Zernio key is not a key or null");
+  if (c.trendtrack !== undefined && c.trendtrack !== null && typeof c.trendtrack !== "boolean") throw bad("trendtrack is not true, false or null");
   // Questions that are not of the shape are none: they never stop the agent from starting.
-  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
+  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, trendtrack: c.trendtrack !== false, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
 }
 
 // What a checked config puts in the volume. The relay is checked first, and a refused one is not written. Nothing here writes the agent's own key.
@@ -120,8 +121,10 @@ async function apply(cfg, { lookup }) {
   } else rmSync(L.zernioKey, { force: true });
   // Zernio's own tools for the agent's claude, with that key: an entry of its user-level MCP servers, which it reads at its start.
   setZernioTools(cfg.zernioKey);
-  // And Trend Tracker's, through the order service, which holds the key and the machine's allowance: the machine holds no provider's key (gp ads).
-  setTrendTrackerTools(true);
+  // And Trend Tracker's, through the order service, which holds the key and the machine's allowance: the machine holds no provider's key (gp ads). Where the service says the machine has none
+  // (`trendtrack: false`), the entry this image wrote is taken out and any other of that name stays; a config with no word on it keeps them, as every config did before.
+  if (cfg.trendtrack) setTrendTrackerTools(true);
+  else retireTrendTrackerTools();
   // The browser tools, when the image has them (GP_CHROME_MCP_JS names the server's script): the agent's claude drives the machine's one shared Chrome (gp chrome).
   setChromeTools(existsSync(process.env.GP_CHROME_MCP_JS ?? ""));
 }
