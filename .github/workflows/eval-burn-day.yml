@@ -1,5 +1,5 @@
-# The CI evals' daily burn: once a day it runs evals/ci/burn-day, which gathers the burn rows that every CI eval run kept (the
-# eval-burn-<attempt> artifact of evals.yml), sums the day before (UTC) and posts that sum to the team channel as the CI
+# The CI evals' daily burn: once a day it runs evals/ci/burn-day, which gathers the burn rows that every CI eval run kept (in
+# its evals job's log, the step "keep the burn rows" of evals.yml), sums the day before (UTC) and posts that sum to the team channel as the CI
 # operator (the eval channel while the secret GP_EVAL_BURN_CHANNEL_ID is not set), and writes it to the job's summary. The sum is an estimate at list prices; the Claude plan's credit meter is the
 # real figure. Run it by hand from the Actions tab for another day.
 #
@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: read # the artifacts of the CI eval runs
+      actions: read # the CI eval runs, their jobs and the jobs' logs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

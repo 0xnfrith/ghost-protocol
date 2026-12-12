@@ -193,14 +193,29 @@ jobs:
           if [ "${GP_EVAL_OFF:-}" = "on" ] || [ ! -x evals/ci/clean ]; then echo "no eval ran in this job: no box to delete"; exit 0; fi
           exec ./evals/ci/clean
       # Each run's burn rows and cleanup ledger (evals/ci/run writes them in GP_EVAL_STATE_DIR), kept for the daily sum
-      # (eval-burn-day.yml, evals/ci/burn-day). Neither holds a secret. Nothing is kept where no eval ran.
+      # (eval-burn-day.yml, evals/ci/burn-day). Neither holds a secret. They are kept in this job's own log, never as an artifact:
+      # an artifact counts against the account's storage quota, and once that quota is spent the upload fails. Each row is one line,
+      # `eval-burn-row <file> <the row in base64>` (base64, so a tab or a character the log would change survives), and burn-day reads
+      # them back from the job's log through GitHub's API. Bookkeeping, not a test: this step never fails the job. Nothing is kept
+      # where no eval ran.
       - name: keep the burn rows
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: eval-burn-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/eval-state/burn.tsv
-            ${{ runner.temp }}/eval-state/ledger.tsv
-          if-no-files-found: ignore
-          retention-days: 14
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          STATE: ${{ runner.temp }}/eval-state
+        run: |
+          set -uo pipefail
+          n=0 summary=""
+          for f in burn.tsv ledger.tsv; do
+            [ -s "$STATE/$f" ] || continue
+            c=0
+            while IFS= read -r row || [ -n "$row" ]; do
+              printf 'eval-burn-row %s %s\n' "$f" "$(printf '%s' "$row" | base64 -w0)"
+              c=$((c + 1))
+            done <"$STATE/$f"
+            n=$((n + c)) summary="$summary $f: $c lines;"
+          done
+          if [ "$n" -eq 0 ]; then echo "keep the burn rows: no burn rows (no eval ran in this job)"
+          else echo "keep the burn rows: kept in this log for evals/ci/burn-day:$summary"; fi
+          exit 0
