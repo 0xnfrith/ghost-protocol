@@ -1,4 +1,3 @@
-# v0.23.10
+# v0.23.11
 
-- hosted: a system prompt from the persona the box was given, the layout, the core memory and the Buzz rules
-- hosted: the managed baseline, one drop-in that a root helper installs
+- evals: keep the burn rows in the job's log, not as an artifact
