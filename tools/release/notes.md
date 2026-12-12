@@ -1,3 +1,4 @@
-# v0.23.8
+# v0.23.9
 
-- hosted: the owner is welcomed once signed in, and the owner's /restart restarts the agent's session in place
+- install: Claude Code 2.1.319
+- start: read the managed settings with their drop-ins
