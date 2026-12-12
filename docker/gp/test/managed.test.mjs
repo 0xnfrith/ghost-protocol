@@ -11,7 +11,8 @@ process.env.GP_DATA = data;
 process.env.GP_MANAGED_DIR = etc;
 const { L, ROOT, PLUGIN_ID } = await import("../layout.mjs");
 const M = await import("../managed.mjs");
-const { setup, pluginOptions } = await import("../setup.mjs");
+const M_SETUP = await import("../setup.mjs");
+const { setup, pluginOptions } = M_SETUP;
 const { writeJson, readJson } = await import("../files.mjs");
 const OWNER = "ab".repeat(32);
 const sha = (b) => createHash("sha256").update(b).digest("hex");
@@ -318,4 +319,52 @@ test("a restart that is owed waits while the agent is not running, and is not ma
   assert.equal(await refreshBaseline({ env, restart: () => (restarts += 1), busy: () => [] }), "unchanged, restart owed");
   assert.equal(restarts, 0);
   assert.ok(existsSync(owed()), "the owed restart was forgotten");
+});
+
+// The model and effort are the owner's: a value in managed settings would win over `gp claude model` and `/model` at every launch, so the baseline carries none, and Opus 5.5 at medium stays
+// the user's-settings default that setup sets only where the owner set none (claudeDefaults).
+const MODEL_KEYS = ["model", "modelSettings", "effortLevel", "availableModels", "modelOverrides", "alwaysThinkingEnabled", "fastMode"];
+
+test("the managed baseline carries no model or effort, and its check refuses each key that would set one", () => {
+  const b = M.baseline(options(), { denyInsteadOfPrompting: true });
+  for (const k of MODEL_KEYS) assert.ok(!(k in b), `the baseline has ${k}`);
+  assert.ok(!JSON.stringify(b).includes("claude-opus"), "a model id is in the baseline");
+  for (const k of MODEL_KEYS) {
+    const bad = M.checkBaseline({ ...b, [k]: k === "modelSettings" ? { "claude-opus-5-5": { effortLevel: "high" } } : "claude-opus-5-5" });
+    assert.deepEqual(bad, [`key ${k} is not allowed`], `${k} is not refused`);
+  }
+  // inside the blocks the baseline does have
+  assert.ok(M.checkBaseline({ ...b, permissions: { ...b.permissions, defaultMode: "plan" } }).length > 0);
+  assert.ok(M.checkBaseline({ ...b, pluginConfigs: { [PLUGIN_ID]: { options: { ...options(), model: "x" } } } }).length > 0);
+});
+
+test("setup on a box with the baseline sets Opus 5.5 at medium in the user's settings where the owner set none, keeps the owner's pick, and does not set it again once taken out", () => {
+  const { CLAUDE_DEFAULTS } = M_SETUP;
+  const run = () => setup({ GP_MANAGED_BASELINE: "1" });
+  const setupFiles = () => {
+    writeJson(L.config, { name: "Ada", slug: "ada", relay_url: cfg.relay_url, owner: OWNER });
+    writeFileSync(L.key, "cd".repeat(32) + "\n", { mode: 0o600 });
+  };
+  setupFiles();
+  rmSync(L.claudeDefaults, { force: true });
+  rmSync(L.claudeSettings, { force: true });
+  assert.equal(run(), "ok");
+  let user = readJson(L.claudeSettings);
+  assert.equal(user.model, CLAUDE_DEFAULTS.model);
+  assert.equal(user.modelSettings[CLAUDE_DEFAULTS.model].effortLevel, CLAUDE_DEFAULTS.effort);
+  const cand = JSON.parse(readFileSync(M.candidatePath(), "utf8"));
+  for (const k of MODEL_KEYS) assert.ok(!(k in cand), `the candidate has ${k}`);
+  // the owner's pick (gp claude model, or /model) is the user's file's, and setup leaves it
+  user.model = "claude-sonnet-5-5";
+  delete user.modelSettings;
+  writeJson(L.claudeSettings, user);
+  assert.equal(run(), "ok");
+  user = readJson(L.claudeSettings);
+  assert.equal(user.model, "claude-sonnet-5-5");
+  assert.equal(user.modelSettings, undefined, "the effort the owner took out came back");
+  // and one who takes the model out gets Claude Code's own default, not ours again
+  delete user.model;
+  writeJson(L.claudeSettings, user);
+  assert.equal(run(), "ok");
+  assert.equal(readJson(L.claudeSettings).model, undefined);
 });
