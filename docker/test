@@ -246,6 +246,50 @@ check "with no Claude sign-in the agent waits (needs-claude)" docker exec "$c" g
 check "gp status says needs-auth-tag first (no tag, no sign-in)" sh -c "docker exec '$c' gp status --json | grep -q '\"state\":\"needs-auth-tag\"'"
 docker rm -f "$c" >/dev/null
 
+# A workload identity federation sign-in, as Claude Code reads one: the variables for the federation rule, the organization and the identity
+# token's file. The agent does not wait for a sign-in, and its claude starts with them and with no plan token, no API key and no auth token.
+volume c
+docker run -d --name "$c" -v "$v:/data" -e GP_RELAY_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+    -e BUZZ_RELAY_URL=ws://127.0.0.1:9 -e BUZZ_ALLOWED_PUBKEYS="$(printf '%064d' 0 | tr 0 a)" \
+    -e ANTHROPIC_FEDERATION_RULE_ID=fdrl_0000000000000000000000 -e ANTHROPIC_ORGANIZATION_ID=00000000-0000-0000-0000-000000000000 \
+    -e ANTHROPIC_IDENTITY_TOKEN_FILE=/run/not-a-token "$IMAGE" >/dev/null
+for _ in $(seq 1 60); do docker logs "$c" 2>&1 | grep -q 'start: starting claude' && break; sleep 2; done
+check "a federation sign-in keeps the agent from waiting for a sign-in" sh -c "! docker exec '$c' grep -q '^needs-claude ' /data/.gp/agent-state"
+# claude is the node user's process, whose environment only that user reads (root has no ptrace in a container); it may take a moment to start after the log line.
+probe=$(cat <<'PROBE'
+for _ in $(seq 1 30); do
+    for pid in $(pgrep -u node -f '^(/[^ ]*/)?claude( |$)'); do
+        penv=$(tr '\0' '\n' </proc/"$pid"/environ 2>/dev/null) || continue
+        printf '%s\n' "$penv" | grep -qx 'ANTHROPIC_FEDERATION_RULE_ID=fdrl_0000000000000000000000' || continue
+        printf '%s\n' "$penv" | grep -qx 'ANTHROPIC_IDENTITY_TOKEN_FILE=/run/not-a-token' || continue
+        printf '%s\n' "$penv" | grep -q '^CLAUDE_CODE_OAUTH_TOKEN=' && continue
+        printf '%s\n' "$penv" | grep -q '^ANTHROPIC_API_KEY=' && continue
+        printf '%s\n' "$penv" | grep -q '^ANTHROPIC_AUTH_TOKEN=' && continue
+        exit 0
+    done
+    sleep 1
+done
+exit 1
+PROBE
+)
+check "the entrypoint's claude has the federation's variables, and no plan token, API key or auth token" docker exec -u node "$c" sh -c "$probe"
+docker rm -f "$c" >/dev/null
+
+# The same sign-in as a profile in the volume (Claude Code's Anthropic configuration directory, its default profile): the agent waits until the
+# profile is there, then goes on, and a profile of another authentication type does not count.
+volume c
+docker run -d --name "$c" -v "$v:/data" -e GP_RELAY_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+    -e BUZZ_RELAY_URL=ws://127.0.0.1:9 -e BUZZ_ALLOWED_PUBKEYS="$(printf '%064d' 0 | tr 0 a)" "$IMAGE" >/dev/null
+for _ in $(seq 1 30); do docker exec "$c" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
+docker exec -u node "$c" sh -c 'mkdir -p ~/.config/anthropic/configs && printf "%s\n" "{\"authentication\":{\"type\":\"user_oauth\"}}" > ~/.config/anthropic/configs/default.json'
+sleep 6
+check "a profile of another authentication type is no sign-in (still needs-claude)" docker exec "$c" grep -q '^needs-claude ' /data/.gp/agent-state
+docker exec -u node "$c" sh -c 'printf "%s\n" "{\"authentication\":{\"type\":\"oidc_federation\",\"federation_rule_id\":\"fdrl_0000000000000000000000\"},\"organization_id\":\"00000000-0000-0000-0000-000000000000\"}" > ~/.config/anthropic/configs/default.json'
+for _ in $(seq 1 60); do docker logs "$c" 2>&1 | grep -q 'start: starting claude' && break; sleep 2; done
+check "a federation profile in the volume is a sign-in: the agent goes on" sh -c "docker logs '$c' 2>&1 | grep -q 'start: starting claude'"
+check "gp claude status says active for the profile" test "$(docker exec "$c" gp claude status)" = "$(printf 'GP_INTERFACE=1\nGP_CLAUDE=active')"
+docker rm -f "$c" >/dev/null
+
 # The install with no terminal: get.sh, with the image already here.
 name="Get Test $run_id"
 slug="$(docker run --rm "$IMAGE" gp slug "$name" | sed -n 's/^GP_SLUG=//p')"

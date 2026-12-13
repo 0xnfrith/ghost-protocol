@@ -125,10 +125,10 @@ jobs:
     permissions:
       contents: read
       actions: read
+      id-token: write # the evals' agents sign in to Claude with the job's ID token (evals.yml)
     uses: ./.github/workflows/evals.yml
     secrets:
       GP_EVAL_BOAT_KEY: ${{ secrets.GP_EVAL_BOAT_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
   gates:
     name: gates

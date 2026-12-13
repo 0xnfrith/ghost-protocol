@@ -28,9 +28,6 @@ on:
       GP_EVAL_BOAT_KEY:
         description: A boat.dev API key limited to the eval boxes' environment, which makes, lists, deletes and runs commands on that environment's boxes.
         required: false
-      ANTHROPIC_API_KEY:
-        description: The Claude API key the agent under test runs on (it draws on a plan's included credits).
-        required: false
   # By hand, every input empty: the evals of the commit, as on a pull request. release and version set: stranger-install alone,
   # against that published release, the quick start's way on a clean VM (evals/run --release --version). image set:
   # update-ask-once alone, on that published image, with its own release check (evals/run --image). Not image with release or
@@ -56,12 +53,13 @@ permissions:
 jobs:
   evals:
     # GitHub's runner, unless the repository variable GP_CI_RUNS_ON names other runner labels as JSON (see install-test.yml), as
-    # for every other job. This job holds the eval secrets (the box provider's key and the Claude credential), so the runners that variable names must be single-use: one job each, in a container or VM that is thrown away
+    # for every other job. This job holds the eval secret (the box provider's key) and a GitHub ID token that Anthropic takes for a Claude sign-in, so the runners that variable names must be single-use: one job each, in a container or VM that is thrown away
     # after it. The way back is to delete the variable (every job moves back) or to put ubuntu-latest here (this job alone).
     runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
     permissions:
       contents: read
       actions: read # the status of the run attempt that made an eval box, for the start sweep (evals/ci/run)
+      id-token: write # the job's GitHub ID token, which each agent's Claude Code trades at Anthropic for its sign-in (lib/eval.sh, "workload identity federation"): no Claude credential is a secret of this job
     # The job's clock starts when a runner takes it, so the wait for a free runner is not in it. It is the start sweep, the queue
     # (at most this limit less 90 minutes, behind the evals of runs that started first), the scenarios (22 to 28 minutes on
     # GitHub's runners on 2026-11-17; most of it is the boxes' and the agent's time, which a slower runner does not change), a
@@ -145,7 +143,10 @@ jobs:
         env:
           GP_EVAL_OFF: ${{ vars.GP_EVAL_OFF }}
           GP_EVAL_BOAT_KEY: ${{ secrets.GP_EVAL_BOAT_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # The agent under test signs in to Claude by workload identity federation: the Console's rule gp-evals-ci (it trusts this repository's
+          # GitHub OIDC tokens, for the workspace gp-evals alone) and the organization. Ids, not secrets; the credential is the job's ID token.
+          GP_EVAL_FEDERATION_RULE_ID: fdrl_01ACVEGHeQmJhQs9ANKSJruQ
+          GP_EVAL_FEDERATION_ORG_ID: 31ee0243-a9f0-4219-938f-b984fdfddf23
           # The commit under test, and its pull request when there is one (for the eval's ledger).
           GP_EVAL_REF: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           GP_EVAL_PR: ${{ github.event.pull_request.number }}

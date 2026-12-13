@@ -122,11 +122,32 @@ else
     claude plugin install "$PLUGIN" >/dev/null
 fi
 
-# A Claude sign-in: a setup token (gp claude token) or Claude Code's own
-# sign-in (gp claude login). Until one is there the agent waits.
+# A Claude sign-in: a setup token (gp claude token), Claude Code's own
+# sign-in (gp claude login), or a workload identity federation sign-in. Until
+# one is there the agent waits.
+#
+# A federation sign-in is how Claude Code itself reads one (its authentication
+# page, "Anthropic profiles and federation credentials"): the variables that
+# name the federation rule, the organization and the identity token (a file
+# that something else keeps fresh, such as a cloud host's projected token), or
+# the active profile of Claude Code's Anthropic configuration directory when
+# its authentication type is oidc_federation. Nothing here reads the token or
+# trades it: Claude Code does, and again before each access token ends.
+federated() {
+    local dir profile
+    if [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ] && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] \
+        && { [ -n "${ANTHROPIC_IDENTITY_TOKEN_FILE:-}" ] || [ -n "${ANTHROPIC_IDENTITY_TOKEN:-}" ]; }; then
+        return 0
+    fi
+    dir=${ANTHROPIC_CONFIG_DIR:-/data/.config/anthropic}
+    profile=${ANTHROPIC_PROFILE:-$(head -n 1 "$dir/active_config" 2>/dev/null | tr -d '[:space:]')}
+    case ${profile:-default} in *[!A-Za-z0-9._-]*) return 1 ;; esac
+    [ "$(jq -r '.authentication.type // empty' "$dir/configs/${profile:-default}.json" 2>/dev/null)" = oidc_federation ]
+}
 signed_in() {
     [ -s "$GPDIR/claude-token" ] && return 0
-    [ -n "$(jq -r '.claudeAiOauth.accessToken // empty' /data/.claude/.credentials.json 2>/dev/null)" ]
+    [ -n "$(jq -r '.claudeAiOauth.accessToken // empty' /data/.claude/.credentials.json 2>/dev/null)" ] && return 0
+    federated
 }
 if ! signed_in; then
     state needs-claude
