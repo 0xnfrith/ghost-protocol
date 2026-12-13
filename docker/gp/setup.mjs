@@ -29,7 +29,7 @@ import { CORE_MEMORY_MD, PROMPT_MAX, systemPrompt } from "./prompt.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
 import { currentFolders, foldersText } from "./folders.mjs";
 import { profileServerName, setProfileTool } from "./mcpentry.mjs";
-import { flagged as managedBaseline, stage as stageBaseline, waitInstalled } from "./managed.mjs";
+import { dropCopies, flagged as managedBaseline, installedSha, stage as stageBaseline, waitInstalled } from "./managed.mjs";
 
 export { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 
@@ -384,6 +384,32 @@ export function setup(env = process.env) {
   return "ok";
 }
 
+/**
+ * The baseline is in place: the copies setup wrote into the user's settings before the box had one are taken out (managed.mjs dropCopies), so the options are in one file. Only when the installed
+ * file is the one this run staged: while the root helper has not taken it, the agent still starts on those copies. Returns what it took out, [] for nothing.
+ */
+export function dropOldCopies(want, env = process.env) {
+  if (!want || installedSha(env) !== want) return [];
+  const s = readJson(L.claudeSettings);
+  const gone = dropCopies(s);
+  if (gone.length) {
+    writeJson(L.claudeSettings, s);
+    note(`user settings: took out what the managed baseline now carries (${gone.join(", ")})`);
+  }
+  return gone;
+}
+
+/** After setup: waits for the root helper to put a staged baseline in place, and once it is (or was), takes the old copies out of the user's settings. */
+export async function settleBaseline(st, env = process.env, wait = waitInstalled) {
+  if (!st) return;
+  if (st.state === "staged") {
+    const got = await wait(st.want, { env });
+    note(`managed baseline ${got}`);
+    if (got === "pending") note("the root helper did not take the managed baseline in time; the agent starts with the file it has");
+  }
+  dropOldCopies(st.want, env);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   process.umask(0o077);
   let r;
@@ -391,11 +417,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     r = setup();
     // An update to this image's version is done once it starts (update.mjs).
     if (r === "ok") (await import("./update.mjs")).finish();
-    if (r === "ok" && staged && staged.state === "staged") {
-      const got = await waitInstalled(staged.want);
-      note(`managed baseline ${got}`);
-      if (got === "pending") note("the root helper did not take the managed baseline in time; the agent starts with the file it has");
-    }
+    if (r === "ok") await settleBaseline(staged);
   } catch (err) {
     r = `error ${String(err?.message ?? err).split("\n")[0]}`;
   }

@@ -107,6 +107,35 @@ export function checkBaseline(v) {
   return bad;
 }
 
+/**
+ * What the agent's setup wrote into the user's settings before the box had the baseline, and the baseline carries now: every plugin option it may carry, and the allow of the two Buzz tools.
+ * Takes exactly those out of `s` (the parsed user's settings), empty containers with them, and says what it took, by name and never by value. An option setup never writes (the owner's
+ * time zone, say), any other allow, another plugin's configuration and every other key stay.
+ */
+export function dropCopies(s) {
+  const gone = [];
+  const configs = s.pluginConfigs;
+  const mine = isObject(configs) && isObject(configs[PLUGIN_ID]) ? configs[PLUGIN_ID] : null;
+  if (mine && isObject(mine.options)) {
+    const names = Object.keys(mine.options).filter((k) => Object.hasOwn(OPTION_RULES, k));
+    for (const k of names) delete mine.options[k];
+    if (names.length) gone.push(`${names.length} plugin option${names.length === 1 ? "" : "s"}`);
+    if (names.length && Object.keys(mine.options).length === 0) delete mine.options;
+    if (names.length && Object.keys(mine).length === 0) delete configs[PLUGIN_ID];
+    if (names.length && Object.keys(configs).length === 0) delete s.pluginConfigs;
+  }
+  const p = s.permissions;
+  if (isObject(p) && Array.isArray(p.allow)) {
+    const keep = p.allow.filter((x) => !BUZZ_TOOLS.includes(x));
+    if (keep.length !== p.allow.length) {
+      gone.push("the Buzz tools' allow");
+      if (keep.length) p.allow = keep;
+      else delete p.allow;
+    }
+  }
+  return gone;
+}
+
 export const textOf = (obj) => JSON.stringify(obj, null, 2) + "\n";
 
 /** The sha256 of the installed baseline, or null when there is none. The drop-in is world-readable, so the agent can read it. */

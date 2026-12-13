@@ -335,6 +335,88 @@ test("a restart that is owed waits while the agent is not running, and is not ma
   assert.ok(existsSync(owed()), "the owed restart was forgotten");
 });
 
+// Migration: a box that had the plugin's options in the user's settings (setup wrote them there before the baseline) has them in one file, once the baseline is in place.
+const { settleBaseline, dropOldCopies } = await import("../setup.mjs");
+
+const ours = () => ({
+  pluginConfigs: { [PLUGIN_ID]: { options: { ...options() } } },
+  permissions: { allow: ["mcp__plugin_ghost-protocol_buzz", "mcp__plugin_ghost-protocol_buzz-channel"] },
+});
+
+test("dropCopies takes out the options the baseline may carry and the two Buzz tools' allow, and nothing else, and says what by name", () => {
+  const s = {
+    ...ours(),
+    model: "claude-opus-5-5",
+    pluginConfigs: { [PLUGIN_ID]: { options: { ...options(), time_zone: "Europe/Berlin" }, other: 1 }, "other@m": { options: { unattended: "on" } } },
+    permissions: { allow: ["Read", "mcp__plugin_ghost-protocol_buzz", "mcp__other", "mcp__plugin_ghost-protocol_buzz-channel"], additionalDirectories: ["/x"], deny: ["Bash(rm:*)"] },
+  };
+  const gone = M.dropCopies(s);
+  assert.deepEqual(gone, [`${Object.keys(options()).length} plugin options`, "the Buzz tools' allow"]);
+  assert.deepEqual(s, {
+    model: "claude-opus-5-5",
+    pluginConfigs: { [PLUGIN_ID]: { options: { time_zone: "Europe/Berlin" }, other: 1 }, "other@m": { options: { unattended: "on" } } },
+    permissions: { allow: ["Read", "mcp__other"], additionalDirectories: ["/x"], deny: ["Bash(rm:*)"] },
+  });
+  assert.ok(!JSON.stringify(gone).includes(OWNER), "a value is said");
+  assert.deepEqual(M.dropCopies(s), [], "a second pass finds nothing");
+});
+
+test("dropCopies leaves no empty plugin configuration behind, and touches nothing when there is no copy", () => {
+  const s = ours();
+  assert.deepEqual(M.dropCopies(s).length, 2);
+  assert.deepEqual(s, { permissions: {} }, "the options and the plugin's configuration that held only them are gone, and the allow list; permissions stays, as setup keeps it");
+  const t = { statusLine: { type: "command" }, permissions: { allow: ["Read"] }, pluginConfigs: { [PLUGIN_ID]: { options: { time_zone: "UTC" } } } };
+  const before = JSON.stringify(t);
+  assert.deepEqual(M.dropCopies(t), []);
+  assert.equal(JSON.stringify(t), before);
+  for (const odd of [{}, { pluginConfigs: null }, { pluginConfigs: [] }, { pluginConfigs: { [PLUGIN_ID]: "x" } }, { pluginConfigs: { [PLUGIN_ID]: { options: [] } } }, { permissions: [] }, { permissions: { allow: "x" } }]) {
+    const o = JSON.parse(JSON.stringify(odd));
+    assert.deepEqual(M.dropCopies(o), []);
+    assert.deepEqual(o, odd);
+  }
+});
+
+test("once the baseline is in place the old copies leave the user's settings; until it is, they stay, so the agent never starts with no options", async () => {
+  const keepers = { time_zone: "Europe/Berlin" };
+  const old = () => {
+    const s = ours();
+    s.pluginConfigs[PLUGIN_ID].options = { ...s.pluginConfigs[PLUGIN_ID].options, ...keepers };
+    s.permissions.allow.push("Read");
+    s.model = "claude-opus-5-5";
+    writeJson(L.claudeSettings, s);
+    return JSON.stringify(s);
+  };
+  const never = () => assert.fail("asked the root helper to wait for a baseline that is in place");
+  const st = M.stage(options());
+  assert.equal(st.state, "staged");
+  // the wait ended with nothing installed
+  let before = old();
+  await settleBaseline(st, process.env, async () => "pending");
+  assert.equal(JSON.stringify(readJson(L.claudeSettings)), before, "the copies went before the baseline was in place");
+  // the wait says installed, and the file in place is not this baseline (a refused candidate leaves the old one): the helper's word is not enough
+  await settleBaseline(st, process.env, async () => "installed");
+  assert.equal(JSON.stringify(readJson(L.claudeSettings)), before, "the copies went for a baseline that is not in place");
+  assert.deepEqual(dropOldCopies(st.want), []);
+  // the helper installs it
+  M.install();
+  await settleBaseline(st, process.env, async () => "installed");
+  const s = readJson(L.claudeSettings);
+  assert.deepEqual(s.pluginConfigs[PLUGIN_ID].options, keepers, "the owner's own option stays");
+  assert.deepEqual(s.permissions.allow, ["Read"]);
+  assert.equal(s.model, "claude-opus-5-5");
+  // an unchanged baseline (already in place) needs no wait, and takes the copies out of a file that has them again; a clean file is not rewritten
+  rmSync(M.candidateDir(), { recursive: true, force: true });
+  const again = M.stage(options());
+  assert.equal(again.state, "unchanged");
+  before = old();
+  await settleBaseline(again, process.env, never);
+  assert.equal(readJson(L.claudeSettings).pluginConfigs[PLUGIN_ID].options.buzz_relay_url, undefined);
+  const file = statSync(L.claudeSettings).ino; // a file is written by rename: a new inode says it was written
+  await settleBaseline(again, process.env, never);
+  assert.equal(statSync(L.claudeSettings).ino, file, "a settings file with no copy was rewritten");
+  await settleBaseline(null, process.env, never);
+});
+
 // The model and effort are the owner's: a value in managed settings would win over `gp claude model` and `/model` at every launch, so the baseline carries none, and Opus 5.5 at medium stays
 // the user's-settings default that setup sets only where the owner set none (claudeDefaults).
 const MODEL_KEYS = ["model", "modelSettings", "effortLevel", "availableModels", "modelOverrides", "alwaysThinkingEnabled", "fastMode"];
