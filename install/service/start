@@ -31,7 +31,8 @@
 #   4. Starts tmux session <name> on socket <name> (tmux -L <name>), in
 #      <root>/<name>, running claude with, in this order:
 #        --settings ~/.config/ghost-protocol/<name>.json   when that file exists
-#      (in unattended mode, a copy of it with that mode's settings, below; also
+#      (in unattended mode, a copy of it with that mode's settings, below, unless
+#      the managed settings carry them; also
 #      exported as GP_CLAUDE_SETTINGS, for the status line)
 #        --append-system-prompt "<the persona>"            when the persona file exists
 #        --permission-mode <mode>                          GP_PERMISSION_MODE, or auto in unattended mode
@@ -40,7 +41,8 @@
 #        --channels plugin:ghost-protocol@ghost-protocol
 #      The credentials reach claude through the tmux server's environment,
 #      never through its arguments. GP_INSTANCE_NAME=<name> (and, in
-#      unattended mode, GP_UNATTENDED=1) reach claude alone: the pane runs
+#      unattended mode with a claude older than 2.1.319, GP_UNATTENDED=1) reach claude
+#      alone: the pane runs
 #      env GP_INSTANCE_NAME=<name> claude ..., so another window of the same
 #      tmux server never gets them. Then it writes the pane's pid, which is
 #      claude's, to ~/.local/state/ghost-protocol/<name>/pane-pid. Together
@@ -304,18 +306,28 @@
 #   - --permission-mode auto (GP_PERMISSION_MODE names another): the command
 #     line beats a settings file's defaultMode, and a resumed session would
 #     otherwise come back in the mode it saved;
-#   - the --settings file is a copy of the instance's, written to
-#     <state>/settings.json at every start, with skillOverrides
-#     "auto-mode-setup": "off" (Claude Code offers to teach auto mode about the
-#     environment in a dialog of its own) and switchModelsOnFlag true (a
-#     safeguard flag switches the model without asking first);
-#   - GP_UNATTENDED=1 in claude's environment, which turns on the plugin's
-#     PermissionRequest hook (adapters/buzz/hooks/unattended-deny): every
-#     permission dialog (auto mode's three-blocks confirmation, a read outside
-#     the working folders, AskUserQuestion) is denied, with a message telling
-#     the agent to report in the Buzz thread that the step needs a person.
-# A dry run shows the mode; --test starts in it too (the copy of the settings,
-# the permission mode, GP_UNATTENDED).
+#   - a call that would wait at a permission prompt (auto mode's three-blocks
+#     confirmation, a read outside the working folders, AskUserQuestion) is
+#     denied, and the turn goes on, so the agent reports in the Buzz thread that
+#     the step needs a person. With a claude of 2.1.319 or later that is Claude
+#     Code's own key permissions.denyInsteadOfPrompting. An older claude ignores
+#     the key, and nothing would then deny a dialog, which would wait for ever: so
+#     for a claude older than 2.1.319, or one whose version cannot be read (the
+#     check is failing safe), start keeps the permission hook as before the key:
+#     GP_UNATTENDED=1 in claude's environment turns on the plugin's PermissionRequest
+#     hook (adapters/buzz/hooks/unattended-deny), which denies every permission
+#     dialog with a message telling the agent to report in the Buzz thread
+#     that the step needs a person;
+#   - skillOverrides "auto-mode-setup": "off" (Claude Code offers to teach auto
+#     mode about the environment in a dialog of its own) and switchModelsOnFlag
+#     true (a safeguard flag switches the model without asking first), the two
+#     dialogs the key does not cover. With the key, all three are in the managed
+#     settings of an agent that has the managed baseline (docker/gp/managed.mjs),
+#     and then start passes nothing. Otherwise the --settings file is a copy of the
+#     instance's, written to <state>/settings.json at every start, with the two
+#     (and the key, where claude has it).
+# A dry run shows the mode and which of the two ways denies the dialogs; --test
+# starts in it too (the copy of the settings, the permission mode, GP_UNATTENDED).
 #
 # Settings from the environment (the instance's drop-in can set them):
 #   GP_CLAUDE         the claude to run (default ~/.local/bin/claude)
@@ -474,6 +486,10 @@ fi
 #   mcp-denied <server> <file>...          exit 0 when any of the files that
 #                                          exists lists the server in
 #                                          deniedMcpServers ({"serverName": ...})
+#   unattended-set <file>                  exit 0 when the managed settings (the file and its
+#                                          drop-ins) have permissions.denyInsteadOfPrompting,
+#                                          skillOverrides "auto-mode-setup": "off" and
+#                                          switchModelsOnFlag: all three of unattended mode's
 #   channel-allowed <file> <plugin> <marketplace>
 #                                          exit 0 when channelsEnabled is true and
 #                                          allowedChannelPlugins lists the plugin
@@ -481,9 +497,12 @@ fi
 #                                          <in> (or {}) with that plugin's relay,
 #                                          key command, key socket (emptied) and
 #                                          watched key replaced,
-#                                          and with "1" unattended mode's settings
-#   overlay <in or ""> <out or "">         <in> (or {}) with unattended mode's
-#                                          settings, written to <out> (mode 600,
+#                                          and with "1" unattended mode's settings,
+#                                          "old" the same without the key (a claude
+#                                          older than 2.1.319)
+#   overlay <in or ""> <out or ""> [old]   <in> (or {}) with unattended mode's
+#                                          settings (with "old", without the key),
+#                                          written to <out> (mode 600,
 #                                          replaced in one step); no <out>: only
 #                                          check that <in> can take them
 #   needs-auth <file> <prefix> [clear]     prints how many entries of Claude Code's
@@ -552,9 +571,14 @@ def load(path):
         v = merge(v, s)
     return v
 
-def unattended(s):
-    # No dialog offering to teach auto mode; a safeguard flag switches the
-    # model without asking first.
+def unattended(s, key=True):
+    # A call that would wait at a permission prompt is denied by Claude Code itself (2.1.319; key),
+    # and for an older claude by the permission hook (no key); no dialog offering to teach auto mode;
+    # a safeguard flag switches the model without asking first.
+    if key:
+        p = s.get("permissions")
+        s["permissions"] = dict(p) if isinstance(p, dict) else {}
+        s["permissions"]["denyInsteadOfPrompting"] = True
     o = s.get("skillOverrides")
     s["skillOverrides"] = dict(o) if isinstance(o, dict) else {}
     s["skillOverrides"]["auto-mode-setup"] = "off"
@@ -581,6 +605,15 @@ try:
             if isinstance(denied, list) and any(isinstance(e, dict) and e.get("serverName") == args[0] for e in denied):
                 found = True
         sys.exit(0 if found else 1)
+    elif cmd == "unattended-set":
+        # Whether the managed settings (the file and its drop-ins, merged) carry the three keys of unattended mode.
+        s = load(args[0])
+        p = s.get("permissions") if isinstance(s, dict) else None
+        o = s.get("skillOverrides") if isinstance(s, dict) else None
+        ok = (isinstance(p, dict) and p.get("denyInsteadOfPrompting") is True
+              and isinstance(o, dict) and o.get("auto-mode-setup") == "off"
+              and s.get("switchModelsOnFlag") is True)
+        sys.exit(0 if ok else 1)
     elif cmd == "channel-allowed":
         s = load(args[0])
         allowed = s.get("allowedChannelPlugins") if isinstance(s, dict) else None
@@ -601,6 +634,8 @@ try:
         options["buzz_watch_pubkey"] = ""
         if args[5:6] == ["1"]:
             unattended(s)
+        elif args[5:6] == ["old"]:
+            unattended(s, False)
         fd = os.open(args[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(s, f, indent=2)
@@ -609,7 +644,7 @@ try:
         s = load(args[0]) if args[0] else {}
         if not isinstance(s, dict):
             sys.exit(1)
-        unattended(s)
+        unattended(s, args[2:3] != ["old"])
         if args[1]:
             tmp = args[1] + ".tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -754,6 +789,29 @@ except Exception:
 '
 claude_json() { python3 -I -B -c "$PY_JSON" "$@"; }
 
+# The installed claude's version as major.minor.patch (claude --version says "2.1.319 (Claude Code)"); empty, and a failing status, when it cannot be read.
+claude_version() {
+    local out
+    [ -x "$CLAUDE_BIN" ] || return 1
+    if command -v timeout >/dev/null 2>&1; then out="$(timeout 20 "$CLAUDE_BIN" --version 2>/dev/null </dev/null | head -n 1)" || return 1
+    else out="$("$CLAUDE_BIN" --version 2>/dev/null </dev/null | head -n 1)" || return 1; fi
+    out="$(printf '%s\n' "$out" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\( .*\)\{0,1\}$/\1/p')"
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+# version_at_least <have> <want>: both major.minor.patch.
+version_at_least() {
+    local have want a b i
+    IFS=. read -r -a have <<<"$1"
+    IFS=. read -r -a want <<<"$2"
+    for i in 0 1 2; do
+        a="${have[$i]:-0}"; b="${want[$i]:-0}"
+        [ "$a" -gt "$b" ] && return 0
+        [ "$a" -lt "$b" ] && return 1
+    done
+    return 0
+}
+
 # ---------------------------------------------------------------- the session
 
 is_uuid() {
@@ -897,10 +955,11 @@ build_command() {
     CLAUDE_ARGS=()
     SHOW_ARGS=()
     # The settings file: the test's copy; in unattended mode the copy launch
-    # writes at every start, there even with no instance file.
+    # writes at every start, there even with no instance file, unless the managed
+    # settings carry unattended mode's keys: then the instance's file as it is.
     SETTINGS_USED=""
     if [ "$MODE" = "test" ]; then SETTINGS_USED="$TEST_SETTINGS"
-    elif [ "$UNATTENDED" = 1 ]; then SETTINGS_USED="$UNATTENDED_SETTINGS"
+    elif [ "$UNATTENDED" = 1 ] && [ "$UNATTENDED_MANAGED" != 1 ]; then SETTINGS_USED="$UNATTENDED_SETTINGS"
     elif [ -f "$settings" ]; then SETTINGS_USED="$settings"; fi
     if [ -n "$SETTINGS_USED" ]; then CLAUDE_ARGS+=(--settings "$SETTINGS_USED"); SHOW_ARGS+=(--settings "$SETTINGS_USED"); fi
     # The persona, on top of the built-in prompt, as a string (see the top).
@@ -984,6 +1043,20 @@ case "$(unattended_option 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d '[:sp
     on | true | yes | 1) UNATTENDED=1 ;;
 esac
 UNATTENDED_SETTINGS="$STATE/settings.json"
+# Claude Code's own permissions.denyInsteadOfPrompting is in 2.1.319 and later; an older claude ignores it, and with the permission hook gone nothing would deny a
+# dialog: it would wait for ever. So unattended mode uses the key only where claude has it. For a claude older than 2.1.319, or one whose version cannot be read
+# (failing safe), it keeps the permission hook (GP_UNATTENDED=1 in claude's environment) and the settings copy as they were before the key.
+CLAUDE_VERSION=""
+UNATTENDED_KEY=0
+UNATTENDED_ARG=0
+if [ "$UNATTENDED" = 1 ]; then
+    CLAUDE_VERSION="$(claude_version 2>/dev/null || true)"
+    if [ -n "$CLAUDE_VERSION" ] && version_at_least "$CLAUDE_VERSION" 2.1.319; then UNATTENDED_KEY=1; UNATTENDED_ARG=1; else UNATTENDED_ARG=old; fi
+fi
+# Whether the managed settings carry unattended mode's three keys (docker/gp/managed.mjs): then no copy of the settings is made, and none is passed for them.
+# Only with the key: a claude without it gets the copy and the hook.
+UNATTENDED_MANAGED=0
+if [ "$UNATTENDED_KEY" = 1 ] && settings_present "$MANAGED" && claude_json unattended-set "$MANAGED" 2>/dev/null; then UNATTENDED_MANAGED=1; fi
 PERM_MODE="${GP_PERMISSION_MODE:-}"
 if [ -z "$PERM_MODE" ] && [ "$UNATTENDED" = 1 ]; then PERM_MODE=auto; fi
 # The modes start passes. bypassPermissions skips every check, and Claude Code
@@ -1147,9 +1220,17 @@ preflight() {
         if trusted >/dev/null 2>&1; then echo "  ok       $HOME_DIR trusted in ~/.claude.json"
         else echo "  MISSING  $HOME_DIR trusted in ~/.claude.json"; NOT_READY=1; UNTRUSTED=1; fi
         if [ "$UNATTENDED" = 1 ]; then
-            note "unattended mode is on (the plugin option unattended): permission dialogs are denied, and claude gets the settings copy $UNATTENDED_SETTINGS"
-            [ -f "$SETTINGS" ] && from="$SETTINGS"
-            check "unattended mode's settings go on top of ${from:-no settings file} (a JSON object)" claude_json overlay "$from" ""
+            if [ "$UNATTENDED_KEY" != 1 ]; then
+                note "unattended mode is on (the plugin option unattended): claude ${CLAUDE_VERSION:-has a version that cannot be read} is older than 2.1.319 (or its version is unknown), which does not have permissions.denyInsteadOfPrompting, so the permission hook denies the dialogs (GP_UNATTENDED=1), and claude gets the settings copy $UNATTENDED_SETTINGS"
+                [ -f "$SETTINGS" ] && from="$SETTINGS"
+                check "unattended mode's settings go on top of ${from:-no settings file} (a JSON object)" claude_json overlay "$from" "" old
+            elif [ "$UNATTENDED_MANAGED" = 1 ]; then
+                note "unattended mode is on (the plugin option unattended): the managed settings deny a permission dialog instead of waiting at it, and claude gets no settings copy for it"
+            else
+                note "unattended mode is on (the plugin option unattended): permission dialogs are denied (claude $CLAUDE_VERSION), and claude gets the settings copy $UNATTENDED_SETTINGS"
+                [ -f "$SETTINGS" ] && from="$SETTINGS"
+                check "unattended mode's settings go on top of ${from:-no settings file} (a JSON object)" claude_json overlay "$from" ""
+            fi
         fi
     fi
     if [ -n "$PERM_MODE" ]; then
@@ -1235,7 +1316,7 @@ if [ "$MODE" = "dry" ]; then
     echo
     echo "It would run, in $HOME_DIR, in tmux -L $SOCK session $SESSION ($SESSION_NOTE):"
     printf '  %q' "$CLAUDE_BIN" "${SHOW_ARGS[@]}"; echo
-    echo "through env GP_INSTANCE_NAME=$NAME$([ "$UNATTENDED" = 1 ] && printf ' GP_UNATTENDED=1'), for claude alone; its pid goes to $STATE/pane-pid"
+    echo "through env GP_INSTANCE_NAME=$NAME$([ "$UNATTENDED" = 1 ] && [ "$UNATTENDED_KEY" != 1 ] && printf ' GP_UNATTENDED=1'), for claude alone; its pid goes to $STATE/pane-pid"
     if [ -n "${CREDENTIALS_DIRECTORY:-}" ]; then echo "with each credential in $CREDENTIALS_DIRECTORY as an environment variable"; fi
     RC_BAD=0
     if "${TMUX_CMD[@]}" has-session -t "=$SESSION" 2>/dev/null; then
@@ -1287,7 +1368,7 @@ if [ "$MODE" = "test" ]; then
     fi
     # shellcheck disable=SC2016  # the key command is text, run later by the plugin's /bin/sh
     if ! claude_json test-settings "$from" "$TEST_SETTINGS" "$GP_PLUGIN_ID" "https://127.0.0.1:9" \
-            'od -An -N32 -tx1 /dev/urandom | tr -d " \n"' "$UNATTENDED"; then
+            'od -An -N32 -tx1 /dev/urandom | tr -d " \n"' "$UNATTENDED_ARG"; then
         log "could not write the test copy of ${from:-the settings} (is it valid JSON?)"; exit 1
     fi
     build_command
@@ -1301,9 +1382,9 @@ if [ "$MODE" = "test" ]; then
     done <<EOF
 $(compgen -e)
 EOF
-    # Unattended mode's permission hook, as in a start; never GP_INSTANCE_NAME,
+    # Unattended mode's permission hook for a claude without the key, as in a start; never GP_INSTANCE_NAME,
     # so the plugin's hooks leave the instance's state alone.
-    if [ "$UNATTENDED" = 1 ]; then TEST_ENV+=(GP_UNATTENDED=1); fi
+    if [ "$UNATTENDED" = 1 ] && [ "$UNATTENDED_KEY" != 1 ]; then TEST_ENV+=(GP_UNATTENDED=1); fi
     # The test suite's stand-ins (GP_TEST=1) find their state through these.
     if [ "${GP_TEST:-}" = "1" ]; then TEST_ENV+=(GP_TEST=1 "STUB_STATE=${STUB_STATE:-}"); fi
     forget_needs_auth
@@ -1558,15 +1639,16 @@ launch() {
                    "${TMUX_CMD[@]}" show-options -v -t "=$SESSION:" update-environment 2>/dev/null; } | sort -u)
     fi
     pane_env+=(GP_INSTANCE_NAME="$NAME")
-    if [ "$UNATTENDED" = 1 ]; then
+    if [ "$UNATTENDED" = 1 ] && [ "$UNATTENDED_MANAGED" != 1 ]; then
         from=""; [ -f "$SETTINGS" ] && from="$SETTINGS"
-        if ! claude_json overlay "$from" "$UNATTENDED_SETTINGS"; then
+        overlay_for=""; [ "$UNATTENDED_KEY" = 1 ] || overlay_for=old
+        if ! claude_json overlay "$from" "$UNATTENDED_SETTINGS" "$overlay_for"; then
             log "could not write $UNATTENDED_SETTINGS from ${from:-no settings file}"
             fresh_back
             return 1
         fi
-        pane_env+=(GP_UNATTENDED=1)
     fi
+    if [ "$UNATTENDED" = 1 ] && [ "$UNATTENDED_KEY" != 1 ]; then pane_env+=(GP_UNATTENDED=1); fi
     # The status line cannot see claude's --settings flag, so it is told the file:
     # in the new server's environment, or, for a new window, set again in the
     # running server's (the settings file may have come or gone since).

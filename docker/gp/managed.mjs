@@ -1,10 +1,11 @@
 // The managed baseline: the one drop-in of Claude Code's managed settings that carries what is fixed for a box and per box, in a place the agent cannot edit. A box that sets
 // GP_MANAGED_BASELINE=1 (a hosted box with the root helper that installs it) has this file, /etc/claude-code/managed-settings.d/10-gp-baseline.json, and no copy of the same options in
-// the user's settings or in the instance's settings file:
+// the user's settings, and no instance settings file at all (start's --settings):
 //   - channelsEnabled and allowedChannelPlugins, which let the plugin's channel start with no dialog;
 //   - the plugin's options (the relay, how the key is read, the owner's keys, the allowlist file, unattended on);
-//   - permissions: the Buzz tools allowed, and the one workspace folder.
-// Any other agent keeps the older way (setup.mjs writes those options to the user's settings), and the image's own copy of this file holds only the first of the three.
+//   - permissions: the Buzz tools allowed, and the one workspace folder;
+//   - unattended mode's three settings (permissions.denyInsteadOfPrompting, skillOverrides for the auto-mode setup offer, switchModelsOnFlag), so that start passes no --settings and no hook denies a dialog.
+// Any other agent keeps the older way (setup.mjs writes those options to the user's settings), and the image's own copy of this file holds only the first of them.
 //
 //   gp managed show      what is installed, what is asked for, and whether they are the same
 //   gp managed install   the root helper's: checks the candidate the agent wrote (/data/.gp/managed/10-gp-baseline.json) and puts it in place, or leaves the file as it was
@@ -54,8 +55,13 @@ const OPTION_RULES = {
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const sameList = (a, b) => Array.isArray(a) && a.length === b.length && b.every((x) => a.includes(x)) && new Set(a).size === a.length;
 
-/** The baseline for these plugin options: the static part, the options, and the permissions block. `denyInsteadOfPrompting` is the unattended hook's replacement and is set by the caller that has the Claude Code to read it. */
-export function baseline(options, { denyInsteadOfPrompting = false } = {}) {
+/**
+ * The baseline for these plugin options: the static part, the options, the permissions block, and what unattended mode needs (the plugin option unattended is "on" in every baseline):
+ * `permissions.denyInsteadOfPrompting` (Claude Code 2.1.319: a call that would wait at a permission prompt is denied, and the turn goes on), which replaces the PermissionRequest hook that did so;
+ * `skillOverrides["auto-mode-setup"]` off (Claude Code offers to teach auto mode about the environment in a dialog of its own, which the key does not cover) and `switchModelsOnFlag` (a safeguard flag
+ * switches the model with no question first, the other dialog it does not cover).
+ */
+export function baseline(options) {
   return {
     channelsEnabled: true,
     allowedChannelPlugins: CHANNEL_PLUGINS.map((p) => ({ ...p })),
@@ -63,8 +69,10 @@ export function baseline(options, { denyInsteadOfPrompting = false } = {}) {
     permissions: {
       allow: [...BUZZ_TOOLS],
       additionalDirectories: [ROOT],
-      ...(denyInsteadOfPrompting ? { denyInsteadOfPrompting: true } : {}),
+      denyInsteadOfPrompting: true,
     },
+    skillOverrides: { "auto-mode-setup": "off" },
+    switchModelsOnFlag: true,
   };
 }
 
@@ -72,7 +80,9 @@ export function baseline(options, { denyInsteadOfPrompting = false } = {}) {
 export function checkBaseline(v) {
   const bad = [];
   if (!isObject(v)) return ["not a JSON object"];
-  for (const k of Object.keys(v)) if (!["channelsEnabled", "allowedChannelPlugins", "pluginConfigs", "permissions"].includes(k)) bad.push(`key ${k} is not allowed`);
+  for (const k of Object.keys(v)) if (!["channelsEnabled", "allowedChannelPlugins", "pluginConfigs", "permissions", "skillOverrides", "switchModelsOnFlag"].includes(k)) bad.push(`key ${k} is not allowed`);
+  if (JSON.stringify(v.skillOverrides) !== JSON.stringify({ "auto-mode-setup": "off" })) bad.push("skillOverrides must switch the auto-mode-setup skill off, and nothing else");
+  if (v.switchModelsOnFlag !== true) bad.push("switchModelsOnFlag must be true");
   if (v.channelsEnabled !== true) bad.push("channelsEnabled must be true");
   if (JSON.stringify(v.allowedChannelPlugins) !== JSON.stringify(CHANNEL_PLUGINS)) bad.push("allowedChannelPlugins is not GHOST Protocol's plugin alone");
   const pc = v.pluginConfigs;
@@ -92,7 +102,7 @@ export function checkBaseline(v) {
     for (const k of Object.keys(p)) if (!["allow", "additionalDirectories", "denyInsteadOfPrompting"].includes(k)) bad.push(`permissions.${k} is not allowed`);
     if (!sameList(p.allow, BUZZ_TOOLS)) bad.push("permissions.allow is not the two Buzz tools alone");
     if (!sameList(p.additionalDirectories, [ROOT])) bad.push("permissions.additionalDirectories is not the workspace alone");
-    if ("denyInsteadOfPrompting" in p && p.denyInsteadOfPrompting !== true) bad.push("permissions.denyInsteadOfPrompting must be true when present");
+    if (p.denyInsteadOfPrompting !== true) bad.push("permissions.denyInsteadOfPrompting must be true");
   }
   return bad;
 }
@@ -114,8 +124,8 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
  * The agent's side, first half: checks the baseline for these options and writes it as the candidate. { state: "unchanged", want } when the installed file is already these bytes
  * (nothing is written), { state: "staged", want } when the candidate was written. A baseline that fails its own check is a GpError: the agent's setup is wrong, and nothing is written.
  */
-export function stage(options, { env = process.env, extra = {} } = {}) {
-  const obj = baseline(options, extra);
+export function stage(options, { env = process.env } = {}) {
+  const obj = baseline(options);
   const bad = checkBaseline(obj);
   if (bad.length) throw new GpError("managed-baseline", `the managed baseline fails its own check: ${bad.join("; ")}`);
   const text = textOf(obj);

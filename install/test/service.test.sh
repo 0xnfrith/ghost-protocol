@@ -1273,9 +1273,9 @@ check "start, no pane pid from tmux: no pane-pid left, said" \
 #    Names start itself inherited (run by hand from inside a session) do not
 #    reach the server either.
 setup; echo 99999901 >"$T/state/tmux.pane-pid"
-start_env GP_INSTANCE_NAME=other GP_UNATTENDED=1 GP_FRESH_DETACHED=1 "$START" --root \~/work --name inst >"$OUT" 2>&1; RC=$?
+start_env GP_INSTANCE_NAME=other GP_FRESH_DETACHED=1 "$START" --root \~/work --name inst >"$OUT" 2>&1; RC=$?
 check "start, run with the names already set: none in the server's environment" \
-    sh -c "! grep -qxE 'env (GP_INSTANCE_NAME|GP_UNATTENDED) set' '$T/state/calls' && [ \"\$(cat '$T/state/tmux.pane-env')\" = 'GP_INSTANCE_NAME=inst' ]"
+    sh -c "! grep -qxE 'env GP_INSTANCE_NAME set' '$T/state/calls' && [ \"\$(cat '$T/state/tmux.pane-env')\" = 'GP_INSTANCE_NAME=inst' ]"
 
 # ---------------------------------------------------------------- unattended mode
 
@@ -1292,15 +1292,21 @@ s = json.load(open(sys.argv[1]))
 s["pluginConfigs"] = {sys.argv[2]: {"options": {"unattended": sys.argv[3]}}}
 json.dump(s, open(sys.argv[1], "w"))' "$MANAGED_F" "$PLUGIN" "$1"
 }
+claude_says() {   # what `claude --version` prints on this machine (the stub reads it); nothing at all: it prints nothing and fails
+    if [ -n "$1" ]; then printf '%s\n' "$1" >"$T/state/claude.version"; else rm -f "$T/state/claude.version"; fi
+}
 unattended_world() {   # [option value]
     setup
-    printf '{"statusLine": {"padding": 1}, "skillOverrides": {"other-skill": "on"}, "switchModelsOnFlag": false, "pluginConfigs": {"%s": {"options": {"unattended": "%s"}}}}\n' \
+    claude_says "2.1.319 (Claude Code)"
+    printf '{"statusLine": {"padding": 1}, "permissions": {"allow": ["Read"]}, "skillOverrides": {"other-skill": "on"}, "switchModelsOnFlag": false, "pluginConfigs": {"%s": {"options": {"unattended": "%s"}}}}\n' \
         "$PLUGIN" "${1-on}" >"$H/.config/ghost-protocol/inst.json"
     cp "$H/.config/ghost-protocol/inst.json" "$T/settings.before"
 }
 
-# 21. On: --permission-mode auto, the settings copy with its two settings,
-#     GP_UNATTENDED for the deny hook; the instance's own file untouched.
+# 21. On, with a claude of 2.1.319 or later: --permission-mode auto, the settings copy with its three settings (a
+#     call that would wait at a permission prompt is denied, the auto-mode-setup
+#     offer is off, a safeguard flag switches the model); the instance's own file
+#     untouched, and no GP_UNATTENDED: Claude Code denies the dialog itself, the hook is not asked.
 unattended_world on
 run_start --dry-run
 check "unattended, dry run: ready" rc_is 0
@@ -1318,8 +1324,11 @@ check "unattended: the copy lets a safeguard flag switch the model (switchModels
 check "unattended: the copy keeps the rest (status line, plugin options)" \
     sh -c "[ '$(json_at "$T/state/tmux.settings" statusLine padding)' = 1 ] && [ '$(json_at "$T/state/tmux.settings" pluginConfigs "$PLUGIN" options unattended)' = '\"on\"' ]"
 check "unattended: the copy is readable by its owner only" [ "$(stat -c %a "$STATE_DIR/settings.json" 2>/dev/null || stat -f %Lp "$STATE_DIR/settings.json")" = 600 ]
-check "unattended: GP_UNATTENDED reaches claude alone (the deny hook), not the server" \
-    sh -c "grep -qx 'tmux pane-env GP_UNATTENDED set' '$T/state/calls' && grep -qx 'GP_UNATTENDED=1' '$T/state/tmux.pane-env' && ! grep -qx 'env GP_UNATTENDED set' '$T/state/calls'"
+check "unattended: the copy denies a call that would wait at a permission prompt (permissions.denyInsteadOfPrompting)" \
+    [ "$(json_at "$T/state/tmux.settings" permissions denyInsteadOfPrompting)" = true ]
+check "unattended: the copy keeps the instance's other permissions" [ "$(json_at "$T/state/tmux.settings" permissions allow)" = '["Read"]' ]
+check "unattended: no GP_UNATTENDED for a claude that has the key, for claude or for the server (the hook is not asked)" \
+    sh -c "! grep -q 'GP_UNATTENDED' '$T/state/calls' && ! grep -q 'GP_UNATTENDED' '$T/state/tmux.pane-env'"
 check "unattended: the status line is told the copy" grep -qx 'env GP_CLAUDE_SETTINGS set' "$T/state/calls"
 check "unattended: the instance's settings file is unchanged" cmp -s "$T/settings.before" "$H/.config/ghost-protocol/inst.json"
 #    A resume passes the mode too (a resumed session would restore its own).
@@ -1400,9 +1409,128 @@ run_start
 check "unattended, the copy cannot be written: refused, the fresh request put back" \
     sh -c "[ $RC = 1 ] && grep -q 'could not write $STATE_DIR/settings.json' '$OUT' && [ -f '$STATE_DIR/fresh' ] && ! grep -q 'tmux new-session' '$T/state/calls'"
 
-# 22. --test in unattended mode: the copy carries the two settings, the mode is
-#     passed, GP_UNATTENDED is set, and GP_INSTANCE_NAME never is.
+# 21b. Managed settings that carry all three of unattended mode's settings (an agent with the managed
+#      baseline, docker/gp/managed.mjs): start makes no copy and passes none for them; with only some of the
+#      three, or from a file that is not the managed settings, it makes the copy as before.
+managed_keys() {   # which of the three the managed file carries: deny, skill, switch (words, any of them)
+    t_env python3 -I -c 'import json,sys
+s = json.load(open(sys.argv[1]))
+w = sys.argv[2:]
+if "deny" in w: s["permissions"] = {"denyInsteadOfPrompting": True}
+if "skill" in w: s["skillOverrides"] = {"auto-mode-setup": "off"}
+if "switch" in w: s["switchModelsOnFlag"] = True
+json.dump(s, open(sys.argv[1], "w"))' "$MANAGED_F" "$@"
+}
+unattended_world on
+managed_keys deny skill switch
+run_start
+check "managed carries all three: unattended mode on (--permission-mode auto)" [ "$(arg_after --permission-mode)" = auto ]
+check "managed carries all three: the instance's own file is what --settings names, not a copy" [ "$(arg_after --settings)" = "$H/.config/ghost-protocol/inst.json" ]
+check "managed carries all three: no copy is written" [ ! -e "$STATE_DIR/settings.json" ]
+check "managed carries all three: no GP_UNATTENDED" sh -c "! grep -q 'GP_UNATTENDED' '$T/state/calls'"
+unattended_world on
+managed_keys deny skill switch
+rm -f "$H/.config/ghost-protocol/inst.json"
+start_env GP_SETTINGS="$H/.config/ghost-protocol/none.json" "$START" --root \~/work --name inst >"$OUT" 2>&1; RC=$?
+check "managed carries all three and there is no instance file: no --settings at all" sh -c "! grep -q -- --settings '$T/state/tmux.args' && [ ! -e '$STATE_DIR/settings.json' ]"
+unattended_world on
+managed_keys deny skill switch
+run_start --dry-run
+check "managed carries all three, dry run: says no copy is made" out_has 'managed settings deny a permission dialog instead of waiting at it'
+check "managed carries all three, dry run: no settings copy named" sh -c "! grep -q 'gets the settings copy' '$OUT'"
+for some in "deny skill" "deny switch" "skill switch" "deny" "skill" "switch"; do
+    unattended_world on
+    # shellcheck disable=SC2086 # the words are the keys
+    managed_keys $some
+    run_start
+    check "managed carries only [$some]: the copy is made as before, with all three" \
+        sh -c "[ '$(arg_after --settings)' = '$STATE_DIR/settings.json' ] && [ '$(json_at "$T/state/tmux.settings" permissions denyInsteadOfPrompting)' = true ] && [ '$(json_at "$T/state/tmux.settings" switchModelsOnFlag)' = true ]"
+done
+#    Not for an attended instance: the keys in managed settings change nothing for unattended off.
+unattended_world off
+managed_keys deny skill switch
+run_start
+check "managed carries all three, unattended off: no mode, the instance's own file" sh -c "! grep -q -- --permission-mode '$T/state/tmux.args' && [ '$(arg_after --settings)' = '$H/.config/ghost-protocol/inst.json' ]"
+#    A drop-in has them as the file would.
+unattended_world on
+mkdir -p "$T/managed-settings.d"
+printf '{"permissions": {"denyInsteadOfPrompting": true}, "skillOverrides": {"auto-mode-setup": "off"}, "switchModelsOnFlag": true}\n' >"$T/managed-settings.d/10-gp-baseline.json"
+run_start
+check "the three in a managed drop-in: no copy" sh -c "[ ! -e '$STATE_DIR/settings.json' ] && [ '$(arg_after --settings)' = '$H/.config/ghost-protocol/inst.json' ]"
+rm -rf "$T/managed-settings.d"
+
+# 21c. The version of claude decides who denies the dialogs. Claude Code's own key is in 2.1.319 and later; an older
+#      claude ignores it, and with the hook gone nothing would deny a dialog, which would wait for ever. So for a claude
+#      older than 2.1.319, or one whose version cannot be read, start keeps the permission hook (GP_UNATTENDED=1 for
+#      claude alone) and the settings copy without the key, as it was before the key; from 2.1.319 it is the key and no hook.
+for v in "2.1.314 (Claude Code)" "2.1.318 (Claude Code)" "2.0.999 (Claude Code)" "1.9.99" "2.1.31"; do
+    unattended_world on; claude_says "$v"
+    run_start
+    check "claude $v: --permission-mode auto, and the copy is what --settings names" sh -c "[ '$(arg_after --permission-mode)' = auto ] && [ '$(arg_after --settings)' = '$STATE_DIR/settings.json' ]"
+    check "claude $v: the permission hook denies: GP_UNATTENDED=1 reaches claude alone, not the server" \
+        sh -c "grep -qx 'tmux pane-env GP_UNATTENDED set' '$T/state/calls' && grep -qx 'GP_UNATTENDED=1' '$T/state/tmux.pane-env' && ! grep -qx 'env GP_UNATTENDED set' '$T/state/calls'"
+    check "claude $v: the copy has no permissions.denyInsteadOfPrompting, and the other two settings" \
+        sh -c "! grep -q denyInsteadOfPrompting '$T/state/tmux.settings' && [ '$(json_at "$T/state/tmux.settings" skillOverrides auto-mode-setup)' = '\"off\"' ] && [ '$(json_at "$T/state/tmux.settings" switchModelsOnFlag)' = true ]"
+    check "claude $v: the copy keeps the instance's other permissions" [ "$(json_at "$T/state/tmux.settings" permissions allow)" = '["Read"]' ]
+done
+for v in "2.1.319 (Claude Code)" "2.1.320 (Claude Code)" "2.2.0 (Claude Code)" "3.0.0 (Claude Code)" "2.1.1000 (Claude Code)" "10.0.0"; do
+    unattended_world on; claude_says "$v"
+    run_start
+    check "claude $v: the key, and no hook: the copy denies instead of prompting, no GP_UNATTENDED anywhere" \
+        sh -c "[ '$(json_at "$T/state/tmux.settings" permissions denyInsteadOfPrompting)' = true ] && ! grep -q 'GP_UNATTENDED' '$T/state/calls' && ! grep -q 'GP_UNATTENDED' '$T/state/tmux.pane-env'"
+done
+#    A version that cannot be read fails safe: the hook. No such file (the stub prints nothing and fails), an empty one, words.
+unattended_world on; claude_says ""
+run_start
+check "claude's version unreadable (prints nothing): the permission hook, and a copy without the key" \
+    sh -c "grep -qx 'GP_UNATTENDED=1' '$T/state/tmux.pane-env' && [ '$(arg_after --settings)' = '$STATE_DIR/settings.json' ] && ! grep -q denyInsteadOfPrompting '$STATE_DIR/settings.json'"
+for v in "" "Claude Code" "unknown" "v2.1.319" "2.1" "2.1.x"; do
+    unattended_world on; : >"$T/state/claude.version"; [ -z "$v" ] || claude_says "$v"
+    run_start
+    check "claude's version reads '$v': the permission hook, and a copy without the key" \
+        sh -c "grep -qx 'GP_UNATTENDED=1' '$T/state/tmux.pane-env' && ! grep -q denyInsteadOfPrompting '$STATE_DIR/settings.json'"
+done
+#    The managed baseline does not change that: with a claude that lacks the key the copy and the hook stay, whatever the managed settings carry.
+unattended_world on; claude_says "2.1.314 (Claude Code)"
+managed_keys deny skill switch
+run_start
+check "claude 2.1.314 with all three in the managed settings: the copy and the hook all the same" \
+    sh -c "[ '$(arg_after --settings)' = '$STATE_DIR/settings.json' ] && grep -qx 'GP_UNATTENDED=1' '$T/state/tmux.pane-env'"
+unattended_world on; claude_says "2.1.314 (Claude Code)"
+managed_keys deny skill switch
+run_start --dry-run
+check "claude 2.1.314, dry run: the note says why the hook is kept" out_has 'claude 2.1.314 \(Claude Code\) is older than 2.1.319|older than 2.1.319'
+check "claude 2.1.314, dry run: GP_UNATTENDED=1 is named for claude" out_has 'GP_UNATTENDED=1, for claude alone'
+unattended_world on
+run_start --dry-run
+check "claude 2.1.319, dry run: no GP_UNATTENDED named" sh -c "! grep -q 'GP_UNATTENDED' '$OUT'"
+#    GP_CLAUDE, the second way in: the version is the one of the claude start runs, not the default path's.
+unattended_world on; claude_says "2.1.319 (Claude Code)"
+# shellcheck disable=SC2016 # the text is a script, written to a file
+printf '#!/bin/sh\n[ "${1:-}" = --version ] && { echo "2.1.314 (Claude Code)"; exit 0; }\nexec "%s" "$@"\n' "$H/.local/bin/claude" >"$T/old-claude"; chmod +x "$T/old-claude"
+start_env GP_CLAUDE="$T/old-claude" "$START" --root \~/work --name inst >"$OUT" 2>&1; RC=$?
+check "GP_CLAUDE names a claude of 2.1.314, the default path says 2.1.319: the permission hook, a copy without the key" \
+    sh -c "grep -qx 'GP_UNATTENDED=1' '$T/state/tmux.pane-env' && ! grep -q denyInsteadOfPrompting '$T/state/tmux.settings'"
+unattended_world on; claude_says "2.1.314 (Claude Code)"
+# shellcheck disable=SC2016 # the text is a script, written to a file
+printf '#!/bin/sh\n[ "${1:-}" = --version ] && { echo "2.1.319 (Claude Code)"; exit 0; }\nexec "%s" "$@"\n' "$H/.local/bin/claude" >"$T/new-claude"; chmod +x "$T/new-claude"
+start_env GP_CLAUDE="$T/new-claude" "$START" --root \~/work --name inst >"$OUT" 2>&1; RC=$?
+check "GP_CLAUDE names a claude of 2.1.319, the default path says 2.1.314: the key, no hook" \
+    sh -c "[ '$(json_at "$T/state/tmux.settings" permissions denyInsteadOfPrompting)' = true ] && ! grep -q 'GP_UNATTENDED' '$T/state/calls' && ! grep -q 'GP_UNATTENDED' '$T/state/tmux.pane-env'"
+unattended_world on; claude_says "2.1.314 (Claude Code)"
+# shellcheck disable=SC2016 # the text is a script, written to a file
+printf '#!/bin/sh\n[ "${1:-}" = --version ] && { echo "2.1.319 (Claude Code)"; exit 0; }\nexec "%s" "$@"\n' "$H/.local/bin/claude" >"$T/new-claude"; chmod +x "$T/new-claude"
+start_env GP_CLAUDE="$T/new-claude" "$START" --root \~/work --name inst --dry-run >"$OUT" 2>&1; RC=$?
+check "GP_CLAUDE, dry run: the version read is the named claude's, and no GP_UNATTENDED is named" sh -c "! grep -q 'GP_UNATTENDED' '$OUT' && grep -q 'claude 2.1.319' '$OUT'"
+#    An attended instance never runs claude --version for it.
+setup; claude_says "2.1.314 (Claude Code)"
+run_start
+check "attended: claude's version is not asked for" sh -c "! grep -qx 'claude --version 1' '$T/state/calls'"
+
+# 22. --test in unattended mode: the copy carries the three settings, the mode is
+#     passed, and GP_INSTANCE_NAME never is.
 test_world
+claude_says "2.1.319 (Claude Code)"
 printf '{"pluginConfigs": {"%s": {"options": {"unattended": "on", "buzz_relay_url": "https://relay.example.com"}}}}\n' "$PLUGIN" >"$H/.config/ghost-protocol/inst.json"
 screen "$NOTICE_NEW"
 run_test
@@ -1410,10 +1538,21 @@ check "test, unattended: passes" rc_is 0
 check "test, unattended: the test copy turns off the auto-mode-setup offer" [ "$(json_at "$T/state/tmux.settings" skillOverrides auto-mode-setup)" = '"off"' ]
 check "test, unattended: and switchModelsOnFlag" [ "$(json_at "$T/state/tmux.settings" switchModelsOnFlag)" = true ]
 check "test, unattended: --permission-mode auto" [ "$(arg_after --permission-mode)" = auto ]
-check "test, unattended: GP_UNATTENDED set" grep -qx 'env GP_UNATTENDED set' "$T/state/calls"
+check "test, unattended: the test copy denies a call that would wait at a permission prompt" [ "$(json_at "$T/state/tmux.settings" permissions denyInsteadOfPrompting)" = true ]
+check "test, unattended: no GP_UNATTENDED" sh -c "! grep -q 'GP_UNATTENDED' '$T/state/calls'"
 check "test: never GP_INSTANCE_NAME (the hooks leave the instance's state alone)" sh -c "! grep -q 'GP_INSTANCE_NAME' '$T/state/calls' && [ ! -s '$T/state/tmux.pane-env' ]"
 check "test: no pane-pid written" [ ! -e "$STATE_DIR/pane-pid" ]
 check "test, unattended: no copy in the state folder" [ ! -e "$STATE_DIR/settings.json" ]
+#    With a claude older than 2.1.319 the test copy has no key, and GP_UNATTENDED is set for the hook.
+test_world
+claude_says "2.1.314 (Claude Code)"
+printf '{"pluginConfigs": {"%s": {"options": {"unattended": "on", "buzz_relay_url": "https://relay.example.com"}}}}\n' "$PLUGIN" >"$H/.config/ghost-protocol/inst.json"
+screen "$NOTICE_NEW"
+run_test
+check "test, unattended, claude 2.1.314: passes" rc_is 0
+check "test, unattended, claude 2.1.314: the test copy has no key and the two other settings" \
+    sh -c "! grep -q denyInsteadOfPrompting '$T/state/tmux.settings' && [ '$(json_at "$T/state/tmux.settings" switchModelsOnFlag)' = true ]"
+check "test, unattended, claude 2.1.314: GP_UNATTENDED set (the hook)" grep -qx 'env GP_UNATTENDED set' "$T/state/calls"
 
 # ---------------------------------------------------------------- --fresh
 

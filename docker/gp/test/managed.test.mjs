@@ -35,13 +35,16 @@ const writeCandidate = (obj, text = M.textOf(obj)) => {
 test("the baseline for the agent's own options passes its check, and holds only the one plugin's options", () => {
   const b = M.baseline(options());
   assert.deepEqual(M.checkBaseline(b), []);
-  assert.deepEqual(Object.keys(b).sort(), ["allowedChannelPlugins", "channelsEnabled", "permissions", "pluginConfigs"]);
+  assert.deepEqual(Object.keys(b).sort(), ["allowedChannelPlugins", "channelsEnabled", "permissions", "pluginConfigs", "skillOverrides", "switchModelsOnFlag"]);
   assert.deepEqual(Object.keys(b.pluginConfigs), [PLUGIN_ID]);
   assert.deepEqual(b.permissions.additionalDirectories, [ROOT]);
   assert.deepEqual(b.permissions.allow, ["mcp__plugin_ghost-protocol_buzz", "mcp__plugin_ghost-protocol_buzz-channel"]);
   assert.deepEqual(b.allowedChannelPlugins, [{ marketplace: "ghost-protocol", plugin: "ghost-protocol" }]);
-  assert.equal(b.permissions.denyInsteadOfPrompting, undefined);
-  assert.deepEqual(M.checkBaseline(M.baseline(options(), { denyInsteadOfPrompting: true })), []);
+  // What unattended mode needs, so that no hook and no settings file of start's has to: a call that would wait at a prompt is denied (Claude Code 2.1.319), and the two dialogs that key does not cover are off.
+  assert.equal(b.permissions.denyInsteadOfPrompting, true);
+  assert.deepEqual(b.skillOverrides, { "auto-mode-setup": "off" });
+  assert.equal(b.switchModelsOnFlag, true);
+  assert.equal(M.baseline(options()).pluginConfigs[PLUGIN_ID].options.unattended, "on");
   // a desktop-bridge agent's options have a watched key and no key command
   const bridged = { ...options(), buzz_key_command: "", buzz_watch_pubkey: "cd".repeat(32) };
   assert.deepEqual(M.checkBaseline(M.baseline(bridged)), []);
@@ -74,6 +77,13 @@ const mutants = {
   "a default mode": (b) => ({ ...b, permissions: { ...b.permissions, defaultMode: "bypassPermissions" } }),
   "another folder": (b) => ({ ...b, permissions: { ...b.permissions, additionalDirectories: [ROOT, "/"] } }),
   "denyInsteadOfPrompting false": (b) => ({ ...b, permissions: { ...b.permissions, denyInsteadOfPrompting: false } }),
+  "denyInsteadOfPrompting missing": (b) => ({ ...b, permissions: { allow: b.permissions.allow, additionalDirectories: b.permissions.additionalDirectories } }),
+  "switchModelsOnFlag false": (b) => ({ ...b, switchModelsOnFlag: false }),
+  "switchModelsOnFlag missing": (b) => { const { switchModelsOnFlag: _x, ...rest } = b; return rest; },
+  "skillOverrides missing": (b) => { const { skillOverrides: _x, ...rest } = b; return rest; },
+  "the auto-mode-setup skill on": (b) => ({ ...b, skillOverrides: { "auto-mode-setup": "on" } }),
+  "another skill hidden": (b) => ({ ...b, skillOverrides: { "auto-mode-setup": "off", "skill-creator": "off" } }),
+  "skillOverrides that is a list": (b) => ({ ...b, skillOverrides: ["auto-mode-setup"] }),
   "an array, not an object": () => [],
   "null": () => null,
 };
@@ -221,7 +231,11 @@ test("setup on a box with the baseline: the options and the Buzz allow are in th
   assert.equal(user.pluginConfigs, undefined, "the options are in the user's settings too");
   assert.equal(user.permissions?.allow, undefined, "the Buzz allow is in the user's settings too");
   assert.ok(!(user.permissions?.additionalDirectories ?? []).includes(join(ROOT, "repos")), "the layout step added the folders to the user's settings");
-  assert.deepEqual(readJson(L.settings), {}, "the instance's settings file carries the options too");
+  assert.ok(!existsSync(L.settings), "the instance's settings file is made: start would pass it as --settings");
+  // one a start before the baseline made is taken away: it holds the options, and start would pass it
+  writeJson(L.settings, { pluginConfigs: { [PLUGIN_ID]: { options: { unattended: "on" } } } });
+  assert.equal(setup({ GP_MANAGED_BASELINE: "1" }), "ok");
+  assert.ok(!existsSync(L.settings), "an instance's settings file from before the baseline is still there");
 });
 
 test("setup on any other box is as before: the options are in the user's settings and the instance's file, and no candidate is written", () => {

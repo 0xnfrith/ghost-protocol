@@ -18,7 +18,7 @@
 //   GP_RELAY_KEY (the agent's secret key), BUZZ_RELAY_URL, BUZZ_ALLOWED_PUBKEYS
 //   (its first key is the owner, the others go in the allowlist file), BUZZ_AUTH_TAG, CLAUDE_CODE_OAUTH_TOKEN, GP_NAME.
 // Prints one line, "ok", or "error <reason>", and never a secret.
-import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 import { dirname, join } from "node:path";
@@ -344,8 +344,10 @@ export function setup(env = process.env) {
   if (defaults.seen) writeJson(L.claudeDefaults, defaults.seen);
   if (defaults.set.includes("model")) note(`Claude Code's model set to ${CLAUDE_DEFAULTS.model} (the owner had set none)`);
   if (defaults.set.includes("effort")) note(`Claude Code's effort for ${CLAUDE_DEFAULTS.model} set to ${CLAUDE_DEFAULTS.effort} (the owner had set none)`);
-  // The instance's settings file (start's --settings) carries the same options for start's own reads; with the managed baseline they are there and nowhere else.
-  writeJson(L.settings, managed ? {} : { pluginConfigs: { [PLUGIN_ID]: { options: opts } } });
+  // The instance's settings file (start's --settings) carries the same options for start's own reads, and unattended mode's settings are made from it; with the managed baseline all of them are there and nowhere
+  // else, and the file is not made (one an earlier start made is taken away: start passes no --settings then).
+  if (managed) rmSync(L.settings, { force: true });
+  else writeJson(L.settings, { pluginConfigs: { [PLUGIN_ID]: { options: opts } } });
   if (managed) {
     // The candidate is written here; the wait for the root helper is the entrypoint run's, below, so that setup stays synchronous.
     staged = stageBaseline(opts);
