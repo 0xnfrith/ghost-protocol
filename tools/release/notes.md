@@ -1,3 +1,5 @@
-# v0.23.12
+# v0.23.13
 
-- hosted: the profile tool's server is named by a setting, and Trend Tracker's tools follow the config
+- hosted: the agent's notes come as a prompt's additional context, not as keys typed into its terminal
+- evals: every agent signs in by workload identity federation, never a plan token
+- docker: the entrypoint's plugin commands run with the federation sign-in hidden
