@@ -143,10 +143,10 @@ jobs:
         env:
           GP_EVAL_OFF: ${{ vars.GP_EVAL_OFF }}
           GP_EVAL_BOAT_KEY: ${{ secrets.GP_EVAL_BOAT_KEY }}
-          # The agent under test signs in to Claude by workload identity federation: the Console's rule gp-evals-ci (it trusts this repository's
-          # GitHub OIDC tokens, for the workspace gp-evals alone) and the organization. Ids, not secrets; the credential is the job's ID token.
-          GP_EVAL_FEDERATION_RULE_ID: fdrl_01ACVEGHeQmJhQs9ANKSJruQ
-          GP_EVAL_FEDERATION_ORG_ID: 31ee0243-a9f0-4219-938f-b984fdfddf23
+          # The agent under test signs in to Claude by workload identity federation: the federation rule and the organization it is made in, two
+          # repository variables (ids, not secrets; the credential is the job's ID token, and the ids are not written here).
+          GP_EVAL_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          GP_EVAL_FEDERATION_ORG_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           # The commit under test, and its pull request when there is one (for the eval's ledger).
           GP_EVAL_REF: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           GP_EVAL_PR: ${{ github.event.pull_request.number }}
