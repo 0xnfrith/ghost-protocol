@@ -112,15 +112,30 @@ profile_pid=$!
 
 # The plugin, from the image's own checkout (a directory marketplace). A new
 # image tag brings a new checkout; the refresh picks it up.
-if ! claude plugin marketplace list 2>/dev/null | grep -q ghost-protocol; then
-    claude plugin marketplace add "$GP_ROOT" >/dev/null
+#
+# These commands need no Anthropic account, but each of them trades the token of
+# a workload identity federation sign-in when it can see one (its variables, or
+# its profile in Claude Code's Anthropic configuration directory), and a token is
+# good for one exchange: the four of them at a start would use up the one that
+# the agent's own claude is about to need, and it would be refused. So they run
+# with that sign-in hidden: the variables that name it unset, and the
+# configuration directory an empty one (it holds profiles; the plugins are in
+# ~/.claude, which they still see).
+plugin_dir=$(mktemp -d)
+plugin_cmd() {
+    env -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_IDENTITY_TOKEN_FILE \
+        -u ANTHROPIC_IDENTITY_TOKEN -u ANTHROPIC_PROFILE ANTHROPIC_CONFIG_DIR="$plugin_dir" claude plugin "$@"
+}
+if ! plugin_cmd marketplace list 2>/dev/null | grep -q ghost-protocol; then
+    plugin_cmd marketplace add "$GP_ROOT" >/dev/null
 fi
-if claude plugin list 2>/dev/null | grep -q "$PLUGIN"; then
-    claude plugin marketplace update ghost-protocol >/dev/null 2>&1 || true
-    claude plugin update "$PLUGIN" >/dev/null 2>&1 || true
+if plugin_cmd list 2>/dev/null | grep -q "$PLUGIN"; then
+    plugin_cmd marketplace update ghost-protocol >/dev/null 2>&1 || true
+    plugin_cmd update "$PLUGIN" >/dev/null 2>&1 || true
 else
-    claude plugin install "$PLUGIN" >/dev/null
+    plugin_cmd install "$PLUGIN" >/dev/null
 fi
+rm -rf "$plugin_dir"
 
 # A Claude sign-in: a setup token (gp claude token), Claude Code's own
 # sign-in (gp claude login), or a workload identity federation sign-in. Until

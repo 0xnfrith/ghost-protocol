@@ -20,8 +20,10 @@ containers=()
 images=()
 fails=0
 
+stub_pid=""
 cleanup() {
     local c v
+    [ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null || true
     for c in "${containers[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
     if [ "${GP_TEST_KEEP:-}" != 1 ]; then
         for c in "${images[@]}"; do docker image rm -f "$c" >/dev/null 2>&1 || true; done
@@ -289,6 +291,106 @@ for _ in $(seq 1 60); do docker logs "$c" 2>&1 | grep -q 'start: starting claude
 check "a federation profile in the volume is a sign-in: the agent goes on" sh -c "docker logs '$c' 2>&1 | grep -q 'start: starting claude'"
 check "gp claude status says active for the profile" test "$(docker exec "$c" gp claude status)" = "$(printf 'GP_INTERFACE=1\nGP_CLAUDE=active')"
 docker rm -f "$c" >/dev/null
+
+# The plugin commands of the entrypoint (plugin marketplace list, list, marketplace update, update) need no account, but each trades the token of a
+# federation sign-in it can see, and the token is good for one exchange at Anthropic. So they run with that sign-in hidden (plugin_cmd), and the first
+# exchange of an agent's start, the one that wins, is its own claude's.
+#
+# 1. Still their job, in the image: a throwaway marketplace, a plugin installed from it, a newer version in the marketplace; plugin_cmd (taken out of the
+#    entrypoint as it is) lists the same plugin and updates it.
+volume plug
+# shellcheck disable=SC2016 # it is the container's script, not ours to expand
+plugin_job='set -e; M=/tmp/mkt; mkdir -p $M/.claude-plugin $M/plug/.claude-plugin
+printf "%s" "{\"name\":\"mkt\",\"owner\":{\"name\":\"x\"},\"plugins\":[{\"name\":\"plug\",\"source\":\"./plug\",\"description\":\"d\",\"version\":\"1.0.0\"}]}" >$M/.claude-plugin/marketplace.json
+printf "%s" "{\"name\":\"plug\",\"version\":\"1.0.0\",\"description\":\"d\"}" >$M/plug/.claude-plugin/plugin.json
+plugin_dir=$(mktemp -d); eval "$(cat /tmp/plugin_cmd)"
+plugin_cmd marketplace add $M >/dev/null; plugin_cmd install plug@mkt >/dev/null
+echo "before: $(plugin_cmd list | grep -c "plug@mkt") $(plugin_cmd list | grep Version)"
+sed -i "s/1.0.0/1.1.0/" $M/.claude-plugin/marketplace.json $M/plug/.claude-plugin/plugin.json
+plugin_cmd marketplace update mkt >/dev/null; plugin_cmd update plug@mkt >/dev/null
+echo "after: $(plugin_cmd list | grep -c "plug@mkt") $(plugin_cmd list | grep Version)"'
+out="$(sed -n '/^plugin_cmd() {/,/^}/p' docker/entrypoint.sh | docker run --rm -i -u node -v "$v:/data" -e ANTHROPIC_FEDERATION_RULE_ID=fdrl_0000000000000000000000 \
+    -e ANTHROPIC_ORGANIZATION_ID=00000000-0000-0000-0000-000000000000 -e ANTHROPIC_IDENTITY_TOKEN_FILE=/run/not-a-token --entrypoint bash "$IMAGE" \
+    -c 'cat >/tmp/plugin_cmd; '"$plugin_job" 2>&1)" || true
+check "the plugin commands, with the sign-in hidden, list the installed plugin" grep -qx 'before: 1 *Version: 1.0.0' <<<"$out"
+check "... and update it to the newer version of its marketplace" grep -qx 'after: 1 *Version: 1.1.0' <<<"$out"
+# 2. No exchange, and the first one is the agent's own claude's: a stand-in for Anthropic's token endpoint on this machine, which takes a token once
+#    (by its jti) and refuses it after, and a federation profile in the volume that names it as its base_url, present when the agent starts.
+if [ "$(uname -s)" != Linux ]; then
+    echo "note  the plugin commands' exchanges were not counted: the stand-in endpoint needs the container on the host's network (Linux)"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "note  python3 is not installed: the plugin commands' exchanges were not counted"
+else
+    stub_dir="$(mktemp -d)"
+    cat >"$stub_dir/stub.py" <<'PY'
+import base64, http.server, json, sys, time
+seen = set()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("content-length") or 0)
+        body = self.rfile.read(n) if n else b""
+        status = 401
+        if self.path.startswith("/v1/oauth/token"):
+            try:
+                p = json.loads(body)["assertion"].split(".")[1]
+                jti = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["jti"]
+                if jti not in seen:
+                    seen.add(jti)
+                    status = 200
+            except Exception:
+                pass
+        ua = (self.headers.get("user-agent") or "?").split("(")[-1].rstrip(")").split(",")[-1].strip()
+        with open(sys.argv[1] + "/exchanges", "a") as f:
+            f.write("%.2f %s %s\n" % (time.time(), status, ua))
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.end_headers()
+        if status == 200:
+            self.wfile.write(b'{"access_token":"sk-ant-oat01-stubstubstubstubstubstubstub","token_type":"Bearer","expires_in":600,"scope":"workspace:developer"}')
+        else:
+            self.wfile.write(b'{"type":"error","error":{"type":"authentication_error","message":"Authentication failed"}}')
+    do_GET = do_POST
+    def log_message(self, *a):
+        pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1] + "/port", "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+    : >"$stub_dir/exchanges"
+    python3 -I "$stub_dir/stub.py" "$stub_dir" &
+    stub_pid=$!
+    for _ in $(seq 1 50); do [ -s "$stub_dir/port" ] && break; sleep 0.1; done
+    b64u() { base64 | tr -d '\n=' | tr '+/' '-_'; }
+    jwt="$(printf '{"alg":"RS256","kid":"k1"}' | b64u).$(printf '{"sub":"repo:o/r","jti":"j-%s","exp":4102444800,"iat":1}' "$run_id" | b64u).c2lnbmF0dXJlLWJ5dGVz"
+    volume xch
+    docker run --rm -u node -v "$v:/data" -e JWT="$jwt" -e PORT="$(cat "$stub_dir/port")" --entrypoint sh "$IMAGE" -c \
+        'mkdir -p /data/.config/anthropic/configs && printf "%s" "$JWT" >/data/.config/anthropic/token && printf "%s\n" "{\"version\":\"1.0\",\"authentication\":{\"type\":\"oidc_federation\",\"federation_rule_id\":\"fdrl_0000000000000000000000\",\"identity_token\":{\"source\":\"file\",\"path\":\"/data/.config/anthropic/token\"}},\"organization_id\":\"00000000-0000-0000-0000-000000000000\",\"base_url\":\"http://127.0.0.1:$PORT\"}" >/data/.config/anthropic/configs/default.json'
+    docker run -d --name "$run_id-xch" --network host -v "$v:/data" -e GP_RELAY_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+        -e BUZZ_RELAY_URL=ws://127.0.0.1:9 -e BUZZ_ALLOWED_PUBKEYS="$(printf '%064d' 0 | tr 0 a)" "$IMAGE" >/dev/null
+    for _ in $(seq 1 60); do grep -q ' 200 ' "$stub_dir/exchanges" && break; sleep 2; done
+    sleep 3
+    check "an agent that starts with a federation profile makes no exchange from its plugin commands (no sdk-cli)" test "$(grep -c ' sdk-cli$' "$stub_dir/exchanges")" = 0
+    check "the first exchange of its start is taken, and it is its own claude's (cli)" grep -qm1 ' 200 cli$' <(head -n 1 "$stub_dir/exchanges")
+    docker rm -f "$run_id-xch" >/dev/null 2>&1 || true
+    # 3. The race of a sign-in that lands while the plugin commands run (what an installed agent gets: the harness writes the profile a second after the
+    #    start). Its own claude's exchange is the first one taken, and no plugin command made one.
+    before=$(wc -l <"$stub_dir/exchanges")
+    jwt2="$(printf '{"alg":"RS256","kid":"k1"}' | b64u).$(printf '{"sub":"repo:o/r","jti":"j2-%s","exp":4102444800,"iat":1}' "$run_id" | b64u).c2lnbmF0dXJlLWJ5dGVz"
+    volume xch2
+    docker run -d --name "$run_id-xch2" --network host -v "$v:/data" -e GP_RELAY_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+        -e BUZZ_RELAY_URL=ws://127.0.0.1:9 -e BUZZ_ALLOWED_PUBKEYS="$(printf '%064d' 0 | tr 0 a)" "$IMAGE" >/dev/null
+    sleep 1
+    docker exec -i -u node -e JWT="$jwt2" -e PORT="$(cat "$stub_dir/port")" "$run_id-xch2" sh -c \
+        'mkdir -p /data/.config/anthropic/configs && printf "%s" "$JWT" >/data/.config/anthropic/token && printf "%s\n" "{\"version\":\"1.0\",\"authentication\":{\"type\":\"oidc_federation\",\"federation_rule_id\":\"fdrl_0000000000000000000000\",\"identity_token\":{\"source\":\"file\",\"path\":\"/data/.config/anthropic/token\"}},\"organization_id\":\"00000000-0000-0000-0000-000000000000\",\"base_url\":\"http://127.0.0.1:$PORT\"}" >/data/.config/anthropic/configs/default.json'
+    for _ in $(seq 1 60); do tail -n +$((before + 1)) "$stub_dir/exchanges" | grep -q ' 200 ' && break; sleep 2; done
+    sleep 3
+    check "a profile written a second after the start: no plugin command exchanges it (no sdk-cli)" test "$(tail -n +$((before + 1)) "$stub_dir/exchanges" | grep -c ' sdk-cli$')" = 0
+    check "... and the first exchange taken is its own claude's (cli)" grep -qm1 ' 200 cli$' <(tail -n +$((before + 1)) "$stub_dir/exchanges" | head -n 1)
+    docker rm -f "$run_id-xch2" >/dev/null 2>&1 || true
+    kill "$stub_pid" 2>/dev/null || true
+    stub_pid=""
+    rm -rf "$stub_dir"
+fi
 
 # The install with no terminal: get.sh, with the image already here.
 name="Get Test $run_id"
