@@ -103,6 +103,10 @@ def review(login, state="APPROVED", commit=HEAD, at=T0, id=60):
     return {"id": id, "user": {"login": login}, "state": state, "commit_id": commit, "submitted_at": at}
 
 
+# The reviewer App's login, as MERGE_REVIEWER_LOGINS lists it. In no-approval mode too, a pull request is armed only once it has approved the head.
+REVIEWER = "reviewer-bot[bot]"
+
+
 def rules(approvals=1, dismiss=True, last_push=True, owners=True, checks=(("all-tests", 15368),)):
     return [
         {"type": "pull_request", "parameters": {"required_approving_review_count": approvals, "dismiss_stale_reviews_on_push": dismiss,
@@ -484,32 +488,55 @@ class Reviewers(Base):
         self.failed_closed(run_script(ok_world(), REVIEWER_LOGINS="reviewer-bot[bot], bad login"))
 
 
-def no_approval_world(**rule_over):
-    """main as tools/ruleset/ruleset makes it: no approval required, the most-recent-push rule off; no review at all on the pull request."""
+def no_approval_world(approved=True, **rule_over):
+    """main as tools/ruleset/ruleset makes it: no approval required, the most-recent-push rule off. The reviewer App has approved the head (the job waits for it
+    all the same); approved=False is a pull request with no review at all."""
     w = ok_world()
     over = dict(approvals=0, last_push=False)
     over.update(rule_over)
     w[RULES_Q] = {"out": rules(**over)}
-    w[REVIEWS_Q] = {"out": []}
+    w[REVIEWS_Q] = {"out": [review(REVIEWER)] if approved else []}
     return w
 
 
 class NoApproval(Base):
-    """main requires 0 approving reviews: the pull request merges once its required checks pass, with no approval and no reviewer list."""
+    """main requires 0 approving reviews, and the pull request merges once its required checks pass AND the reviewer App has approved this head. The ruleset is
+    not this job's to change: it asks for no approval, and the job waits for one all the same, so that no pull request merges before its review."""
 
-    def test_green_checks_and_no_review_switch_auto_merge_on(self):
-        r = run_script(no_approval_world(), REVIEWER_LOGINS="")
+    def test_green_checks_and_the_reviewers_approval_of_the_head_switch_auto_merge_on(self):
+        r = run_script(no_approval_world(), REVIEWER_LOGINS=REVIEWER)
         self.assertEqual(r.exit, 0, r.out)
         self.assertEqual(r.writes, ["app " + ENABLE])
-        self.assertIn("no approval", r.summary)
+        self.assertIn("approvals of this head | 1", r.summary)
+
+    def test_green_checks_without_the_reviewers_approval_do_not_arm(self):
+        # the pull request merged on green checks alone before this (GP-internal's `main` asks for no approval): now it waits for the review, whoever else is on it
+        for reviews, why in (((), "waits for a listed reviewer's approval of this head"),
+                             ((review(REVIEWER, commit=OTHER),), "waits for a listed reviewer's approval of this head"),
+                             ((review("drive-by-user"),), "waits for a listed reviewer's approval of this head"),
+                             ((review(REVIEWER, id=60), review(REVIEWER, "DISMISSED", id=61)), "waits for a listed reviewer's approval of this head"),
+                             ((review("author"),), "waits for a listed reviewer's approval of this head"),
+                             ((review(REVIEWER, "CHANGES_REQUESTED"),), "requests changes")):
+            with self.subTest(reviews):
+                w = no_approval_world(approved=False); w[REVIEWS_Q] = {"out": list(reviews)}
+                r = run_script(w, REVIEWER_LOGINS=REVIEWER + ",author")
+                self.refused(r, why)
+                self.assertFalse(r.enabled)
+
+    def test_with_no_reviewer_list_every_pull_request_waits_for_a_merge_by_hand(self):
+        for value in ("", " , "):
+            with self.subTest(value):
+                r = run_script(no_approval_world(), REVIEWER_LOGINS=value)
+                self.refused(r, "MERGE_REVIEWER_LOGINS is unset or empty, so no approval counts: it waits for a merge by hand")
+                self.assertFalse(r.enabled)
 
     def test_the_most_recent_push_rule_on_is_safe_because_github_then_still_needs_one_approval(self):
         # With 0 approvals and the most-recent-push rule on, GitHub still asks for one approval of the latest push from anyone with write access
         # before it merges. That is stricter than this job, so the job may switch auto-merge on either way and GitHub holds the merge.
         for lp in (True, False):
-            self.assertTrue(run_script(no_approval_world(last_push=lp), REVIEWER_LOGINS="").enabled)
+            self.assertTrue(run_script(no_approval_world(last_push=lp), REVIEWER_LOGINS=REVIEWER).enabled)
 
-    def test_a_change_to_the_merge_gate_waits_for_a_merge_by_hand(self):
+    def test_a_change_to_the_merge_gate_is_named_and_waits_like_any_other_with_no_list(self):
         for names in ((".github/workflows/merge-by-policy.yml",), (".github/workflows/new.yml",), (".github/tests-to-run.sh",),
                       (".github/required-checks",), (".github/required-checks/main.txt",), (".github/required-checks.json",),
                       (".github/merge-by-policy/test_merge_by_policy.py",), (".GitHub/Workflows/tests.yml",),
@@ -521,9 +548,9 @@ class NoApproval(Base):
             with self.subTest(names):
                 w = changing(*names)
                 w[RULES_Q] = {"out": rules(approvals=0, last_push=False)}
-                w[REVIEWS_Q] = {"out": []}
+                w[REVIEWS_Q] = {"out": [review(REVIEWER)]}
                 r = run_script(w, REVIEWER_LOGINS="")
-                self.refused(r, "changes the merge gate itself")
+                self.refused(r, "MERGE_REVIEWER_LOGINS is unset or empty")
                 self.assertIn("merge gate files changed | yes", r.summary)
 
     def gate_world(self, *reviews):
@@ -537,35 +564,41 @@ class NoApproval(Base):
             with self.subTest(names):
                 w = changing(*names)
                 w[RULES_Q] = {"out": rules(approvals=0, last_push=False)}
-                w[REVIEWS_Q] = {"out": [review("reviewer-bot[bot]")]}
-                r = run_script(w, REVIEWER_LOGINS="reviewer-bot[bot]")
+                w[REVIEWS_Q] = {"out": [review(REVIEWER)]}
+                r = run_script(w, REVIEWER_LOGINS=REVIEWER)
                 self.assertTrue(r.enabled)
                 self.assertIn("approvals of this head | 1", r.summary)
 
     def test_a_gate_change_waits_without_that_approval(self):
-        for reviews, why in (((), "needs a listed reviewer's approval of this head"),
-                             ((review("reviewer-bot[bot]", commit=OTHER),), "needs a listed reviewer's approval of this head"),
-                             ((review("drive-by-user"),), "needs a listed reviewer's approval of this head"),
-                             ((review("reviewer-bot[bot]", id=60), review("reviewer-bot[bot]", "DISMISSED", id=61)), "needs a listed reviewer's approval of this head"),
-                             ((review("reviewer-bot[bot]", "CHANGES_REQUESTED"),), "requests changes")):
+        for reviews, why in (((), "waits for a listed reviewer's approval of this head"),
+                             ((review(REVIEWER, commit=OTHER),), "waits for a listed reviewer's approval of this head"),
+                             ((review("drive-by-user"),), "waits for a listed reviewer's approval of this head"),
+                             ((review(REVIEWER, id=60), review(REVIEWER, "DISMISSED", id=61)), "waits for a listed reviewer's approval of this head"),
+                             ((review(REVIEWER, "CHANGES_REQUESTED"),), "requests changes")):
             with self.subTest(reviews):
-                r = run_script(self.gate_world(*reviews), REVIEWER_LOGINS="reviewer-bot[bot]")
+                r = run_script(self.gate_world(*reviews), REVIEWER_LOGINS=REVIEWER)
                 self.refused(r, why)
                 self.assertFalse(r.enabled)
 
     def test_a_gate_change_approved_by_its_own_author_or_the_merge_app_does_not_count(self):
         w = self.gate_world(review("author"))
-        self.refused(run_script(w, REVIEWER_LOGINS="author"), "needs a listed reviewer's approval of this head")
+        self.refused(run_script(w, REVIEWER_LOGINS="author"), "waits for a listed reviewer's approval of this head")
 
-    def test_an_ordinary_change_in_no_approval_mode_still_needs_no_approval(self):
-        self.assertTrue(run_script(no_approval_world(), REVIEWER_LOGINS="reviewer-bot[bot]").enabled)
+    def test_an_ordinary_change_needs_the_same_one_approval_and_no_more(self):
+        self.assertTrue(run_script(no_approval_world(), REVIEWER_LOGINS=REVIEWER).enabled)
+        self.refused(run_script(no_approval_world(approved=False), REVIEWER_LOGINS=REVIEWER), "waits for a listed reviewer's approval of this head")
+        w = no_approval_world(); w[REVIEWS_Q] = {"out": [review(REVIEWER), review("second-reviewer[bot]", id=61)]}
+        self.assertTrue(run_script(w, REVIEWER_LOGINS=REVIEWER + ",second-reviewer[bot]").enabled)
 
     def test_a_gate_change_this_app_switched_on_is_switched_off(self):
         w = changing(".github/tests-to-run.sh")
         w[RULES_Q] = {"out": rules(approvals=0, last_push=False)}
         w[REVIEWS_Q] = {"out": []}
         w = with_pr(w, auto_merge=OUR_AUTO)
-        self.assertEqual(run_script(w, REVIEWER_LOGINS="").writes, ["app " + DISABLE])
+        self.assertEqual(run_script(w, REVIEWER_LOGINS=REVIEWER).writes, ["app " + DISABLE])
+        # and any other pull request that this App switched on, when its approval is gone (a review dismissed) and a push comes: the same
+        w = with_pr(no_approval_world(approved=False), auto_merge=OUR_AUTO)
+        self.assertEqual(run_script(w, EVENT_ACTION="synchronize", REVIEWER_LOGINS=REVIEWER).writes, ["app " + DISABLE])
 
     def test_paths_next_to_the_gate_are_not_the_gate(self):
         for name in (".github-notes.md", "github/x.yml", "docs/.github/x.yml", "workflows/x.yml", "install/testing/x.sh",
@@ -573,52 +606,54 @@ class NoApproval(Base):
             with self.subTest(name):
                 w = changing(name)
                 w[RULES_Q] = {"out": rules(approvals=0, last_push=False)}
-                w[REVIEWS_Q] = {"out": []}
-                self.assertTrue(run_script(w, REVIEWER_LOGINS="").enabled)
+                w[REVIEWS_Q] = {"out": [review(REVIEWER)]}
+                r = run_script(w, REVIEWER_LOGINS=REVIEWER)
+                self.assertTrue(r.enabled)
+                self.assertNotIn("merge gate files changed", r.summary)
 
     def test_in_review_mode_a_gate_change_still_merges_on_its_approvals(self):
         self.assertTrue(run_script(changing(".github/workflows/tests.yml")).enabled)
 
-    def test_an_approval_by_anyone_or_none_is_not_needed(self):
-        w = no_approval_world(); w[REVIEWS_Q] = {"out": [review("drive-by-user"), review("author", id=61)]}
-        self.assertTrue(run_script(w, REVIEWER_LOGINS="").enabled)
+    def test_an_approval_by_anyone_not_on_the_list_is_not_enough(self):
+        w = no_approval_world(approved=False); w[REVIEWS_Q] = {"out": [review("drive-by-user"), review("author", id=61)]}
+        self.refused(run_script(w, REVIEWER_LOGINS=REVIEWER), "waits for a listed reviewer's approval of this head")
 
     def test_a_request_for_changes_still_stops_it(self):
-        w = no_approval_world(); w[REVIEWS_Q] = {"out": [review("reviewer-bot[bot]", "CHANGES_REQUESTED")]}
-        self.refused(run_script(w, REVIEWER_LOGINS=""), "requests changes")
-        w[REVIEWS_Q] = {"out": [review("reviewer-bot[bot]", "CHANGES_REQUESTED", id=60), review("reviewer-bot[bot]", id=61)]}
-        self.assertTrue(run_script(w, REVIEWER_LOGINS="").enabled)
+        w = no_approval_world(); w[REVIEWS_Q] = {"out": [review(REVIEWER, "CHANGES_REQUESTED")]}
+        self.refused(run_script(w, REVIEWER_LOGINS=REVIEWER), "requests changes")
+        w[REVIEWS_Q] = {"out": [review(REVIEWER, "CHANGES_REQUESTED", id=60), review(REVIEWER, id=61)]}
+        self.assertTrue(run_script(w, REVIEWER_LOGINS=REVIEWER).enabled)
 
     def test_red_pending_or_missing_tests_refuse(self):
         for answer, why in ((runs(run("all-tests", "completed", "failure", 40)), "did not pass"),
                             (runs(run("all-tests", "in_progress", None, 40)), "has not finished"),
                             (runs(), "no run on the head")):
             w = no_approval_world(); w[TESTS_Q] = {"out": answer}
-            self.refused(run_script(w, REVIEWER_LOGINS=""), why)
+            self.refused(run_script(w, REVIEWER_LOGINS=REVIEWER), why)
 
     def test_the_ruleset_must_still_hold_the_rest(self):
         for over, why in (({"owners": False}, "code owner"), ({"dismiss": False}, "dismiss stale approvals"),
                           ({"checks": ()}, "do not include all-tests"), ({"checks": (("all-tests", 1234),)}, "do not include all-tests"),
                           ({"checks": (("all-tests", 15368), ("lint", None))}, "not pinned to an app")):
-            self.refused(run_script(no_approval_world(**over), REVIEWER_LOGINS=""), why)
+            self.refused(run_script(no_approval_world(**over), REVIEWER_LOGINS=REVIEWER), why)
 
     def test_allow_auto_merge_off_refuses(self):
         w = no_approval_world(); w["api repos/o/r"] = {"out": {"full_name": "o/r", "allow_auto_merge": False}}
-        self.refused(run_script(w, REVIEWER_LOGINS=""), "does not allow auto-merge")
+        self.refused(run_script(w, REVIEWER_LOGINS=REVIEWER), "does not allow auto-merge")
 
     def test_codeowners_paths_still_wait(self):
         for path in (".github/CODEOWNERS", "docs/owned/x.md", "CODEOWNERS"):
             w = changing("plugins/x/a.ts", path)
             w[RULES_Q] = {"out": rules(approvals=0, last_push=False)}
             w[REVIEWS_Q] = {"out": []}
-            self.refused(run_script(w, REVIEWER_LOGINS=""), "CODEOWNERS")
+            self.refused(run_script(w, REVIEWER_LOGINS=REVIEWER), "CODEOWNERS")
 
     def test_hold_title_label_and_draft_still_stop_it(self):
-        self.refused(run_script(with_pr(no_approval_world(), title="HOLD: x"), REVIEWER_LOGINS=""), "held")
-        self.refused(run_script(no_approval_world(), PR_TITLE="hold: wait", REVIEWER_LOGINS=""), "held")
-        self.refused(run_script(with_pr(no_approval_world(), labels=[{"name": "hold"}]), REVIEWER_LOGINS=""), "held")
-        self.refused(run_script(with_pr(no_approval_world(), draft=True), REVIEWER_LOGINS=""), "draft")
-        r = run_script(with_pr(no_approval_world(), title="HOLD: x", auto_merge=OUR_AUTO), REVIEWER_LOGINS="")
+        self.refused(run_script(with_pr(no_approval_world(), title="HOLD: x"), REVIEWER_LOGINS=REVIEWER), "held")
+        self.refused(run_script(no_approval_world(), PR_TITLE="hold: wait", REVIEWER_LOGINS=REVIEWER), "held")
+        self.refused(run_script(with_pr(no_approval_world(), labels=[{"name": "hold"}]), REVIEWER_LOGINS=REVIEWER), "held")
+        self.refused(run_script(with_pr(no_approval_world(), draft=True), REVIEWER_LOGINS=REVIEWER), "draft")
+        r = run_script(with_pr(no_approval_world(), title="HOLD: x", auto_merge=OUR_AUTO), REVIEWER_LOGINS=REVIEWER)
         self.assertEqual(r.writes, ["app " + DISABLE])
 
     def test_a_reviewer_list_entry_that_is_not_a_login_still_fails_closed(self):
@@ -631,7 +666,7 @@ class Push(Base):
     def test_a_push_switches_this_apps_auto_merge_off_first_then_back_on_when_the_head_qualifies(self):
         w = no_approval_world(); w[PR_Q] = [{"out": pr(auto_merge=OUR_AUTO)}, {"out": pr()}]
         w[GRAPHQL] = {"out": history(ON_BY_US, OFF_BY_US)}
-        r = run_script(w, EVENT_ACTION="synchronize", REVIEWER_LOGINS="")
+        r = run_script(w, EVENT_ACTION="synchronize", REVIEWER_LOGINS=REVIEWER)
         self.assertEqual(r.exit, 0, r.out)
         self.assertEqual(r.calls[:2], ["read " + PR_Q, "app " + DISABLE])
         self.assertEqual(r.writes, ["app " + DISABLE, "app " + ENABLE])
@@ -639,7 +674,7 @@ class Push(Base):
     def test_a_push_whose_head_does_not_qualify_leaves_it_off(self):
         w = no_approval_world(); w[PR_Q] = {"out": pr(auto_merge=OUR_AUTO)}
         w[TESTS_Q] = {"out": runs(run("all-tests", "in_progress", None, 40))}
-        r = run_script(w, EVENT_ACTION="synchronize", REVIEWER_LOGINS="")
+        r = run_script(w, EVENT_ACTION="synchronize", REVIEWER_LOGINS=REVIEWER)
         self.assertEqual(r.writes, ["app " + DISABLE])
         self.assertIn("has not finished", r.summary)
 
@@ -648,26 +683,27 @@ class Push(Base):
         w[RULES_Q] = {"out": rules(approvals=0, last_push=False)}
         w[REVIEWS_Q] = {"out": []}
         w = with_pr(w, auto_merge=OUR_AUTO)
-        r = run_script(w, EVENT_ACTION="synchronize", REVIEWER_LOGINS="")
+        r = run_script(w, EVENT_ACTION="synchronize", REVIEWER_LOGINS=REVIEWER)
         self.assertEqual(r.writes, ["app " + DISABLE])
-        self.assertIn("changes the merge gate itself", r.summary)
+        self.assertIn("waits for a listed reviewer's approval of this head", r.summary)
+        self.assertIn("merge gate files changed | yes", r.summary)
 
     def test_a_push_already_overtaken_by_a_newer_one_still_switches_off(self):
-        r = run_script(with_pr(no_approval_world(), auto_merge=OUR_AUTO), EVENT_ACTION="synchronize", HEAD_SHA=OTHER, REVIEWER_LOGINS="")
+        r = run_script(with_pr(no_approval_world(), auto_merge=OUR_AUTO), EVENT_ACTION="synchronize", HEAD_SHA=OTHER, REVIEWER_LOGINS=REVIEWER)
         self.assertEqual(r.writes, ["app " + DISABLE])
 
     def test_a_push_leaves_a_persons_auto_merge_alone(self):
-        r = run_script(with_pr(no_approval_world(), auto_merge=THEIR_AUTO), EVENT_ACTION="synchronize", REVIEWER_LOGINS="")
+        r = run_script(with_pr(no_approval_world(), auto_merge=THEIR_AUTO), EVENT_ACTION="synchronize", REVIEWER_LOGINS=REVIEWER)
         self.assertEqual(r.writes, [])
         self.assertIn("already on", r.summary)
 
     def test_other_events_do_not_switch_off_first(self):
         for action in ("opened", "edited", "labeled", "reopened"):
             with self.subTest(action):
-                r = run_script(with_pr(no_approval_world(), auto_merge=OUR_AUTO), EVENT_ACTION=action, REVIEWER_LOGINS="")
+                r = run_script(with_pr(no_approval_world(), auto_merge=OUR_AUTO), EVENT_ACTION=action, REVIEWER_LOGINS=REVIEWER)
                 self.assertEqual(r.writes, [])
                 self.assertIn("already on", r.summary)
-        r = run_script(with_pr(no_approval_world(), auto_merge=OUR_AUTO), EVENT_NAME="workflow_run", EVENT_ACTION="synchronize", HEAD_SHA="", PR_TITLE="", REVIEWER_LOGINS="")
+        r = run_script(with_pr(no_approval_world(), auto_merge=OUR_AUTO), EVENT_NAME="workflow_run", EVENT_ACTION="synchronize", HEAD_SHA="", PR_TITLE="", REVIEWER_LOGINS=REVIEWER)
         self.assertEqual(r.writes, [])
 
     def test_the_event_action_reaches_the_script(self):
