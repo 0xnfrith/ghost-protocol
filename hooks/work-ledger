@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# work-ledger: a Claude Code Stop, SubagentStop and StopFailure hook. It keeps
+# a ledger of the work a turn left running, for the pulse (docker/gp/pulse.mjs)
+# that tells the order service whether the agent is busy, and for the
+# SessionStart hook that tells a resumed session what a stop cut off. The
+# ledger is the file ~/.local/state/ghost-protocol/<name>/work.json, one JSON
+# object on one line:
+#   {"v":1,"at":<ms>,"session":"<id>","event":"Stop","known":true,"tasks":[...]}
+# Claude Code's own list of what is still in flight is the `background_tasks`
+# of a Stop and a SubagentStop's input (code.claude.com/docs/en/hooks: a
+# shell, a subagent, a monitor, a workflow, a teammate, a cloud session or an
+# MCP task; empty when nothing is in flight; at a SubagentStop it is the parent
+# session's list). Each entry is kept as {id, type, status, description} and,
+# where it has them, name (a workflow's) and agent_type (a subagent's), each
+# cut short. A shell's or a monitor's command line is never kept: it may carry
+# a secret, and the transcript has it. At most 50 entries.
+#   known:false  at a StopFailure (an API error ended the turn; no list comes
+#                with it), and at a Stop or SubagentStop whose input has no
+#                list (the registry was not reachable): nothing is known about
+#                the work, so the pulse counts the agent busy until the cap
+#                (GP_TASKS_MAX_MINUTES) and the next Stop that has a list
+#                says better. A list with any entry that is not an object is no
+#                list either (an entry this code cannot read may be work): it
+#                is unknown, never a list with that entry left out.
+# A finished background job starts a turn of its own, and that turn's Stop
+# writes the shorter list, so the ledger stays as current as the last Stop. The
+# pulse takes a ledger as this Stop's only when it was written no earlier than
+# the turn marker (hooks/turn-state) of the same Stop, less a few seconds: a
+# ledger older than that is the one of an earlier turn, and the write of this
+# Stop's did not happen (a full disk, a hook that did not run).
+#
+# Which sessions: only the instance's own conversation, as start launched it,
+# by the same three guards as hooks/turn-state: GP_INSTANCE_NAME is set, the
+# hook was run by that claude itself (hooks/lib/own-claude.sh), and the
+# session id is the one in start's file (<state>/session-id). A SubagentStop
+# carries the parent session's id and counts. The ledger is replaced in one
+# step, mode 0600. It prints nothing (a Stop hook's output may decide the
+# turn), and always exits 0. Needs jq; without it, it does nothing.
+# Test: install/test/hook-work-ledger.test.sh
+set -uo pipefail
+umask 077
+name="${GP_INSTANCE_NAME:-}"
+case "$name" in '' | -* | *[!a-z0-9-]*) exit 0 ;; esac
+command -v jq >/dev/null 2>&1 || exit 0
+# shellcheck source=lib/own-claude.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-claude.sh" || exit 0
+
+input=$(cat)
+[ -n "$input" ] || exit 0
+fields=$(printf '%s' "$input" | jq -r '[(.hook_event_name // ""), (.session_id // "")] | map(tostring) | join("\u001f")' 2>/dev/null) || exit 0
+IFS=$'\037' read -r event sid <<<"$fields"
+case "$event" in Stop | SubagentStop | StopFailure) ;; *) exit 0 ;; esac
+case "$sid" in '' | *[!A-Za-z0-9-]*) exit 0 ;; esac
+
+state="${XDG_STATE_HOME:-$HOME/.local/state}/ghost-protocol/$name"
+[ -f "$state/session-id" ] || exit 0
+[ "$(tr -d '[:space:]' <"$state/session-id")" = "$sid" ] || exit 0
+own_claude "$state" || exit 0
+
+# The time in milliseconds (GNU date); a date that cannot say gives the second, which the pulse's skew allowance covers.
+at=$(date +%s%3N 2>/dev/null)
+case "$at" in '' | *[!0-9]*) at=$(($(date +%s) * 1000)) ;; esac
+ledger=$(printf '%s' "$input" | jq -c --arg ev "$event" --arg sid "$sid" --argjson at "$at" '
+    def cut($n): tostring | .[0:$n];
+    (if $ev == "StopFailure" then null else .background_tasks end) as $t
+    | if ($t | type) == "array" and ($t | all(.[]; type == "object")) then
+        {v: 1, at: $at, session: $sid, event: $ev, known: true,
+         tasks: [$t[] | select(type == "object")
+                 | {id: ((.id // "") | cut(80)), type: ((.type // "") | cut(40)), status: ((.status // "") | cut(40)), description: ((.description // "") | cut(160))}
+                   + (if .name != null then {name: (.name | cut(80))} else {} end)
+                   + (if .agent_type != null then {agent_type: (.agent_type | cut(80))} else {} end)][0:50]}
+      else
+        {v: 1, at: $at, session: $sid, event: $ev, known: false, tasks: []}
+      end' 2>/dev/null) || exit 0
+[ -n "$ledger" ] || exit 0
+tmp=$(mktemp "$state/.work.XXXXXX") || exit 0
+if printf '%s\n' "$ledger" >"$tmp" && mv -f "$tmp" "$state/work.json"; then exit 0; fi
+rm -f "$tmp"
+exit 0

@@ -11,7 +11,7 @@ const data = mkdtempSync(join(tmpdir(), "gp-pulse-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { hosted, pulse } = await import("../hosted.mjs");
-const { busyReasons, due, REPEAT_MS, TASKS_MAX_MS } = await import("../pulse.mjs");
+const { busyReasons, due, REPEAT_MS, TASKS_MAX_MS, LEDGER_SKEW_MS } = await import("../pulse.mjs");
 const { GpError, makeOut } = await import("../out.mjs");
 const { readJson } = await import("../files.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
@@ -19,11 +19,21 @@ test.after(() => rmSync(data, { recursive: true, force: true }));
 const reset = () => readdirSync(data).forEach((f) => rmSync(join(data, f), { recursive: true, force: true }));
 const publicHost = async () => [{ address: "93.184.216.34" }];
 const turn = join(L.startState, "turn");
-const setTurn = (line, ageMs = 0) => {
+const SID = "0b1c2d3e-4f50-4612-8a7b-9c0d1e2f3a4b";
+/** The work ledger the work-ledger hook keeps (hooks/work-ledger): this session's, with a list of tasks (known), or none known about (`known: false`). */
+const setLedger = (tasks = [], { known = true, session = SID, ageMs = 0, v = 1 } = {}) => {
+  mkdirSync(L.startState, { recursive: true });
+  writeFileSync(join(L.startState, "session-id"), `${SID}\n`);
+  writeFileSync(L.workLedger, `${JSON.stringify({ v, at: Date.now() - ageMs, session, event: "Stop", known, tasks })}\n`);
+};
+/** The marker the turn-state hook keeps. An `idle` one comes with an empty ledger of the session, as a Stop leaves both, unless `ledger` is false. */
+const setTurn = (line, ageMs = 0, ledger = true) => {
   mkdirSync(L.startState, { recursive: true });
   writeFileSync(turn, `${line}\n`);
   const t = new Date(Date.now() - ageMs);
   utimesSync(turn, t, t);
+  writeFileSync(join(L.startState, "session-id"), `${SID}\n`);
+  if (ledger && /^idle\b/.test(line)) setLedger([]);
 };
 const setState = (line) => (mkdirSync(join(data, ".gp"), { recursive: true }), writeFileSync(L.agentState, `${line}\n`));
 // A /proc of the test's own: each process is a folder with a comm and a cmdline (NUL between words, as the kernel gives it).
@@ -76,56 +86,84 @@ test("a turn marker that is hours old is a turn that never ended", () => {
   assert.deepEqual(busyReasons({ env: {}, proc: none }), []);
 });
 
-// Claude Code's record of a session it runs, as it writes one (the fields pulse reads, and a few it does not). The statuses are the ones a run with a real background shell and a
-// real background agent showed after the turn's Stop: `busy` in the turn, `shell` while the background work ran with the turn marker already `idle`, and `idle` once it ended.
-const setSession = (pid, status, ageMs = 0) => {
-  mkdirSync(L.claudeSessions, { recursive: true });
-  writeFileSync(join(L.claudeSessions, `${pid}.json`), JSON.stringify({ pid, sessionId: "s", kind: "interactive", status, statusUpdatedAt: Date.now() - ageMs }));
-};
+const SHELL = { id: "task-001", type: "shell", status: "running", description: "tail logs" };
 
-test("background work a turn left running in claude is busy (`tasks`): a shell, agent or workflow after the Stop, while the session runs, and idle once it ends", () => {
+test("work a turn left running in claude is busy (`tasks`) while the ledger of the session lists it after a Stop, and idle once a later Stop lists none", () => {
   reset();
-  const proc = procOf([[4242, "claude", "claude"]]);
-  try {
-    // the turn ends with a background agent still running: the marker says idle, the session says shell
-    setTurn("idle p1");
-    setSession(4242, "shell");
-    assert.deepEqual(busyReasons({ env: {}, proc }), ["tasks"]);
-    // it ends: the session says idle
-    setSession(4242, "idle");
-    assert.deepEqual(busyReasons({ env: {}, proc }), []);
-    // in a turn, both say so
-    setTurn("busy p2");
-    setSession(4242, "busy");
-    assert.deepEqual(busyReasons({ env: {}, proc }), ["turn", "tasks"]);
-    setTurn("idle p2");
-    // a record whose process is gone (a session that ended without saying so) is no work
-    setSession(4242, "idle");
-    setSession(5151, "shell");
-    assert.deepEqual(busyReasons({ env: {}, proc }), []);
-    // what is not a session's record is passed over: another file, a record that does not read, one with no status or no time
-    writeFileSync(join(L.claudeSessions, "4242.4dc5.key"), "x");
-    writeFileSync(join(L.claudeSessions, "4242.json"), "{not json");
-    assert.deepEqual(busyReasons({ env: {}, proc }), []);
-    writeFileSync(join(L.claudeSessions, "4242.json"), JSON.stringify({ pid: 4242, status: "shell" }));
-    assert.deepEqual(busyReasons({ env: {}, proc }), []);
-  } finally {
-    rmSync(proc, { recursive: true, force: true });
-  }
+  // the turn ends with a background shell and a subagent still running: the marker says idle, the ledger lists them
+  setTurn("idle p1", 0, false);
+  setLedger([SHELL, { id: "a1", type: "subagent", status: "running", description: "review", agent_type: "Explore" }]);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"]);
+  // a finished job starts a turn of its own, and that turn's Stop lists the rest, then none
+  setLedger([SHELL]);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"]);
+  setLedger([]);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), []);
+  // in a turn the reason is the turn's; the ledger of the Stop before it is not asked
+  setTurn("busy p2", 0, false);
+  setLedger([SHELL]);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["turn"]);
 });
 
-test("background work holds the machine for TASKS_MAX_MS from the session's last change of status, six hours, below the order service's eight", () => {
+test("nothing is known about the work after a turn when the ledger is not this Stop's, or does not read, or says so: busy, for TASKS_MAX_MS from the ledger's time or the marker's", () => {
   reset();
-  const proc = procOf([[4242, "claude", "claude"]]);
-  try {
-    assert.equal(TASKS_MAX_MS, 360 * 60_000);
-    setSession(4242, "shell", 359 * 60_000);
-    assert.deepEqual(busyReasons({ env: {}, proc }), ["tasks"]);
-    setSession(4242, "shell", 361 * 60_000);
-    assert.deepEqual(busyReasons({ env: {}, proc }), []);
-  } finally {
-    rmSync(proc, { recursive: true, force: true });
-  }
+  assert.equal(TASKS_MAX_MS, 360 * 60_000);
+  const minute = 60_000;
+  // A Stop, ageMs ago: the marker and the ledger it wrote.
+  const stop = (tasks, ageMs = 0, opts = {}) => (setTurn("idle p1", ageMs, false), setLedger(tasks, { ageMs, ...opts }));
+  // before the first Stop of a session there is no idle marker: no ledger, and not busy
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), []);
+  setLedger([SHELL]);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), [], "a ledger with no turn marker is the ledger of a session that did not end a turn");
+  // a ledger that says nothing is known (a StopFailure, a Stop whose input had no list)
+  stop([], 0, { known: false });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"]);
+  stop([], 359 * minute, { known: false });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"]);
+  stop([], 361 * minute, { known: false });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), [], "the cap holds a machine for six hours, below the order service's eight");
+  // a known list holds a machine for the same time from its Stop, and no longer
+  stop([SHELL], 359 * minute);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"]);
+  stop([SHELL], 361 * minute);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), []);
+  // no ledger of this Stop after a turn ended: another session's, none at all, one that does not read, a version this code does not know, a ledger with no list
+  stop([], 0, { session: "1c2d3e4f-5061-4723-9b8c-0d1e2f3a4b5c" });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"], "another session's ledger");
+  rmSync(L.workLedger);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"], "no ledger");
+  writeFileSync(L.workLedger, "{not json");
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"], "a ledger that does not read");
+  stop([], 0, { v: 2 });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"], "another version");
+  stop([], 0);
+  writeFileSync(L.workLedger, JSON.stringify({ v: 1, at: Date.now(), session: SID, known: true }) + "\n");
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"], "a known ledger with no list");
+  // the same when the marker is old: no ledger, and the marker six hours old
+  rmSync(L.workLedger);
+  setTurn("idle p1", 359 * minute, false);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"]);
+  setTurn("idle p1", 361 * minute, false);
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), []);
+});
+
+test("a ledger that is older than its Stop's marker is an earlier turn's: the write of this Stop's did not happen, and the work is not known", () => {
+  reset();
+  assert.equal(LEDGER_SKEW_MS, 3_000);
+  // the Stop before this one said: nothing running. This turn's Stop ended with work running, and its ledger was not written.
+  setTurn("idle p2", 0, false);
+  setLedger([], { ageMs: 10 * 60_000 });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"], "a ledger ten minutes older than the marker");
+  setLedger([], { ageMs: 4_000 });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"], "four seconds older");
+  // the two hooks of a Stop run side by side, and a ledger written a moment before the marker is the same Stop's
+  setLedger([], { ageMs: 2_000 });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), [], "two seconds older: the same Stop's, and it says nothing runs");
+  setLedger([SHELL], { ageMs: 2_000 });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), ["tasks"]);
+  // and one written after it, as the hook that is slower
+  setLedger([], { ageMs: -500 });
+  assert.deepEqual(busyReasons({ env: {}, proc: none }), []);
 });
 
 test("a job counts by its program's name or its script's, as the image's maker says, and nothing counts with neither said", () => {

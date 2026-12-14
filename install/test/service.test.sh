@@ -1428,6 +1428,59 @@ check "managed carries all three: unattended mode on (--permission-mode auto)" [
 check "managed carries all three: the instance's own file is what --settings names, not a copy" [ "$(arg_after --settings)" = "$H/.config/ghost-protocol/inst.json" ]
 check "managed carries all three: no copy is written" [ ! -e "$STATE_DIR/settings.json" ]
 check "managed carries all three: no GP_UNATTENDED" sh -c "! grep -q 'GP_UNATTENDED' '$T/state/calls'"
+
+# The copy of the settings that an earlier start wrote is removed once the managed settings carry the keys (and nothing passes it): that path alone, a plain file, at a start and never in a dry run.
+old_copy() { mkdir -p "$STATE_DIR"; printf '{"skillOverrides": {"auto-mode-setup": "off"}}\n' >"$STATE_DIR/settings.json"; }
+unattended_world on
+managed_keys deny skill switch
+old_copy
+run_start
+check "managed carries all three: a copy an earlier start wrote is removed" [ ! -e "$STATE_DIR/settings.json" ]
+check "managed carries all three: and the start says so" out_has "removed $STATE_DIR/settings.json"
+check "managed carries all three: the start still goes on (--settings is the instance's own file)" [ "$(arg_after --settings)" = "$H/.config/ghost-protocol/inst.json" ]
+unattended_world on
+managed_keys deny skill switch
+old_copy
+run_start --dry-run
+check "managed carries all three, dry run: the old copy is left" [ -f "$STATE_DIR/settings.json" ]
+unattended_world on
+managed_keys deny skill switch
+mkdir -p "$STATE_DIR"; printf 'elsewhere\n' >"$T/elsewhere.json"; ln -s "$T/elsewhere.json" "$STATE_DIR/settings.json"
+run_start
+check "managed carries all three: a link at that path is left, and so is what it names" sh -c "[ -L '$STATE_DIR/settings.json' ] && [ \"\$(cat '$T/elsewhere.json')\" = elsewhere ]"
+check "managed carries all three: a link at that path does not stop the start, and nothing is said to be removed" sh -c "grep -q 'starting claude in tmux' '$OUT' && ! grep -q 'removed $STATE_DIR/settings.json' '$OUT'"
+unattended_world on
+managed_keys deny skill switch
+mkdir -p "$STATE_DIR/settings.json"
+run_start
+check "managed carries all three: a folder at that path is left" [ -d "$STATE_DIR/settings.json" ]
+check "managed carries all three: a folder at that path does not stop the start" sh -c "grep -q 'starting claude in tmux' '$OUT' && ! grep -q 'removed $STATE_DIR/settings.json' '$OUT'"
+unattended_world on
+managed_keys deny skill switch
+# the instance's own settings (the unattended option on) are the file at that path: GP_SETTINGS names it
+mkdir -p "$STATE_DIR"; cp "$H/.config/ghost-protocol/inst.json" "$STATE_DIR/settings.json"
+start_env GP_SETTINGS="$STATE_DIR/settings.json" "$START" --root \~/work --name inst >"$OUT" 2>&1; RC=$?
+check "managed carries all three: unattended mode is on from that file" out_has "unattended mode is on"
+check "managed carries all three: the instance's own settings file at that path is never removed" sh -c "grep -q unattended '$STATE_DIR/settings.json' && ! grep -q 'removed $STATE_DIR/settings.json' '$OUT'"
+# The same file by another name is the same file: a spelling of the path that is not the string, and a link to it. Each keeps the file, and --settings still names a file that is there.
+unattended_world on
+managed_keys deny skill switch
+mkdir -p "$STATE_DIR"; cp "$H/.config/ghost-protocol/inst.json" "$STATE_DIR/settings.json"
+start_env GP_SETTINGS="$STATE_DIR/./settings.json" "$START" --root \~/work --name inst >"$OUT" 2>&1; RC=$?
+check "managed carries all three: the instance's own file spelled with /./ is not removed (unattended mode is on from it)" sh -c "grep -q 'unattended mode is on' '$OUT' && grep -q unattended '$STATE_DIR/settings.json' && ! grep -q 'removed ' '$OUT'"
+check "managed carries all three: the instance's own file spelled with /./ is what --settings names, and it is there" sh -c "[ -f \"\$(sed -n '/^--settings\$/{n;p;q}' '$T/state/tmux.args')\" ]"
+unattended_world on
+managed_keys deny skill switch
+mkdir -p "$STATE_DIR"; cp "$H/.config/ghost-protocol/inst.json" "$STATE_DIR/settings.json"; ln -s "$STATE_DIR/settings.json" "$T/inst-link.json"
+start_env GP_SETTINGS="$T/inst-link.json" "$START" --root \~/work --name inst >"$OUT" 2>&1; RC=$?
+check "managed carries all three: a link to the instance's own file at that path is not removed through it" sh -c "grep -q 'unattended mode is on' '$OUT' && [ -f '$STATE_DIR/settings.json' ] && [ -L '$T/inst-link.json' ] && ! grep -q 'removed ' '$OUT'"
+check "managed carries all three: a link to the instance's own file is what --settings names, and what it names is there" sh -c "[ -f \"\$(sed -n '/^--settings\$/{n;p;q}' '$T/state/tmux.args')\" ]"
+unattended_world on
+managed_keys deny skill
+old_copy
+run_start
+check "managed lacks one of the three: the copy is written again, not removed" sh -c "[ -f '$STATE_DIR/settings.json' ] && [ '$(arg_after --settings)' = '$STATE_DIR/settings.json' ]"
+check "managed lacks one of the three: and nothing is said to be removed" sh -c "! grep -q 'removed $STATE_DIR/settings.json' '$OUT'"
 unattended_world on
 managed_keys deny skill switch
 rm -f "$H/.config/ghost-protocol/inst.json"

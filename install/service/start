@@ -1648,6 +1648,13 @@ launch() {
             return 1
         fi
     fi
+    # A box that had the copy of the settings from an earlier start, and whose managed settings carry the unattended keys now (so that nothing passes the copy any more), has it removed: the file this start
+    # would itself have written, at that path alone, and only a plain file (never a link, never the instance's own settings file). A box whose managed settings do not carry the keys keeps it, since it is what
+    # --settings names for it. A failed removal is said and goes on: the file is not read by anything.
+    if [ "$UNATTENDED_MANAGED" = 1 ] && [ ! "$UNATTENDED_SETTINGS" -ef "$SETTINGS" ] && [ -f "$UNATTENDED_SETTINGS" ] && [ ! -L "$UNATTENDED_SETTINGS" ]; then
+        if rm -f -- "$UNATTENDED_SETTINGS"; then log "removed $UNATTENDED_SETTINGS: a copy of the settings an earlier start wrote, which nothing passes now that the managed settings carry the unattended keys"
+        else log "could not remove $UNATTENDED_SETTINGS, the copy of the settings an earlier start wrote; nothing reads it"; fi
+    fi
     if [ "$UNATTENDED" = 1 ] && [ "$UNATTENDED_KEY" != 1 ]; then pane_env+=(GP_UNATTENDED=1); fi
     # The status line cannot see claude's --settings flag, so it is told the file:
     # in the new server's environment, or, for a new window, set again in the

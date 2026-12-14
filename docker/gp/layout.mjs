@@ -99,7 +99,7 @@ export const L = {
   transcripts: join(DATA, ".claude", "projects", join(ROOT, NAME).replace(/[^A-Za-z0-9]/g, "-")),
   claudeSettings: join(DATA, ".claude", "settings.json"),
   claudeCredentials: join(DATA, ".claude", ".credentials.json"),
-  // Claude Code's record of each session it runs, `<pid>.json`, with its `status`: `busy` in a turn, `shell` when the turn ended with background work still running, `idle` with none (pulse.mjs).
-  claudeSessions: join(DATA, ".claude", "sessions"),
+  // The work ledger (hooks/work-ledger): what a turn left running in the instance's claude, from the Stop and SubagentStop input (pulse.mjs, hooks/resume-recover).
+  workLedger: join(DATA, ".local", "state", "ghost-protocol", NAME, "work.json"),
 };
 export const PLUGIN_ID = "ghost-protocol@ghost-protocol";

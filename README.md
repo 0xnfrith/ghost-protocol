@@ -562,9 +562,10 @@ The plugin ships these Claude Code hooks. [`hooks/README.md`](hooks/README.md) e
 - **Memory backup trigger:** right after a Write or Edit inside a memory folder that an installed memory backup watches, that backup runs (see [Memory backup](#memory-backup)).
 - **Load proof:** at a start of the instance's own `claude`, the sha256 and first line of its class file and its team repo's `AGENTS.md` go to a `proof.json` in its state folder, and one line to a Buzz channel, so the operator can tell which rules an agent started with (see the [hooks README](hooks/README.md#load-proof)).
 - **Session id and turn state:** for the start script, in the instance's own session only (see [Fresh starts](#fresh-starts)).
+- **Work ledger:** the list of what a turn left running (Claude Code's own `background_tasks` of a Stop, a SubagentStop; unknown at a StopFailure), for the pulse's busy answer, in the instance's own session only (see the [hooks README](hooks/README.md#work-ledger)). A resumed session is told which of that work a stop cut off (`hooks/resume-recover`, once).
 - **Unattended mode's permission hook** (Buzz adapter): off unless [unattended mode](#unattended-mode) is on.
 
-The first eight are on by default, each switched off by its own plugin setting. The session-id and turn-state hooks have no switch: they act only in the `claude` the start script launched. The permission hook follows `unattended`.
+The first eight are on by default, each switched off by its own plugin setting. The session-id, turn-state and work-ledger hooks have no switch: they act only in the `claude` the start script launched. The permission hook follows `unattended`.
 
 ## Status line
 
