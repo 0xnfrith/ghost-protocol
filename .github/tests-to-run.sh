@@ -11,6 +11,9 @@
 # and the list of required checks. So does a BASE or HEAD that is not in the history (a force push, say).
 #
 # CARRY=1 (an edit of a title or description that copies the head's earlier verdict, .github/carry-verdict.sh) calls the gates alone.
+# EVALS_BORROWED=<text> (a push to main whose tree the evals of its pull request's last run passed on, .github/tree-skip.sh; the text names
+# that run) leaves the evals out of a push, whatever the push changed, and says so in the table. For any other event it is ignored,
+# and no other row is touched.
 #
 # Appends to $GITHUB_OUTPUT one line per row below, `<name>=true` or `<name>=false`, and `rows=<every name>`, which `all-tests`
 # compares with its jobs. Writes a table to $GITHUB_STEP_SUMMARY when that is set. Fails, and writes no output, when a file the change
@@ -41,7 +44,8 @@ set -euo pipefail
 #                  installer run, and the evals themselves (evals/). No test, doc or other tool calls it. tests-to-run.test.mjs
 #                  derives what the evals read from the image's and the plugin's entry points and holds this row to exactly that,
 #                  so a file the evals start reading fails there until it is named here, and so does a path here they no longer read.
-#                  It also runs on every push to main (`on_main`), whatever the push changed: each merge is evaluated.
+#                  It also runs on every push to main (`on_main`), whatever the push changed: each merge is evaluated, unless its tree is
+#                  exactly the tree that the evals of its pull request's last run passed on (EVALS_BORROWED, above).
 #   gates          the secret scan of every commit, and the scan of the tree for internal names, stray keys and email addresses:
 #                  a change anywhere can add either, so every run calls them
 rows=(
@@ -189,6 +193,11 @@ for row in "${rows[@]}"; do
   # other test does, because tests.yml's all-tests copies that earlier verdict instead of asking the tests again.
   if [ "${CARRY:-}" = 1 ]; then
     if [ "$name" = gates ]; then run=true; why="an edit at the head's green result: the gates alone"; else run=false; why="an edit at the head's green result: its earlier verdict stands"; fi
+  fi
+  # A push to main whose tree has already passed the evals (EVALS_BORROWED, from .github/tree-skip.sh): the evals row alone is not called.
+  if [ "${EVENT:-}" = push ] && [ "$name" = evals ] && [ -n "${EVALS_BORROWED:-}" ]; then
+    run=false
+    why="its tree already passed the evals: ${EVALS_BORROWED//$'\n'/ }"
   fi
   out+="$name=$run"$'\n'
   echo "| $name | $run | $why |" >>"$summary"

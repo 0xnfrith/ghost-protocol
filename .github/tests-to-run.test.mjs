@@ -585,6 +585,59 @@ test("a push to main calls the evals whatever it changed, and says why; a pull r
   }
 });
 
+// A push to main whose tree the evals of its pull request's last run already passed on (EVALS_BORROWED, from .github/tree-skip.sh, which
+// names that run): the evals alone are left out of the push, whatever it changed, and the table says which run stands. For any other event
+// the variable changes nothing, and for any other row too.
+test("a push whose tree already passed the evals does not call them, whatever it changed, and no other row changes", () => {
+  const repo = repository();
+  try {
+    const before = repo.commit(base);
+    const docs = repo.commit({ "docs/layout.md": "changed\n" });
+    const adapter = repo.commit({ "adapters/buzz/index.ts": "changed again\n" });
+    const workflow = repo.commit({ ".github/workflows/tests.yml": "changed\n", "docker/gp/gp.mjs": "changed\n" });
+    const why = "run 900 (https://github.com/o/r/actions/runs/900), pull request #7 at aaaaaaaaaaaa, tree 777777777777";
+    for (const [from, to] of [[before, docs], [docs, adapter], [adapter, workflow]]) {
+      const plain = run(repo.dir, "push", from, to);
+      const borrowed = run(repo.dir, "push", from, to, { EVALS_BORROWED: why });
+      assert.equal(borrowed.status, 0, borrowed.log);
+      assert.match(plain.log, /^evals: true/m, "without it, a push calls the evals");
+      assert.match(borrowed.log, new RegExp(`^evals: false \\(its tree already passed the evals: ${why.replace(/[().#]/g, "\\$&")}\\)$`, "m"));
+      assert.deepEqual(running(borrowed), running(plain).filter((name) => name !== "evals"), "every row but the evals is as it was");
+      assert.equal(borrowed.outputs.evals, "false");
+    }
+    // Several lines in the text stay one line of the table.
+    const lines = run(repo.dir, "push", before, docs, { EVALS_BORROWED: "run 1\nrun 2" });
+    assert.match(lines.log, /^evals: false \(its tree already passed the evals: run 1 run 2\)$/m);
+    // An empty value, or none, is no borrowing.
+    for (const value of ["", undefined]) {
+      const none = run(repo.dir, "push", before, docs, value === undefined ? {} : { EVALS_BORROWED: value });
+      assert.match(none.log, /^evals: true \(a push to main runs it whatever changed\)$/m);
+    }
+  } finally {
+    repo.done();
+  }
+});
+
+test("a pull request, a merge group and a run by hand ignore a borrowed verdict: the evals are called as for any change", () => {
+  const repo = repository();
+  try {
+    const before = repo.commit(base);
+    const docker = repo.commit({ "docker/gp/gp.mjs": "changed\n" });
+    const docs = repo.commit({ "docs/layout.md": "changed\n" });
+    const why = "run 900, pull request #7";
+    for (const event of ["pull_request", "merge_group"]) {
+      assert.deepEqual(running(run(repo.dir, event, before, docker, { EVALS_BORROWED: why })), running(run(repo.dir, event, before, docker)), event);
+      assert.ok(running(run(repo.dir, event, before, docker, { EVALS_BORROWED: why })).includes("evals"), `${event}: a change the evals read still calls them`);
+      assert.deepEqual(running(run(repo.dir, event, docker, docs, { EVALS_BORROWED: why })), running(run(repo.dir, event, docker, docs)), event);
+    }
+    const byHand = run(repo.dir, "workflow_dispatch", before, docs, { EVALS_BORROWED: why });
+    assert.ok(running(byHand).includes("evals"), "a run by hand calls everything, the evals included");
+    assert.deepEqual(running(byHand), running(run(repo.dir, "workflow_dispatch", before, docs)));
+  } finally {
+    repo.done();
+  }
+});
+
 // The script of `all-tests` in tests.yml, run as the job runs it, with the `needs` it would get. A skipped evals job passes only
 // when `changes` said the evals do not apply; merge-by-policy reads only all-tests (.github/required-checks), so this is its rule too.
 const allTests = (needs) => {

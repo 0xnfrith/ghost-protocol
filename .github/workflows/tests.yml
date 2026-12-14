@@ -8,7 +8,9 @@
 # (the docs, say) calls only them. Two test workflows find their tests by name, so a new test or eval needs no change here:
 # tool-tests runs every tools/<name>/test and docker/test, and evals runs evals/ci/run (and passes with a notice where there is none). A change to any file under .github/ calls every one, and so does running this workflow by hand.
 # The evals run on a pull request only when it changes what they read (their row is held to that by .github/tests-to-run.test.mjs),
-# and on every push to main whatever it changed, so that each merge is evaluated.
+# and on every push to main whatever it changed, so that each merge is evaluated. One push does not call them: one whose tree is
+# exactly the tree that the evals of its pull request's last run passed on (a squash merge whose base has not moved since). Its trees
+# are the same, so a second run would test nothing new; .github/tree-skip.sh says when, and the run that is borrowed is named.
 # `all-tests` waits for all of them and fails unless the list was made and each test workflow did what the list said: passed when
 # it was called, was skipped when it was not.
 #
@@ -65,11 +67,13 @@ jobs:
       # An edit of the title or description at a head with an earlier verdict: all-tests copies it (.github/carry-verdict.sh).
       edit: ${{ steps.carry.outputs.edit }}
       carried: ${{ steps.carry.outputs.carried }}
-    # carry-verdict.sh reads the head's earlier all-tests check run and the workflow run it came from.
+    # carry-verdict.sh reads the head's earlier all-tests check run and the workflow run it came from; tree-skip.sh reads the pull request a
+    # pushed commit merged, its runs and their jobs, and the annotation of the job that wrote the tree down.
     permissions:
       contents: read
       checks: read
       actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,10 +82,26 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .github/check/node-version
+      # The tree this run's jobs run on, written down in an annotation of this job so that a later push of the same tree can find it
+      # (.github/tree-skip.sh): a pull request's jobs check out its merge commit, a push's its own commit, and github.sha is that commit.
+      # Bookkeeping: a tree that cannot be read writes nothing, which means no push ever borrows from this run.
+      - name: The tree these tests run on
+        id: tree
+        run: |
+          tree=$(git rev-parse "${GITHUB_SHA}^{tree}" 2>/dev/null) || tree=""
+          if [[ $tree =~ ^[0-9a-f]{40}$ ]]; then
+            echo "tree=$tree" >> "$GITHUB_OUTPUT"
+            echo "::notice title=tested tree::tree=$tree commit=$GITHUB_SHA"
+          else
+            echo "tree=" >> "$GITHUB_OUTPUT"
+            echo "::warning title=tested tree::the tree of $GITHUB_SHA could not be read, so no later push can borrow this run's verdict"
+          fi
       - name: The test of the script that picks the tests
         run: node --test .github/tests-to-run.test.mjs
       - name: The test of the script that copies a verdict
         run: node --test .github/carry-verdict.test.mjs
+      - name: The test of the script that lets a push borrow the evals' verdict
+        run: node --test .github/tree-skip.test.mjs
       - name: An edit of the title or description (may the head's earlier verdict stand?)
         id: carry
         env:
@@ -93,6 +113,15 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: .github/carry-verdict.sh
+      - name: A push to main (does its tree already stand evaluated?)
+        id: skip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          TREE: ${{ steps.tree.outputs.tree }}
+        run: .github/tree-skip.sh
       - name: The changed files, and the tests they call
         id: match
         env:
@@ -102,6 +131,9 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           # An edit that copies the earlier verdict: the gates alone are called (carry-verdict.sh).
           CARRY: ${{ steps.carry.outputs.edit == 'true' && '1' || '' }}
+          # A push whose tree the evals of its pull request's last run passed on: the evals are not called, and the table names the run
+          # (tree-skip.sh; tests-to-run.sh ignores it for any event but a push).
+          EVALS_BORROWED: ${{ steps.skip.outputs.skip == 'true' && steps.skip.outputs.borrowed || '' }}
         run: .github/tests-to-run.sh
 
   install-test:
