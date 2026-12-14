@@ -36,10 +36,10 @@ const repository = () => {
 };
 
 // Runs the script in `dir` and returns its exit status, its log, and the outputs it wrote, as an object.
-const run = (dir, EVENT, BASE, HEAD) => {
+const run = (dir, EVENT, BASE, HEAD, extra = {}) => {
   const out = join(dir, "..", `${dir.split("/").pop()}.output`);
   writeFileSync(out, "");
-  const result = spawnSync("bash", [script], { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, EVENT, BASE, HEAD, GITHUB_OUTPUT: out } });
+  const result = spawnSync("bash", [script], { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, EVENT, BASE, HEAD, GITHUB_OUTPUT: out, ...extra } });
   const outputs = Object.fromEntries(readFileSync(out, "utf8").split("\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
   rmSync(out, { force: true });
   return { status: result.status, log: result.stdout + result.stderr, outputs };
@@ -631,4 +631,51 @@ test("all-tests passes a skipped evals job only when the change did not call the
   assert.match(unknown.log, /Working out which tests apply failed/);
   const required = readFileSync(join(root, ".github/required-checks"), "utf8").split("\n").filter((line) => line && !line.startsWith("#"));
   assert.deepEqual(required, ["15368 all-tests"], "merge-by-policy and the ruleset read all-tests alone");
+});
+
+// An edit of the title or the description that copies the head's earlier verdict (CARRY=1, set from .github/carry-verdict.sh): the gates
+// alone are called, whatever the change touches, and the table says why; without CARRY the same change calls what it reads.
+test("an edit that copies the head's verdict calls the gates alone, and any other pull request calls what it reads", () => {
+  const repo = repository();
+  try {
+    const first = repo.commit(base);
+    const head = repo.commit({ "docker/gp/gp.mjs": "changed\n", ".github/workflows/tests.yml": "changed\n" });
+    const copied = run(repo.dir, "pull_request", first, head, { CARRY: "1" });
+    assert.deepEqual(running(copied), ["gates"], copied.log);
+    assert.match(copied.log, /an edit at the head's green result/);
+    const normal = run(repo.dir, "pull_request", first, head);
+    assert.ok(running(normal).length > 1, "without CARRY a change under .github/ calls everything");
+    for (const value of ["", "0", "true", "yes"]) {
+      const other = run(repo.dir, "pull_request", first, head, { CARRY: value });
+      assert.deepEqual(running(other), running(normal), `CARRY=${value} is not CARRY=1`);
+    }
+  } finally {
+    repo.done();
+  }
+});
+
+test("an edit that copies a verdict: all-tests passes it when the copied verdict is a success, and never otherwise", () => {
+  const copy = (carried, over = {}) => {
+    const n = needs({ gates: "true" }, over);
+    n.changes.outputs.edit = "true";
+    n.changes.outputs.carried = carried;
+    return allTests(n);
+  };
+  const passed = copy("success");
+  assert.equal(passed.status, 0, passed.log);
+  assert.match(passed.log, /Every test that applies passed/);
+  for (const carried of ["failed: the head's newest all-tests ended failure", "cancelled: x", "pending: x", "missing: x", "not from tests.yml: x", ""]) {
+    const failed = copy(carried);
+    assert.equal(failed.status, 1, `${carried}: ${failed.log}`);
+    assert.match(failed.log, /^::error::an edit of the title or description copies the earlier verdict of the head, and it is not a pass/m);
+  }
+  const heavy = copy("success", { evals: "success" }); // an edit's run that ran a test it should have skipped
+  assert.equal(heavy.status, 1, "a test that ran when the row said false is still a problem");
+  const gatesRed = copy("success", { gates: "failure" });
+  assert.equal(gatesRed.status, 1, "the gates still have to pass on an edit");
+  // Not an edit: the two outputs change nothing, in either value they have.
+  const plain = needs({ gates: "true" }, {});
+  plain.changes.outputs.edit = "false";
+  plain.changes.outputs.carried = "";
+  assert.equal(allTests(plain).status, 0);
 });

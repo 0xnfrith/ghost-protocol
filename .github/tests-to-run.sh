@@ -10,6 +10,8 @@
 # A change to any file under .github/ calls every test workflow: this script decides what runs, and install-test checks the workflows
 # and the list of required checks. So does a BASE or HEAD that is not in the history (a force push, say).
 #
+# CARRY=1 (an edit of a title or description that copies the head's earlier verdict, .github/carry-verdict.sh) calls the gates alone.
+#
 # Appends to $GITHUB_OUTPUT one line per row below, `<name>=true` or `<name>=false`, and `rows=<every name>`, which `all-tests`
 # compares with its jobs. Writes a table to $GITHUB_STEP_SUMMARY when that is set. Fails, and writes no output, when a file the change
 # adds or edits is named by no row and is not in the list of paths that no test reads.
@@ -182,6 +184,11 @@ for row in "${rows[@]}"; do
       run=true
       why="a push to main runs it whatever changed"
     fi
+  fi
+  # An edit of the title or the description at the head's own green result (CARRY=1, from .github/carry-verdict.sh): the gates run and no
+  # other test does, because tests.yml's all-tests copies that earlier verdict instead of asking the tests again.
+  if [ "${CARRY:-}" = 1 ]; then
+    if [ "$name" = gates ]; then run=true; why="an edit at the head's green result: the gates alone"; else run=false; why="an edit at the head's green result: its earlier verdict stands"; fi
   fi
   out+="$name=$run"$'\n'
   echo "| $name | $run | $why |" >>"$summary"
