@@ -161,6 +161,8 @@ jobs:
           GP_EVAL_GITHUB_TOKEN: ${{ github.token }}
           # The job's time limit, as above: evals/ci/run starts no second try later than 15 minutes before it.
           GP_EVAL_JOB_MINUTES: 210
+          # The daily cap of the evals' spend in dollars (evals/ci/cap): the repository variable, empty or unset for no cap.
+          GP_EVAL_DAILY_CAP_USD: ${{ vars.GP_EVAL_DAILY_CAP_USD }}
           # Where the harness keeps its ledgers; the step after this one keeps them.
           GP_EVAL_STATE_DIR: ${{ runner.temp }}/eval-state
         run: |
