@@ -1,5 +1,7 @@
-# v0.23.13
+# v0.23.14
 
-- hosted: the agent's notes come as a prompt's additional context, not as keys typed into its terminal
-- evals: every agent signs in by workload identity federation, never a plan token
-- docker: the entrypoint's plugin commands run with the federation sign-in hidden
+- evals: the federation rule and the organization are repository variables, not written in .github/
+- unattended mode: Claude Code's own denyInsteadOfPrompting where claude has it, and the permission hook where it does not
+- merge-by-policy: in no-approval mode every pull request waits for the reviewer App's approval of its head
+- hosted: the old option copies leave the user's settings once the managed baseline is in place
+- hooks: a work ledger of what a turn left running, and the pulse reads it in place of Claude Code's session files
