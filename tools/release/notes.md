@@ -1,7 +1,7 @@
-# v0.23.14
+# v0.23.15
 
-- evals: the federation rule and the organization are repository variables, not written in .github/
-- unattended mode: Claude Code's own denyInsteadOfPrompting where claude has it, and the permission hook where it does not
-- merge-by-policy: in no-approval mode every pull request waits for the reviewer App's approval of its head
-- hosted: the old option copies leave the user's settings once the managed baseline is in place
-- hooks: a work ledger of what a turn left running, and the pulse reads it in place of Claude Code's session files
+- tests.yml: an edit of a title or description copies the head's earlier all-tests verdict, and the evals are not run again
+- tests.yml: a push to main whose tree the evals of its pull request's last run already passed on does not call them again
+- evals: a daily cap of the CI evals' spend, off until a repository variable sets it
+- eval-burn-day: take out the schedule, a clock outside the repository dispatches it
+- hosted: a box given a persona may also be given its own layout and core memory (GP_PERSONA_PARTS)
