@@ -3,12 +3,13 @@
 # operator (the eval channel while the secret GP_EVAL_BURN_CHANNEL_ID is not set), and writes it to the job's summary. The sum is an estimate at list prices; the Claude plan's credit meter is the
 # real figure. Run it by hand from the Actions tab for another day.
 #
+# There is no `schedule:` here: a clock outside this repository dispatches this workflow at 00:20 UTC (GitHub's own timer ran it 11 to 15
+# hours late). Do not add one back, or the day is summed twice.
+#
 # evals/ is not copied into the public repository, so there this workflow finds no evals/ci/burn-day and passes with a notice.
 name: eval-burn-day
 
 on:
-  schedule:
-    - cron: "20 0 * * *" # 00:20 UTC, the day before
   workflow_dispatch:
     inputs:
       date:
