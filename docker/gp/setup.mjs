@@ -4,7 +4,8 @@
 //   - the plugin's options, in ~/.claude/settings.json and in the instance's
 //     settings file (start's GP_SETTINGS), with unattended on and load_proof off;
 //   - the persona, from the image's persona/agent.md with the name filled in, or, where the box was given a persona of its own
-//     (GP_PERSONA_TEMPLATE), that persona with the workspace layout, the core memory and the Buzz rules after it (prompt.mjs);
+//     (GP_PERSONA_TEMPLATE), that persona with the workspace layout, the core memory and the Buzz rules after it (prompt.mjs), the
+//     layout and the core memory being the box's own where it was given a folder of parts (GP_PERSONA_PARTS);
 //   - the instance's home, a git checkout with a minimal instance manifest;
 //   - Claude Code's model and its effort, once per volume, where the owner set
 //     none (claudeDefaults);
@@ -25,7 +26,7 @@ import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { DATA, L, NAME, ROOT, PLUGIN_ID } from "./layout.mjs";
 import { GP_ROOT } from "./paths.mjs";
-import { CORE_MEMORY_MD, PROMPT_MAX, systemPrompt } from "./prompt.mjs";
+import { CORE_MEMORY_MD, PROMPT_MAX, givenParts, systemPrompt } from "./prompt.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
 import { currentFolders, foldersText } from "./folders.mjs";
 import { profileServerName, setProfileTool } from "./mcpentry.mjs";
@@ -356,6 +357,9 @@ export function setup(env = process.env) {
 
   const foldersPart = foldersText(shared);
   const given = givenPersona(env);
+  const ownParts = givenParts(env);
+  for (const line of ownParts.notes) note(line);
+  if (!given && Object.keys(ownParts.parts).length) note("GP_PERSONA_PARTS is set but no persona was given (GP_PERSONA_TEMPLATE): the image's persona has no parts to replace");
   if (given) {
     const prompt = systemPrompt({
       template: given,
@@ -363,6 +367,7 @@ export function setup(env = process.env) {
       vars: { root: ROOT, home: L.home, gp_root: GP_ROOT, gpdir: dirname(L.persona), data: DATA },
       folders: foldersPart,
       dir: join(GP_ROOT, "persona"),
+      parts: ownParts.parts,
     });
     const bytes = Buffer.byteLength(prompt);
     if (bytes > PROMPT_MAX) note(`the system prompt is ${bytes} bytes, over ${PROMPT_MAX}: start passes one this long as a file, which Claude Code's /fork refuses`);

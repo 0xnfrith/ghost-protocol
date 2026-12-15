@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, statSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, statSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -9,7 +9,7 @@ const data = mkdtempSync(join(tmpdir(), "gp-setup-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { setup, slugOf, readJson, personaText, givenPersona, claudeMdText } = await import("../setup.mjs");
-const { CORE_MEMORY_MD, PROMPT_MAX, RULES_MARK } = await import("../prompt.mjs");
+const { CORE_MEMORY_MD, PROMPT_MAX, RULES_MARK, systemPrompt } = await import("../prompt.mjs");
 const { writeJson } = await import("../files.mjs");
 const { GP_ROOT } = await import("../paths.mjs");
 const OWNER = "ab".repeat(32);
@@ -212,5 +212,79 @@ test("a system prompt over the size start passes as text is said in the log, and
   assert.match(out, new RegExp(`the system prompt is \\d+ bytes, over ${PROMPT_MAX}`));
   assert.ok(Buffer.byteLength(readFileSync(L.persona, "utf8")) > PROMPT_MAX);
   writeFileSync(given, GIVEN);
+  assert.doesNotMatch(said(() => setup({ GP_PERSONA_TEMPLATE: given })).out, /the system prompt is/);
+});
+
+// --- parts a box was given (GP_PERSONA_PARTS): the layout and the core memory of the system prompt ---
+
+const TEAM_LAYOUT = "## Team layout\n\nYour root is {{root}} and your home {{home}}. Your steps live on the task.\n";
+const TEAM_MEMORY = "## Your memory\n\nLessons and feedback only. Your home file is {{home}}/CLAUDE.md.\n";
+function parts(files) {
+  const d = mkdtempSync(join(data, "parts-"));
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(d, name), text);
+  return d;
+}
+
+test("a box given no parts, or an empty folder of them, or none at all, gets the same system prompt, byte for byte, as before parts existed", () => {
+  writeFileSync(given, GIVEN);
+  assert.equal(said(() => setup({ GP_PERSONA_TEMPLATE: given })).result, "ok");
+  const plain = readFileSync(L.persona, "utf8");
+  assert.ok(!plain.includes("owner's folders"), "this volume shares no folders, so the legacy prompt below has none either");
+  const vars = { root: join(data, "work"), home: L.home, gp_root: GP_ROOT, gpdir: join(data, ".gp"), data };
+  const was = [GIVEN.replaceAll("{{name}}", "Ada Lovelace").trim()]
+    .concat(["workspace-layout.md", "core-memory.md"].map((f) => Object.entries(vars).reduce((t, [k, v]) => t.replaceAll(`{{${k}}}`, v), readFileSync(join(GP_ROOT, "persona", f), "utf8")).trim()))
+    .concat([readFileSync(join(GP_ROOT, "persona", "buzz-rules.md"), "utf8").trim()])
+    .join("\n\n") + "\n";
+  assert.equal(plain, was, "the prompt this image made before a box could be given parts");
+  for (const env of [{ GP_PERSONA_PARTS: "" }, { GP_PERSONA_PARTS: parts({}) }, { GP_PERSONA_PARTS: parts({ "unrelated.txt": "x" }) }, { GP_PERSONA_PARTS: join(data, "nowhere") }]) {
+    assert.equal(said(() => setup({ GP_PERSONA_TEMPLATE: given, ...env })).result, "ok");
+    assert.equal(readFileSync(L.persona, "utf8"), plain, JSON.stringify(env));
+  }
+});
+
+test("a persona with parts: the box's layout and core memory take the image's place in the system prompt, and the home's CLAUDE.md is still the core memory's title", () => {
+  const d = parts({ "workspace-layout.md": TEAM_LAYOUT, "core-memory.md": TEAM_MEMORY });
+  writeFileSync(given, GIVEN);
+  const { result, out } = said(() => setup({ GP_PERSONA_TEMPLATE: given, GP_PERSONA_PARTS: d }));
+  assert.equal(result, "ok");
+  assert.doesNotMatch(out, /GP_PERSONA_PARTS/, "nothing to say about parts that are usable");
+  const prompt = readFileSync(L.persona, "utf8");
+  assert.ok(prompt.includes(`## Team layout\n\nYour root is ${join(data, "work")} and your home ${L.home}. Your steps live on the task.`));
+  assert.ok(prompt.includes(`Your home file is ${L.home}/CLAUDE.md.`));
+  assert.ok(!prompt.includes("## Workspace layout") && !prompt.includes("tasks.md") && !prompt.includes("## Core memory"));
+  assert.ok(prompt.includes(RULES_MARK) && prompt.includes("# Buzz rules"), "the Buzz rules stay");
+  assert.ok(!/\{\{|\}\}/.test(prompt));
+  assert.equal(mode(L.persona), 0o644);
+  assert.equal(readFileSync(L.claudeMd, "utf8"), CORE_MEMORY_MD);
+  // taking the parts away again gives the image's own back
+  assert.equal(said(() => setup({ GP_PERSONA_TEMPLATE: given })).result, "ok");
+  assert.ok(readFileSync(L.persona, "utf8").includes("## Workspace layout"));
+});
+
+test("a part that cannot be used, and a part folder with no persona given, are said in the log; the image's persona and parts are used", () => {
+  writeFileSync(given, GIVEN);
+  const bad = parts({ "workspace-layout.md": " \n", "buzz-rules.md": "x" });
+  const { result, out } = said(() => setup({ GP_PERSONA_TEMPLATE: given, GP_PERSONA_PARTS: bad }));
+  assert.equal(result, "ok");
+  assert.match(out, /GP_PERSONA_PARTS: workspace-layout.md is empty; the image's part is used/);
+  assert.match(out, /GP_PERSONA_PARTS: buzz-rules.md is not a part a box can replace; left out/);
+  assert.ok(readFileSync(L.persona, "utf8").includes("## Workspace layout"));
+  // no persona given: the image's own persona, which has no parts to replace
+  const d = parts({ "workspace-layout.md": TEAM_LAYOUT });
+  assert.equal(said(() => setup({})).result, "ok");
+  const image = readFileSync(L.persona, "utf8");
+  const none = said(() => setup({ GP_PERSONA_PARTS: d }));
+  assert.equal(none.result, "ok");
+  assert.match(none.out, /GP_PERSONA_PARTS is set but no persona was given \(GP_PERSONA_TEMPLATE\)/);
+  assert.equal(readFileSync(L.persona, "utf8"), image, "the image's persona, unchanged");
+});
+
+test("parts that take the prompt over the size start passes as text are said in the log, and the prompt is still written", () => {
+  writeFileSync(given, GIVEN);
+  const big = parts({ "workspace-layout.md": `${TEAM_LAYOUT}${"A line of the team's own layout.\n".repeat(400)}` });
+  const { result, out } = said(() => setup({ GP_PERSONA_TEMPLATE: given, GP_PERSONA_PARTS: big }));
+  assert.equal(result, "ok");
+  assert.match(out, new RegExp(`the system prompt is \\d+ bytes, over ${PROMPT_MAX}`));
+  assert.ok(Buffer.byteLength(readFileSync(L.persona, "utf8")) > PROMPT_MAX);
   assert.doesNotMatch(said(() => setup({ GP_PERSONA_TEMPLATE: given })).out, /the system prompt is/);
 });
