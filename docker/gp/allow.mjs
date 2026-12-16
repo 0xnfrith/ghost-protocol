@@ -1,7 +1,11 @@
 // gp allow: the senders besides the owner, in one file that the adapter reads again when it changes (BUZZ_ALLOWLIST_FILE, adapters/buzz/src/allowlist.mjs).
 //   gp allow list | add <key, hex or npub1> | remove <key>
 // The owner is not in the file: it is cfg.owner, always allowed, trusted and the operator, and nothing here adds, removes or changes it. A hosted agent's other senders are `order`
-// entries that each pull rewrites, so removing one by hand is refused; the ones added by hand are `local`. The file is replaced in one step, as the adapter asks.
+// entries that each pull rewrites, so removing one by hand is refused, and `owner` entries, which the owner added by their own word through the agent's `senders` tool
+// (adapters/buzz/src/senders.mjs) with their signed message beside each, and which nothing here rewrites; the ones added by hand are `local`. On a hosted agent the adapter
+// counts only `order` and proven `owner` entries, so `gp allow add` is refused there (the owner asks the agent instead). The file's other fields (`used`: the owner's messages
+// already used) are kept as they are. The file is replaced in one step, as the adapter asks.
+import { existsSync } from "node:fs";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
@@ -10,18 +14,21 @@ import { adapter } from "./paths.mjs";
 const MAX_ENTRIES = 64;
 
 export const readAllowlist = () => (Array.isArray(readJson(L.allowlist).entries) ? readJson(L.allowlist).entries.filter((e) => typeof e?.pubkey === "string") : []);
-const write = (entries) => writeJson(L.allowlist, { entries }, 0o644);
+// The file's other fields stay: the owner's used messages (`used`) are the senders tool's, and losing them would let one be used again.
+const write = (entries) => writeJson(L.allowlist, { ...readJson(L.allowlist), entries }, 0o644);
+// A hosted agent, as the entrypoint tells one (it sets GP_GUARD_OWNER, which the adapter's allowlist reads, when this file is there).
+const hostedBox = () => existsSync(L.hosted);
 
 /** The file exists, so the adapter reads an empty list and not a missing file. */
 export function ensureAllowlist() {
   if (readJson(L.allowlist).entries === undefined) write([]);
 }
 
-/** The order service's senders after the owner replace the `order` entries; the local ones stay, except one the order now lists. */
+/** The order service's senders after the owner replace the `order` entries; the local and owner ones stay, except one the order now lists. */
 export function setOrderSenders(owner, senders) {
   const order = senders.filter((k) => k !== owner);
-  const local = readAllowlist().filter((e) => e.source === "local" && !order.includes(e.pubkey) && e.pubkey !== owner);
-  write([...order.map((pubkey) => ({ pubkey, source: "order" })), ...local]);
+  const kept = readAllowlist().filter((e) => (e.source === "local" || e.source === "owner") && !order.includes(e.pubkey) && e.pubkey !== owner);
+  write([...order.map((pubkey) => ({ pubkey, source: "order" })), ...kept]);
 }
 
 /** A key from the env seed (BUZZ_ALLOWED_PUBKEYS after the first): a local entry. */
@@ -40,7 +47,7 @@ export async function allow(argv, out) {
   const entries = readAllowlist();
   if (sub === "list") {
     out.kv("OWNER", owner || "none");
-    for (const e of entries) out.kv("ALLOWED", `${e.pubkey} ${e.source === "order" ? "order" : "local"}`);
+    for (const e of entries) out.kv("ALLOWED", `${e.pubkey} ${e.source === "order" ? "order" : e.source === "owner" ? "owner" : "local"}`);
     return 0;
   }
   const { parsePublicKey } = await import(adapter("src/config.mjs"));
@@ -53,6 +60,7 @@ export async function allow(argv, out) {
   if (pubkey === owner) throw new GpError("owner-fixed", "that is the owner: the owner is always allowed, is not in this list, and nothing here changes it");
   const found = entries.find((e) => e.pubkey === pubkey);
   if (sub === "add") {
+    if (hostedBox()) throw new GpError("hosted-owner-only", "on a hosted agent only the order service's senders and the ones its owner adds by their own word count: the owner asks the agent (its senders tool)");
     if (found) out.kv("ALLOW", "already");
     else if (entries.length >= MAX_ENTRIES) throw new GpError("too-many", `the list holds ${MAX_ENTRIES} senders at most`);
     else (write([...entries, { pubkey, source: "local" }]), out.kv("ALLOW", "added"));

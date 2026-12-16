@@ -786,6 +786,7 @@ export class RelayListener {
     const before = this.channels;
     const changed = !sameList(rooms, before) || !sameList([...partners.keys()].sort(), [...this.partners.keys()].sort());
     this.info = info;
+    this.roomsRead = true; // the rooms' metadata is the relay's own, read at least once (the sender allowlist's owner DM, src/allowlist.mjs)
     this.partners = partners;
     this.channels = rooms;
     if (!changed) return;

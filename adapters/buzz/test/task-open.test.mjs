@@ -382,7 +382,11 @@ test("a bad task channel or label never stops the channel: task_open and task_up
 test("every tool the channel can list is on the hosted guard's list of the channel's tools", async () => {
   const { CHANNEL_SAFE, classify } = await import("../src/owner-guard.mjs");
   const dir = tempDir("task-open-guard");
-  const { ch } = await open({ BUZZ_STATUS: "on", BUZZ_STATUS_AGENTS: builder.pubkey, GP_INSTANCE_NAME: "guard-check", XDG_STATE_HOME: join(dir, "xdg"), BUZZ_PRESENCE: "off", BUZZ_ACTIVITY: "off" }, { dir });
+  // Every tool on: the status tools, and `senders`, which a hosted agent with an allowlist file has.
+  const { ch } = await open(
+    { BUZZ_STATUS: "on", BUZZ_STATUS_AGENTS: builder.pubkey, GP_INSTANCE_NAME: "guard-check", XDG_STATE_HOME: join(dir, "xdg"), BUZZ_PRESENCE: "off", BUZZ_ACTIVITY: "off", GP_GUARD_OWNER: builder.pubkey, BUZZ_ALLOWLIST_FILE: join(dir, "allowlist.json") },
+    { dir },
+  );
   const names = (await ch.client.listTools()).tools.map((t) => t.name);
   assert.deepEqual([...names].sort(), [...CHANNEL_SAFE].sort(), "a new channel tool must be classified in src/owner-guard.mjs");
   for (const n of names) assert.equal(classify(n, true), "safe", n);

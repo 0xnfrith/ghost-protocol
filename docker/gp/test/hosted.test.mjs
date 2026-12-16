@@ -186,8 +186,11 @@ test("the other senders are in the allowlist file only: a sync replaces the orde
   s.senders = [s.ownerPubkey, a, b];
   await boot(s);
   assert.deepEqual(allow(), [{ pubkey: a, source: "order" }, { pubkey: b, source: "order" }]);
-  const { allow: allowCommand } = await import("../allow.mjs");
-  await allowCommand(["add", c], makeOut({ write() {} }, { write() {} }));
+  const { allow: allowCommand, addLocal } = await import("../allow.mjs");
+  // On a hosted agent `gp allow add` is refused (only the order's and the owner's proven senders count there); a local entry can still come from
+  // the env seed (addLocal), and a sync keeps it as before.
+  await assert.rejects(allowCommand(["add", c], makeOut({ write() {} }, { write() {} })), (err) => err.code === "hosted-owner-only");
+  assert.equal(addLocal(c, s.ownerPubkey), true);
   s.senders = [s.ownerPubkey, b, d];
   assert.equal((await gp(["sync"])).code, 0);
   assert.deepEqual(allow(), [{ pubkey: b, source: "order" }, { pubkey: d, source: "order" }, { pubkey: c, source: "local" }]);

@@ -55,7 +55,7 @@ test("text that is not the allowlist shape gives null", () => {
   for (const text of ["", "{", "null", "[]", "42", '"x"', "{}", '{"entries":{}}', '{"entries":"x"}', `[{"pubkey":"${listed.pubkey}"}]`]) {
     assert.equal(parseAllowlistFile(text), null, text);
   }
-  assert.deepEqual(parseAllowlistFile('{"entries":[]}'), { keys: new Set(), skipped: 0 });
+  assert.deepEqual(parseAllowlistFile('{"entries":[]}'), { keys: new Set(), owned: new Map(), used: [], removed: [], skipped: 0, uncounted: 0 });
 });
 
 test("off unless a list or a file is set: everyone is allowed, and it says so once", () => {

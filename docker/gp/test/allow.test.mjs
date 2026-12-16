@@ -71,3 +71,30 @@ test("setup points the adapter at the file, and the env's other keys go in it, n
   assert.equal(setup({}), "ok");
   assert.deepEqual([existsSync(L.allowlist), file()], [true, { entries: [] }], "the file is there, so the adapter reads an empty list and not a missing file");
 });
+
+test("the owner's entries (the senders tool's) and its used messages survive a pull of the order's senders and a gp allow change, and list says owner", async () => {
+  const { setOrderSenders } = await import("../allow.mjs");
+  const proof = { id: "e1".repeat(32), kind: 9, pubkey: OWNER, content: "let them talk to you", tags: [], created_at: 1, sig: "00" };
+  writeJson(L.allowlist, { entries: [{ pubkey: A, source: "owner", event: proof }, { pubkey: B, source: "local" }], used: [`${proof.id}:add:${A}`] }, 0o644);
+  const C = "c3".repeat(32);
+  setOrderSenders(OWNER, [OWNER, C]);
+  assert.deepEqual(file(), { entries: [{ pubkey: C, source: "order" }, { pubkey: A, source: "owner", event: proof }, { pubkey: B, source: "local" }], used: [`${proof.id}:add:${A}`] });
+  assert.match((await gp("allow", "list")).stdout, new RegExp(`^GP_ALLOWED=${C} order\\nGP_ALLOWED=${A} owner\\nGP_ALLOWED=${B} local$`, "m"));
+  await gp("allow", "remove", B);
+  assert.deepEqual(file().used, [`${proof.id}:add:${A}`], "gp allow keeps the file's used messages");
+  // The order now lists the owner's sender itself: one entry, the order's.
+  setOrderSenders(OWNER, [OWNER, A]);
+  assert.deepEqual(file().entries, [{ pubkey: A, source: "order" }]);
+});
+
+test("on a hosted agent gp allow add is refused (only the order's and the owner's proven senders count there); remove still works", async () => {
+  writeJson(L.hosted, { order_url: "https://order.example.com", agent_pubkey: "dd".repeat(32) });
+  try {
+    writeJson(L.allowlist, { entries: [{ pubkey: B, source: "local" }] }, 0o644);
+    assert.equal((await gp("allow", "add", A)).error, "hosted-owner-only");
+    assert.deepEqual(file().entries, [{ pubkey: B, source: "local" }]);
+    assert.match((await gp("allow", "remove", B)).stdout, /^GP_ALLOW=removed$/m);
+  } finally {
+    rmSync(L.hosted);
+  }
+});

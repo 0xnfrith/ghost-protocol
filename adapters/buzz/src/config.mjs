@@ -181,6 +181,18 @@ export function loadConfig(env, secret) {
   // The sender allowlist is on when either of these is set; see allowlist.mjs.
   const allowedPubkeys = lenientPublicKeys(env, "BUZZ_ALLOWED_PUBKEYS");
   const allowlistFile = pathSetting(env, "BUZZ_ALLOWLIST_FILE");
+  // A hosted agent (GP_GUARD_OWNER, the owner's key, set by the container's entrypoint for an agent an order service made): the
+  // allowlist file's entries count only when proven (allowlist.mjs), and the `senders` tool changes them on the owner's word.
+  // A hosted agent is told by GP_GUARD_FILE too (the entrypoint sets both): one whose owner's key is missing or unreadable is still hosted, and
+  // fails closed (allowlist.mjs: only the order service's entries count; the `senders` tool refuses), never "every file entry counts".
+  const hostedOwnerSetting = setting(env, "GP_GUARD_OWNER");
+  let hostedOwner;
+  try {
+    hostedOwner = hostedOwnerSetting ? parsePublicKey(hostedOwnerSetting, "GP_GUARD_OWNER") : undefined;
+  } catch {
+    hostedOwner = undefined;
+  }
+  const hosted = Boolean(setting(env, "GP_GUARD_FILE")) || Boolean(hostedOwnerSetting);
 
   const ownPubkey = publicKeyOf(secret);
   const watchSetting = setting(env, "BUZZ_WATCH_PUBKEY");
@@ -196,6 +208,8 @@ export function loadConfig(env, secret) {
     trusted,
     allowedPubkeys,
     allowlistFile,
+    hostedOwner,
+    hosted,
     ownPubkey,
     watchPubkey,
     authTag: parseAuthTag(env, ownPubkey),

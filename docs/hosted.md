@@ -80,11 +80,14 @@ The first sender of the config is the **owner**: the one allowed, trusted and op
 
 ```
 docker exec gp-agent gp allow list
-docker exec gp-agent gp allow add <public key, hex or npub1>
 docker exec gp-agent gp allow remove <public key>
 ```
 
-`gp allow` never touches the owner. The service's other senders are `order` entries that each pull rewrites, so removing one by hand is refused; the ones added by hand are `local` and stay.
+(`gp allow add` is refused on a hosted agent: see below.)
+
+`gp allow` never touches the owner. The service's other senders are `order` entries that each pull rewrites, so removing one by hand is refused.
+
+**Only the order's and the owner's senders count.** A hosted agent's adapter counts an entry only when the order service wrote it, or when the owner added it by their own word: the owner asks the agent in plain words, in their DM with it or mentioning it ("let @Alice talk to you", "stop listening to @Alice"), and the agent calls its channel's `senders` tool with the id of that message. The channel reads the message from the agent's relay and checks that it is the owner's, signed, addressed to the agent, at most 15 minutes old and naming that person; it keeps the owner's signed message beside the entry (`source: "owner"`), and the ids it has used, so a message is never used twice, and tells the owner of each change in their DM. Anyone else's request changes nothing. An entry written by hand (`local`), or by the agent itself, lets nobody in, so `gp allow add` is refused on a hosted agent; `gp allow remove` still works. The adapter's README, "The `senders` tool", has the rules.
 
 ## The skills pack
 
