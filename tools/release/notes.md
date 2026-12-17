@@ -1,3 +1,3 @@
-# v0.23.20
+# v0.23.21
 
-- evals: a reached daily cap passes, marked "evals not run", behind GP_EVAL_CAP_SKIP
+- managed settings: the owner's model in a client drop-in, and the profile tool from a plugin
