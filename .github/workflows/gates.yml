@@ -72,7 +72,10 @@ jobs:
 
   # A release bump changes the version and the notes alone (tools/release/bump-only): a pull request from release/next that changes
   # anything else is red here, and all-tests with it, so the check is required. Every other pull request, push and merge group passes
-  # at once. Its tests: tools/release/t/bump-only.sh.
+  # at once. The check that runs is the base commit's copy of the script, read from git into a temporary file, never the copy in the
+  # pull request's own checkout: a bump that also edits the script is judged by the rules it would change, and the base's copy refuses
+  # it for touching a third file. A base with no copy has no check to run, so the job fails. Outside a pull request there is no bump,
+  # and it passes at once. Its tests: tools/release/t/bump-only.sh, which also runs this step's script.
   release-bump-only:
     runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
     timeout-minutes: 5
@@ -83,10 +86,28 @@ jobs:
           fetch-depth: 0
       - name: a release bump changes the version and the notes alone
         env:
+          EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && github.head_ref || '' }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: bash tools/release/bump-only
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "not a pull request ($EVENT): not a release bump, nothing to check"
+            exit 0
+          fi
+          # Only a full commit id: an empty one would make ":tools/release/bump-only" below, the checkout's own copy (from its index).
+          if ! [[ ${BASE:-} =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=release-bump-only::a pull request's base commit id is needed to read its tools/release/bump-only, and BASE is '${BASE:-}'"
+            exit 1
+          fi
+          check=$(mktemp "${RUNNER_TEMP:?}/bump-only.XXXXXX")
+          if ! git cat-file blob "$BASE:tools/release/bump-only" >"$check"; then
+            echo "::error title=release-bump-only::the base commit ($BASE) has no tools/release/bump-only, so there is no check to run"
+            exit 1
+          fi
+          echo "running tools/release/bump-only as the base commit $BASE has it"
+          bash "$check"
 
   # The merge-by-policy job's tests (.github/merge-by-policy/test_merge_by_policy.py): its script against a
   # stand-in gh, and the shape of merge-by-policy.yml and merge-by-policy-wake.yml. Standard-library Python
