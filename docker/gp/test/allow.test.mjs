@@ -7,6 +7,8 @@ import { join } from "node:path";
 
 const data = mkdtempSync(join(tmpdir(), "gp-allow-"));
 process.env.GP_DATA = data;
+// No managed drop-in of the machine the tests run on: an empty folder of the volume.
+process.env.GP_MANAGED_DIR = join(data, "managed-settings.d");
 const { L } = await import("../layout.mjs");
 const { main } = await import("../gp.mjs");
 const { setup, readJson, writeJson } = await import("../setup.mjs");

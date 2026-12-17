@@ -10,6 +10,8 @@ import { execFileSync } from "node:child_process";
 
 const data = mkdtempSync(join(tmpdir(), "gp-workspace-"));
 process.env.GP_DATA = data;
+// No managed drop-in of the machine the tests run on: an empty folder of the volume.
+process.env.GP_MANAGED_DIR = join(data, "managed-settings.d");
 const { L, ROOT } = await import("../layout.mjs");
 const { setup, readJson, writeJson, CLAUDE_DEFAULTS, claudeMdText } = await import("../setup.mjs");
 const { model, effortKey } = await import("../claude.mjs");

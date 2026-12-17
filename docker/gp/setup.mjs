@@ -29,13 +29,14 @@ import { GP_ROOT } from "./paths.mjs";
 import { CORE_MEMORY_MD, PROMPT_MAX, givenParts, systemPrompt } from "./prompt.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
 import { currentFolders, foldersText } from "./folders.mjs";
-import { profileServerName, setProfileTool } from "./mcpentry.mjs";
-import { dropCopies, flagged as managedBaseline, installedSha, stage as stageBaseline, waitInstalled } from "./managed.mjs";
+import { DEFAULT_PROFILE_SERVER, profileFromPlugin, profileServerName, retireProfileTool, setProfileTool } from "./mcpentry.mjs";
+import { checkClient, clientCandidatePath, dropCopies, flagged as managedBaseline, installedSha, managedDir, managedSetsModel, CLIENT, stage as stageBaseline, stageClient, waitInstalled } from "./managed.mjs";
 
 export { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 
-// The managed baseline this run staged, which the run waits for after setup (managed.mjs).
+// The managed baseline this run staged, which the run waits for after setup (managed.mjs), and the client drop-in it staged, if any.
 let staged = null;
+let stagedClient = null;
 
 // A line for the container's log (stderr): stdout carries only the result.
 const note = (line) => process.stderr.write(`setup: ${line}\n`);
@@ -162,9 +163,23 @@ export function dropEffort(s, m) {
  * set before stays. Returns the keys it set, and the record for
  * .gp/claude-defaults.json when that changed (else null).
  */
-export function claudeDefaults(s, now = new Date()) {
+export function claudeDefaults(s, now = new Date(), { managedModel = false } = {}) {
   const seen = readJson(L.claudeDefaults);
   const m = CLAUDE_DEFAULTS.model;
+  // A managed drop-in sets the model: the user's settings are not read for it, so the image sets nothing there, and takes back what it set itself, while it is still what it set. The
+  // owner's values (and those it found and kept) stay. The record stays as it is, so the defaults come back only on a volume whose record never had them.
+  if (managedModel) {
+    const removed = [];
+    if (seen.model?.set !== undefined && s.model === seen.model.set) {
+      delete s.model;
+      removed.push("model");
+    }
+    if (seen.effort?.set !== undefined && isObject(s.modelSettings) && effortOf(s, m) === seen.effort.set) {
+      dropEffort(s, m);
+      removed.push("effort");
+    }
+    return { set: [], seen: null, removed };
+  }
   const keys = {
     model: { get: () => s.model, set: () => (s.model = m) },
     effort: {
@@ -184,7 +199,27 @@ export function claudeDefaults(s, now = new Date()) {
       seen[k] = { set: CLAUDE_DEFAULTS[k], at: now.toISOString() };
     } else seen[k] = { kept: had, at: now.toISOString() };
   }
-  return { set, seen: changed ? seen : null };
+  return { set, seen: changed ? seen : null, removed: [] };
+}
+
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * The owner's choice that `gp claude model` recorded in the user's settings before the box had a managed model, as the client drop-in (managed.mjs) would hold it, or null when the
+ * record holds no owner's choice. The effort was recorded for the image's default model, unless the record names another.
+ */
+export function ownerClient(seen) {
+  const model = seen.model?.owner;
+  const effort = seen.effort?.owner;
+  if (model === undefined && effort === undefined) return null;
+  const obj = {};
+  if (typeof model === "string" && model !== "default") obj.model = model;
+  if (typeof effort === "string" && effort !== "default") {
+    const em = seen.effort.model ?? CLAUDE_DEFAULTS.model;
+    obj.modelSettings = { [em]: { effortLevel: effort } };
+    if (obj.model !== undefined && obj.model.replace(/\[1m\]$/, "") === em) obj.effortLevel = effort;
+  }
+  return obj;
 }
 
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
@@ -324,7 +359,11 @@ export function setup(env = process.env) {
 
   // The agent's own profile tool (profile_update, profiletool.mjs), which says so itself when Buzz Desktop holds the key. Its server is named GP_PROFILE_SERVER where the box sets one; the entry
   // this image wrote under the default name before is taken out then (exactly that entry), so a volume that moves to a named server keeps one tool.
-  setProfileTool(true, { name: profileServerName(env, note) });
+  // GP_PROFILE_PLUGIN=1: the image gives the tool through a plugin of its own, so a user-level server would be a second copy. The entries this image wrote before go, under the
+  // default name and the box's name, and only when they are exactly its own: an entry of any other shape is the owner's.
+  if (profileFromPlugin(env)) {
+    for (const name of new Set([DEFAULT_PROFILE_SERVER, profileServerName(env, note)])) if (retireProfileTool(name)) note(`the profile tool comes from a plugin: the user-level entry ${name} is taken out`);
+  } else setProfileTool(true, { name: profileServerName(env, note) });
   const opts = pluginOptions(cfg);
   const s = readJson(L.claudeSettings);
   // A box with the root helper (GP_MANAGED_BASELINE=1) keeps the plugin's options and the Buzz tools' allow in the managed baseline (managed.mjs), once; any other agent keeps them here.
@@ -340,9 +379,12 @@ export function setup(env = process.env) {
   const shared = currentFolders(env);
   for (const l of shared.left) note(`folders: left out ${l.host || "an entry"}: ${l.why}`);
   s.permissions.additionalDirectories = sharedDirectories(s.permissions.additionalDirectories, shared.kept);
-  const defaults = claudeDefaults(s);
+  const managedModel = managedSetsModel();
+  const defaults = claudeDefaults(s, new Date(), { managedModel });
   writeJson(L.claudeSettings, s);
   if (defaults.seen) writeJson(L.claudeDefaults, defaults.seen);
+  for (const k of defaults.removed) note(`a managed drop-in sets the model: the ${k} the image set in the user's settings is taken out`);
+  if (managed && managedModel) stagedClient = migrateOwnerChoice();
   if (defaults.set.includes("model")) note(`Claude Code's model set to ${CLAUDE_DEFAULTS.model} (the owner had set none)`);
   if (defaults.set.includes("effort")) note(`Claude Code's effort for ${CLAUDE_DEFAULTS.model} set to ${CLAUDE_DEFAULTS.effort} (the owner had set none)`);
   // The instance's settings file (start's --settings) carries the same options for start's own reads, and unattended mode's settings are made from it; with the managed baseline all of them are there and nowhere
@@ -390,6 +432,47 @@ export function setup(env = process.env) {
 }
 
 /**
+ * An owner who picked a model or effort with `gp claude model` before the box had a managed model has it in the user's settings, where it is no longer read. Once, while there is no
+ * client candidate and the client drop-in holds no choice, that choice is staged as the client candidate for the root helper. The box may place an empty client drop-in ({}) before
+ * setup runs, so that an owner with no choice has one too: that is no choice yet. Returns the stage ({ state, want }), or null when there was nothing to do.
+ */
+export function migrateOwnerChoice(env = process.env) {
+  if (existsSync(clientCandidatePath())) return null;
+  let have;
+  try {
+    have = readFileSync(join(managedDir(env), CLIENT), "utf8");
+  } catch {
+    have = null;
+  }
+  if (have !== null) {
+    let v;
+    try {
+      v = JSON.parse(have);
+    } catch {
+      return null;
+    }
+    if (!isObject(v) || Object.keys(v).length) return null;
+  }
+  const obj = ownerClient(readJson(L.claudeDefaults));
+  if (obj === null) return null;
+  if (checkClient(obj).length) {
+    note("the owner's model or effort cannot go in the client drop-in (not a plain Claude model id): it is left in the user's settings");
+    return null;
+  }
+  const st = stageClient(obj, { env });
+  note(`the owner's model and effort staged for the client drop-in (${st.state})`);
+  return st;
+}
+
+/** After setup: waits for the root helper to put a staged client drop-in in place, as for the baseline, so that the first start already runs with the owner's model. */
+export async function settleClient(st, env = process.env, wait = waitInstalled) {
+  if (st?.state !== "staged") return null;
+  const got = await wait(st.want, { env, name: CLIENT });
+  note(`managed client ${got}`);
+  return got;
+}
+
+/**
  * The baseline is in place: the copies setup wrote into the user's settings before the box had one are taken out (managed.mjs dropCopies), so the options are in one file. Only when the installed
  * file is the one this run staged: while the root helper has not taken it, the agent still starts on those copies. Returns what it took out, [] for nothing.
  */
@@ -423,6 +506,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     // An update to this image's version is done once it starts (update.mjs).
     if (r === "ok") (await import("./update.mjs")).finish();
     if (r === "ok") await settleBaseline(staged);
+    if (r === "ok") await settleClient(stagedClient);
   } catch (err) {
     r = `error ${String(err?.message ?? err).split("\n")[0]}`;
   }

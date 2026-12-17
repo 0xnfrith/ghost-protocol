@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 
 const data = mkdtempSync(join(tmpdir(), "gp-setup-"));
 process.env.GP_DATA = data;
+// No managed drop-in of the machine the tests run on: an empty folder of the volume.
+process.env.GP_MANAGED_DIR = join(data, "managed-settings.d");
 const { L } = await import("../layout.mjs");
 const { setup, slugOf, readJson, personaText, givenPersona, claudeMdText } = await import("../setup.mjs");
 const { CORE_MEMORY_MD, PROMPT_MAX, RULES_MARK, systemPrompt } = await import("../prompt.mjs");

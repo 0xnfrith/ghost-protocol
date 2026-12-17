@@ -36,6 +36,12 @@
 //                      is for the model set now, which must be a full id. A
 //                      settings file that is not a JSON object is refused, and
 //                      nothing is written.
+//                      On a box with the managed baseline (GP_MANAGED_BASELINE=1)
+//                      whose managed settings set the model, the user's settings
+//                      are not read for it: the pick is staged as the client
+//                      drop-in's candidate (managed.mjs) instead, and takes effect
+//                      once the root helper installs it. "default" stages an empty
+//                      drop-in, which leaves the managed settings' own model.
 // After a new sign-in or model the agent's claude restarts to use it, and
 // resumes its conversation.
 import { spawn, execFile } from "node:child_process";
@@ -44,6 +50,7 @@ import { StringDecoder } from "node:string_decoder";
 import { GpError } from "./out.mjs";
 import { L, PLUGIN_ID } from "./layout.mjs";
 import { CLAUDE_DEFAULTS, dropEffort, effortOf, readJson, setEffort, writeFileAtomic, writeJson } from "./setup.mjs";
+import { CLIENT_EFFORTS, flagged as managedBaseline, managedModel, managedSetsModel, stageClient } from "./managed.mjs";
 import { claudeActive } from "./status.mjs";
 import { firstLine, readStdin, restartAgent } from "./agentctl.mjs";
 
@@ -293,8 +300,47 @@ function readSettingsStrict() {
   return v;
 }
 
+/** The client candidate the agent wrote last, or undefined. */
+function clientCandidate() {
+  try {
+    const v = JSON.parse(readFileSync(L.managedClient, "utf8"));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** gp claude model on a box whose managed settings set the model: the pick goes to the client candidate, and the owner's record is kept as everywhere else. */
+function managedPick(want, effort, out, { env, now }) {
+  const have = clientCandidate();
+  if (want !== undefined || effort !== undefined) {
+    const m = want !== undefined ? want : have?.model;
+    if (effort !== undefined && (want === "default" || !effortKey(m)))
+      throw new GpError("effort-needs-model", `Claude Code keeps an effort per model: name a full model id too, for example gp claude model ${CLAUDE_DEFAULTS.model} --effort ${effort}`);
+    // The client drop-in takes fewer efforts than the user's settings do (no max).
+    if (effort !== undefined && effort !== "default" && !CLIENT_EFFORTS.includes(effort)) throw new GpError("bad-effort", `on this box the effort is one of ${CLIENT_EFFORTS.join(", ")}, or default`);
+    const obj = {};
+    if (want !== "default" && m !== undefined) obj.model = m;
+    if (effort !== undefined && effort !== "default") {
+      obj.effortLevel = effort;
+      obj.modelSettings = { [effortKey(m)]: { effortLevel: effort } };
+    }
+    const st = stageClient(obj, { env });
+    const seen = readJson(L.claudeDefaults);
+    if (want !== undefined) seen.model = { owner: want, at: now.toISOString() };
+    if (effort !== undefined) seen.effort = { owner: effort, model: effortKey(m) ?? undefined, at: now.toISOString() };
+    writeJson(L.claudeDefaults, seen);
+    out.log(st.state === "unchanged" ? "that is the client drop-in already in place" : "staged for the root helper: it takes effect once the helper installs it, at the agent's next restart");
+  }
+  const eff = managedModel(env, { over: clientCandidate() });
+  out.kv("CLAUDE_MODEL", eff.model ?? "default");
+  const key = effortKey(eff.model);
+  out.kv("CLAUDE_EFFORT", eff.model === undefined ? "default" : key ? eff.modelSettings[key]?.effortLevel ?? eff.effortLevel ?? "default" : "unknown");
+  return 0;
+}
+
 /** gp claude model [<model>] [--effort <level>]: shows, or picks, the model and effort. */
-export function model(argv, out, { restart = restartAgent, now = new Date() } = {}) {
+export function model(argv, out, { restart = restartAgent, now = new Date(), env = process.env } = {}) {
   let want;
   let effort;
   for (let i = 0; i < argv.length; i++) {
@@ -308,6 +354,7 @@ export function model(argv, out, { restart = restartAgent, now = new Date() } = 
   if (want !== undefined && want !== "default" && !effortKey(want))
     throw new GpError("bad-model", `use a full model id such as claude-sonnet-5-5 or ${CLAUDE_DEFAULTS.model}, not ${want.slice(0, 100)} (an alias is not taken: Claude Code reads the effort under the full id)`);
   if (effort !== undefined && effort !== "default" && !EFFORTS.includes(effort)) throw new GpError("bad-effort", `the effort is one of ${EFFORTS.join(", ")}, or default`);
+  if (managedBaseline(env) && managedSetsModel(env)) return managedPick(want, effort, out, { env, now });
   const s = readSettingsStrict();
   if (s.modelSettings !== undefined && (typeof s.modelSettings !== "object" || s.modelSettings === null || Array.isArray(s.modelSettings)))
     throw new GpError("bad-settings", `modelSettings in ${L.claudeSettings} is not an object; fix it by hand first`);

@@ -30,7 +30,7 @@
 //   .gp/name-said.json    {ids}: the owner's messages that have changed the agent's name, so that a message changes it once (gp name, name.mjs)
 //   .gp/guard.json        {event}: the owner's newest signed `/allow`, which the hook that guards the Buzz tools checks on every call (gp guard, guard.mjs)
 //   .gp/guard-state.json  {since, handled}: what gp guard watch has handled, so that a restart answers nothing twice (guard.mjs)
-//   .gp/managed/          the managed baseline the agent asks for (10-gp-baseline.json), on a box that has one (gp managed, managed.mjs)
+//   .gp/managed/          the managed baseline the agent asks for (10-gp-baseline.json), on a box that has one (gp managed, managed.mjs), and the owner's model and effort (90-client.json)
 //   .gp/chrome-profile/   the agent's one shared Chrome's profile, which keeps the owner's sign-ins (gp chrome, chrome.mjs)
 //   .gp/chrome.lock       held by the start of that Chrome, so that two starts make one
 //   .gp/brand.json        the brand repository this machine uses: none, waiting to be added to one, being set up, or connected (gp brand, brand.mjs)
@@ -69,6 +69,8 @@ export const L = {
   previousVersion: join(GPDIR, "previous-version"),
   profile: join(GPDIR, "profile.json"),
   claudeDefaults: join(GPDIR, "claude-defaults.json"),
+  // The owner's model and effort as a candidate for the client drop-in of managed settings, on a box with the root helper (managed.mjs).
+  managedClient: join(GPDIR, "managed", "90-client.json"),
   claudeMdState: join(GPDIR, "claude-md.json"),
   allowlist: join(GPDIR, "allowlist.json"),
   hosted: join(GPDIR, "hosted.json"),

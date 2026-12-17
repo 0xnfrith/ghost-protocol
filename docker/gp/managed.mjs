@@ -8,13 +8,19 @@
 // Any other agent keeps the older way (setup.mjs writes those options to the user's settings), and the image's own copy of this file holds only the first of them.
 //
 //   gp managed show      what is installed, what is asked for, and whether they are the same
-//   gp managed install   the root helper's: checks the candidate the agent wrote (/data/.gp/managed/10-gp-baseline.json) and puts it in place, or leaves the file as it was
+//   gp managed install   the root helper's: checks the candidate the agent wrote (/data/.gp/managed/10-gp-baseline.json) and puts it in place, or leaves the file as it was;
+//                        the same for the client candidate (90-client.json) when there is one: GP_MANAGED_CLIENT=installed, refused or none
 //
 // The agent (user `node`) cannot write /etc/claude-code, so a root helper does, and it believes nothing: the candidate is data the agent could have made anything of, so it is checked
 // against the one shape this file may have (checkBaseline: every key and value the agent's own setup writes, and no other), read with no link followed, a regular file of at most
 // 64 KiB owned by the volume's owner, and written to a temporary file in the drop-ins' folder, synced, and renamed over the old one. A candidate that fails any of it changes nothing,
 // and the old file stays. One drop-in Claude Code cannot parse stops it from starting, which is why the check is of the text that goes in and not of the text the agent meant.
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
+//
+// The client drop-in, 90-client.json, is the owner's choice of model and effort on such a box. An image may ship a drop-in of its own that sets the model, and managed settings beat
+// the user's settings, so a pick written there (gp claude model) would never be read, and an effort in managed settings outranks one saved there. The
+// owner's pick therefore goes in a later drop-in, which wins by its name. The agent writes its candidate (/data/.gp/managed/90-client.json), and the same root helper checks it
+// (checkClient: the model, the effort and the per-model effort, and nothing else) and puts it in place. Either file failing leaves the other's install as it would have been.
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { GpError } from "./out.mjs";
@@ -22,10 +28,12 @@ import { GPDIR, L, PLUGIN_ID, ROOT } from "./layout.mjs";
 import { writeFileAtomic } from "./files.mjs";
 
 export const NAME = "10-gp-baseline.json";
+export const CLIENT = "90-client.json";
 export const MAX_BYTES = 64 * 1024;
 export const managedDir = (env = process.env) => env.GP_MANAGED_DIR || "/etc/claude-code/managed-settings.d";
 export const candidateDir = () => join(GPDIR, "managed");
 export const candidatePath = () => join(candidateDir(), NAME);
+export const clientCandidatePath = () => L.managedClient;
 export const flagged = (env = process.env) => env.GP_MANAGED_BASELINE === "1";
 
 const BUZZ_TOOLS = ["mcp__plugin_ghost-protocol_buzz", "mcp__plugin_ghost-protocol_buzz-channel"];
@@ -107,6 +115,38 @@ export function checkBaseline(v) {
   return bad;
 }
 
+export const CLIENT_MODEL = /^claude-[a-z0-9][a-z0-9.-]{0,63}$/;
+export const CLIENT_EFFORTS = ["low", "medium", "high", "xhigh"];
+// A model may carry Claude Code's one-million-token suffix, [1m], at its end; a key of modelSettings may not (Claude Code reads the effort under the plain id).
+const isModel = (v) => typeof v === "string" && CLIENT_MODEL.test(v.endsWith("[1m]") ? v.slice(0, -4) : v);
+const isEffort = (v) => typeof v === "string" && CLIENT_EFFORTS.includes(v);
+
+/**
+ * The reasons a value is not a client drop-in this module would put in place: [] when it is one. It fails closed: the model, the effort, and the effort per model, and nothing
+ * else at any depth, since whatever passes here becomes managed settings that the agent could not otherwise write (hooks, permissions, an API key helper). Never says what a value was.
+ */
+export function checkClient(v) {
+  if (!isObject(v)) return ["not a JSON object"];
+  const bad = [];
+  for (const k of Object.keys(v)) if (!["model", "effortLevel", "modelSettings"].includes(k)) bad.push(`key ${k} is not allowed`);
+  if ("model" in v && !isModel(v.model)) bad.push("model is not a Claude model id");
+  if ("effortLevel" in v && !isEffort(v.effortLevel)) bad.push(`effortLevel is not one of ${CLIENT_EFFORTS.join(", ")}`);
+  if ("modelSettings" in v) {
+    const ms = v.modelSettings;
+    if (!isObject(ms)) bad.push("modelSettings must be an object");
+    else
+      for (const [m, e] of Object.entries(ms)) {
+        if (!CLIENT_MODEL.test(m)) bad.push("a key of modelSettings is not a Claude model id");
+        else if (!isObject(e)) bad.push(`modelSettings.${m} must be an object`);
+        else {
+          for (const k of Object.keys(e)) if (k !== "effortLevel") bad.push(`modelSettings.${m}.${k} is not allowed`);
+          if ("effortLevel" in e && !isEffort(e.effortLevel)) bad.push(`modelSettings.${m}.effortLevel is not one of ${CLIENT_EFFORTS.join(", ")}`);
+        }
+      }
+  }
+  return bad;
+}
+
 /**
  * What the agent's setup wrote into the user's settings before the box had the baseline, and the baseline carries now: every plugin option it may carry, and the allow of the two Buzz tools.
  * Takes exactly those out of `s` (the parsed user's settings), empty containers with them, and says what it took, by name and never by value. An option setup never writes (the owner's
@@ -139,13 +179,47 @@ export function dropCopies(s) {
 export const textOf = (obj) => JSON.stringify(obj, null, 2) + "\n";
 
 /** The sha256 of the installed baseline, or null when there is none. The drop-in is world-readable, so the agent can read it. */
-export function installedSha(env = process.env) {
+export function installedSha(env = process.env, name = NAME) {
   try {
-    return sha256(readFileSync(join(managedDir(env), NAME)));
+    return sha256(readFileSync(join(managedDir(env), name)));
   } catch {
     return null;
   }
 }
+
+/**
+ * The model and effort the managed drop-ins give, merged as Claude Code merges them: every *.json of the folder in name order, a later file's single value over an earlier one's, and
+ * modelSettings key by key. `over` stands in for the client drop-in (a candidate not yet installed). A file that cannot be read or parsed is skipped. Returns { model, effortLevel, modelSettings }.
+ */
+export function managedModel(env = process.env, { over } = {}) {
+  const dir = managedDir(env);
+  let names = [];
+  try {
+    names = readdirSync(dir).filter((n) => n.endsWith(".json") && !n.startsWith("."));
+  } catch {
+    // no folder
+  }
+  if (over !== undefined && !names.includes(CLIENT)) names.push(CLIENT);
+  const got = { model: undefined, effortLevel: undefined, modelSettings: {} };
+  for (const n of names.sort()) {
+    let v;
+    if (n === CLIENT && over !== undefined) v = over;
+    else
+      try {
+        v = JSON.parse(readFileSync(join(dir, n), "utf8"));
+      } catch {
+        continue;
+      }
+    if (!isObject(v)) continue;
+    if (typeof v.model === "string") got.model = v.model;
+    if (typeof v.effortLevel === "string") got.effortLevel = v.effortLevel;
+    if (isObject(v.modelSettings)) for (const [m, e] of Object.entries(v.modelSettings)) if (isObject(e)) got.modelSettings[m] = { ...(got.modelSettings[m] ?? {}), ...e };
+  }
+  return got;
+}
+
+/** Whether a managed drop-in sets the model: then a model in the user's settings is never read. */
+export const managedSetsModel = (env = process.env) => managedModel(env).model !== undefined;
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -164,14 +238,28 @@ export function stage(options, { env = process.env } = {}) {
   return { state: "staged", want };
 }
 
-/** Second half: waits for the root helper to put the candidate in place. "installed" when the file is these bytes, "pending" when the wait ended first (the agent starts with the file it has, and the next start or pull asks again). */
-export async function waitInstalled(want, { env = process.env, waitMs = Number(env.GP_MANAGED_WAIT_S ?? 30) * 1000, pollMs = 250, sleep = sleepMs } = {}) {
+/**
+ * The owner's choice, staged for the root helper: the client candidate, written unless the installed client drop-in is already these bytes. { state, want } as stage's. A choice that
+ * fails checkClient is a GpError and nothing is written: the helper would refuse it.
+ */
+export function stageClient(obj, { env = process.env } = {}) {
+  const bad = checkClient(obj);
+  if (bad.length) throw new GpError("bad-model", `that choice cannot go in the client drop-in: ${bad.join("; ")}`);
+  const text = textOf(obj);
+  const want = sha256(text);
+  if (installedSha(env, CLIENT) === want) return { state: "unchanged", want };
+  writeFileAtomic(clientCandidatePath(), text, 0o644);
+  return { state: "staged", want };
+}
+
+/** Second half: waits for the root helper to put the candidate in place (the baseline, or the drop-in `name`). "installed" when the file is these bytes, "pending" when the wait ended first (the agent starts with the file it has, and the next start or pull asks again). */
+export async function waitInstalled(want, { env = process.env, name = NAME, waitMs = Number(env.GP_MANAGED_WAIT_S ?? 30) * 1000, pollMs = 250, sleep = sleepMs } = {}) {
   const until = Date.now() + waitMs;
   while (Date.now() < until) {
-    if (installedSha(env) === want) return "installed";
+    if (installedSha(env, name) === want) return "installed";
     await sleep(pollMs);
   }
-  return installedSha(env) === want ? "installed" : "pending";
+  return installedSha(env, name) === want ? "installed" : "pending";
 }
 
 /** Both halves, for a caller that is already async (the pull's heartbeat): "unchanged", "installed" or "pending". */
@@ -181,25 +269,25 @@ export async function prepare(options, opts = {}) {
 }
 
 /** Reads the candidate with no link followed: a regular file, at most MAX_BYTES, owned by the volume's owner. Throws a GpError naming the refusal and never the text. */
-export function readCandidate(path = candidatePath()) {
+export function readCandidate(path = candidatePath(), what = "candidate baseline") {
   let dirStat;
   try {
     dirStat = lstatSync(join(path, ".."));
   } catch {
-    throw new GpError("no-candidate", "there is no candidate baseline");
+    throw new GpError("no-candidate", `there is no ${what}`);
   }
   if (!dirStat.isDirectory()) throw new GpError("bad-candidate", "the candidate's folder is not a folder");
   let fd;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch (err) {
-    throw new GpError(err?.code === "ENOENT" ? "no-candidate" : "bad-candidate", err?.code === "ENOENT" ? "there is no candidate baseline" : "the candidate could not be opened (a link, or not readable)");
+    throw new GpError(err?.code === "ENOENT" ? "no-candidate" : "bad-candidate", err?.code === "ENOENT" ? `there is no ${what}` : `the ${what} could not be opened (a link, or not readable)`);
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) throw new GpError("bad-candidate", "the candidate is not a regular file");
-    if (st.size > MAX_BYTES) throw new GpError("bad-candidate", "the candidate is over 64 KiB");
-    if (st.uid !== dirStat.uid) throw new GpError("bad-candidate", "the candidate is not owned by the volume's owner");
+    if (!st.isFile()) throw new GpError("bad-candidate", `the ${what} is not a regular file`);
+    if (st.size > MAX_BYTES) throw new GpError("bad-candidate", `the ${what} is over 64 KiB`);
+    if (st.uid !== dirStat.uid) throw new GpError("bad-candidate", `the ${what} is not owned by the volume's owner`);
     const buf = Buffer.alloc(st.size);
     let n = 0;
     while (n < st.size) {
@@ -235,22 +323,31 @@ function placeAtomic(dir, name, bytes, mode = 0o644) {
  * between the check and the write (a test swaps the agent's folder there).
  */
 export function install({ env = process.env, afterCheck = () => {} } = {}) {
-  const bytes = readCandidate();
+  return installOne({ env, afterCheck, path: candidatePath(), name: NAME, what: "candidate baseline", check: checkBaseline });
+}
+
+/** The root helper for the client drop-in: as install, for the client candidate and checkClient. */
+export function installClient({ env = process.env, afterCheck = () => {} } = {}) {
+  return installOne({ env, afterCheck, path: clientCandidatePath(), name: CLIENT, what: "client candidate", check: checkClient });
+}
+
+function installOne({ env, afterCheck, path, name, what, check }) {
+  const bytes = readCandidate(path, what);
   let obj;
   try {
     obj = JSON.parse(bytes.toString("utf8"));
   } catch {
-    throw new GpError("bad-candidate", "the candidate is not JSON");
+    throw new GpError("bad-candidate", `the ${what} is not JSON`);
   }
-  const bad = checkBaseline(obj);
-  if (bad.length) throw new GpError("bad-candidate", `the candidate is refused: ${bad.join("; ")}`);
+  const bad = check(obj);
+  if (bad.length) throw new GpError("bad-candidate", `the ${what} is refused: ${bad.join("; ")}`);
   // The bytes that go in are the checked object's own text, never the candidate's: a comment or a key the parse dropped cannot ride along.
   const text = Buffer.from(textOf(obj));
   const sha = sha256(text);
   afterCheck();
   const dir = managedDir(env);
-  const had = installedSha(env);
-  if (had !== sha) placeAtomic(dir, NAME, text);
+  const had = installedSha(env, name);
+  if (had !== sha) placeAtomic(dir, name, text);
   return had === sha ? "unchanged" : "installed";
 }
 
@@ -270,10 +367,35 @@ export async function managed(argv, out, { env = process.env } = {}) {
     out.kv("MANAGED_INSTALLED", have ?? "none");
     out.kv("MANAGED_CANDIDATE", asked ?? "none");
     out.kv("MANAGED_STATE", asked === null ? "no-candidate" : have === asked ? "same" : "differs");
+    let client = null;
+    try {
+      client = sha256(readCandidate(clientCandidatePath(), "client candidate"));
+    } catch {
+      // none
+    }
+    out.kv("MANAGED_CLIENT_INSTALLED", installedSha(env, CLIENT) ?? "none");
+    out.kv("MANAGED_CLIENT_CANDIDATE", client ?? "none");
     return 0;
   }
   if (typeof process.getuid === "function" && process.getuid() !== 0 && !env.GP_MANAGED_DIR) throw new GpError("not-root", "gp managed install puts a file in /etc/claude-code and runs as root", 1);
-  out.kv("MANAGED", install({ env }));
+  // Each file on its own: one refused never stops the other's install. A candidate that is not there is no failure; one that is there and is refused is, after both were tried.
+  const failed = [];
+  try {
+    out.kv("MANAGED", install({ env }));
+  } catch (err) {
+    if (err?.code !== "no-candidate") failed.push(err);
+    else out.log(err.message);
+  }
+  try {
+    installClient({ env });
+    out.kv("MANAGED_CLIENT", "installed");
+  } catch (err) {
+    if (err?.code === "no-candidate") out.kv("MANAGED_CLIENT", "none");
+    else {
+      out.kv("MANAGED_CLIENT", "refused");
+      failed.push(err);
+    }
+  }
+  if (failed.length) throw failed.length === 1 ? failed[0] : new GpError("bad-candidate", failed.map((e) => e.message).join("; "));
   return 0;
 }
-

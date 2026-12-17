@@ -78,3 +78,9 @@ export function setProfileTool(on, { name = DEFAULT_PROFILE_SERVER, file } = {})
   if (name !== DEFAULT_PROFILE_SERVER && removeMcpEntryIfOurs(DEFAULT_PROFILE_SERVER, PROFILE_TOOL, opts)) wrote = true;
   return wrote;
 }
+
+/** Whether the image gives the profile tool through a plugin of its own (GP_PROFILE_PLUGIN=1): setup then registers no user-level server. */
+export const profileFromPlugin = (env = process.env) => env.GP_PROFILE_PLUGIN === "1";
+
+/** Takes out `name`'s entry when it is exactly the profile tool's entry this image writes; any other entry of that name stays. Returns whether the file was written. */
+export const retireProfileTool = (name, opts) => removeMcpEntryIfOurs(name, PROFILE_TOOL, opts);
