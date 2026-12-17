@@ -187,6 +187,7 @@ const KEY_FILE = join(privateDir("key"), "github-app.pem");
 writeFileSync(KEY_FILE, KEY_PEM, { mode: 0o600 });
 const RULES_FILE = join(privateDir("rules"), "public-text.json");
 writeFileSync(RULES_FILE, JSON.stringify(RULES), { mode: 0o644 });
+chmodSync(RULES_FILE, 0o644); // the umask may have taken bits away
 const CONFIG_ENV = {
   GITHUB_APP_CLIENT_ID: CLIENT_ID,
   GITHUB_REVIEW_REPOS: `${INSTALLATION}:${REPO},77:example-org/other`,
@@ -1876,6 +1877,7 @@ test("serve: refuses to start, before any request, when it is not set up right",
     ]);
     const open = join(privateDir("open"), "github-app.pem");
     writeFileSync(open, KEY_PEM, { mode: 0o640 });
+    chmodSync(open, 0o640); // the umask may have taken the group bit away
     cases.push(["a key file its group can read", { keyFile: open }, /permissions for its group or for others/]);
   }
   for (const [what, opts, why] of cases) {
@@ -2000,6 +2002,7 @@ test("keyfile: write once, 0400, PKCS#1; replace on purpose; only fingerprints p
   if (ME !== 0) {
     const open = join(dir, "open.pem");
     writeFileSync(open, KEY_PEM, { mode: 0o644 });
+    chmodSync(open, 0o644); // the umask may have taken the group and other bits away
     r = kf(["fingerprint", open]);
     assert.equal(r.status, 1);
     assert.match(r.stderr, /must be readable by its owner only/);
