@@ -1,3 +1,3 @@
-# v0.23.18
+# v0.23.19
 
-- github review: inline findings in the one review; release: the bump's commit is GitHub's own, and a bump changes the version and the notes alone
+- gates: release-bump-only runs the base commit's copy of the check, never the pull request's
