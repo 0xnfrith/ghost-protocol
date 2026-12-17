@@ -1,3 +1,3 @@
-# v0.23.16
+# v0.23.17
 
-- hosted agent: other relay members by the owner's word alone; evals: the cap matches the bill, the usage limit stops the run, GitHub's rate limit is waited out
+- hosted agent: put the two waking gifs on the agent's own relay, once, in the background
