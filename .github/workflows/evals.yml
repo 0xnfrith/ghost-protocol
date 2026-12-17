@@ -14,6 +14,12 @@
 #
 # The outage switch: the repository variable GP_EVAL_OFF set to `on` turns this job into a pass with a warning, for a box
 # provider outage or spent credits, not for a failing eval. The hermetic tests and the gates still run and still gate.
+#
+# The daily cap: once the UTC day's eval spend has reached the repository variable GP_EVAL_DAILY_CAP_USD, no eval runs (evals/ci/cap).
+# With the repository variable GP_EVAL_CAP_SKIP on, or empty or unset (how it ships), the job then passes, marked "evals not run: daily
+# cap reached ($X of $Y)" in its summary and a warning, and the job `mark` labels the pull request evals-not-run; `off` fails it, as
+# before. Only the cap reached does this: a cap that cannot be judged, and every failed eval, still fail. A push to main never borrows
+# the verdict of such a run (.github/tree-skip.sh): nothing was evaluated.
 name: evals
 
 on:
@@ -62,6 +68,11 @@ jobs:
       contents: read
       actions: read # the status of the run attempt that made an eval box, for the start sweep (evals/ci/run)
       id-token: write # the job's GitHub ID token, which each agent's Claude Code trades at Anthropic for its sign-in (lib/eval.sh, "workload identity federation"): no Claude credential is a secret of this job
+    # Why the job passed without an eval: `cap` when the daily cap was reached and GP_EVAL_CAP_SKIP let it pass (evals/ci/run), `off` for
+    # the outage switch GP_EVAL_OFF, `none` where the tree has no evals/ci/run; empty when the evals ran.
+    # The job `mark` below reads it: this job holds the secrets, so it never gets a token that can write to the pull request.
+    outputs:
+      not_run: ${{ steps.run.outputs.not_run }}
     # The job's clock starts when a runner takes it, so the wait for a free runner is not in it. It is the start sweep, the queue
     # (at most this limit less 90 minutes, behind the evals of runs that started first), the scenarios (22 to 28 minutes on
     # GitHub's runners on 2026-11-17; most of it is the boxes' and the agent's time, which a slower runner does not change), a
@@ -142,6 +153,7 @@ jobs:
           [ -n "$st" ] || { echo "::error title=Evals runner::GitHub's API did not give this run's status on this runner"; bad=1; }
           exit "$bad"
       - name: evals/ci/run
+        id: run
         env:
           GP_EVAL_OFF: ${{ vars.GP_EVAL_OFF }}
           GP_EVAL_BOAT_KEY: ${{ secrets.GP_EVAL_BOAT_KEY }}
@@ -163,6 +175,8 @@ jobs:
           GP_EVAL_JOB_MINUTES: 210
           # The daily cap of the evals' spend in dollars (evals/ci/cap): the repository variable, empty or unset for no cap.
           GP_EVAL_DAILY_CAP_USD: ${{ vars.GP_EVAL_DAILY_CAP_USD }}
+          # What a reached cap does (evals/ci/run): `on`, or empty or unset (how it ships), passes the job marked "evals not run"; `off` fails it.
+          GP_EVAL_CAP_SKIP: ${{ vars.GP_EVAL_CAP_SKIP }}
           # Where the harness keeps its ledgers; the step after this one keeps them.
           GP_EVAL_STATE_DIR: ${{ runner.temp }}/eval-state
         run: |
@@ -171,12 +185,14 @@ jobs:
             msg="The evals are switched off (the repository variable GP_EVAL_OFF is on): nothing was evaluated. Turn it off once the outage is over."
             echo "::warning title=Evals switched off::$msg"
             printf '### evals\n\n**%s**\n' "$msg" >>"$GITHUB_STEP_SUMMARY"
+            echo "not_run=off" >>"$GITHUB_OUTPUT"
             exit 0
           fi
           if [ ! -e evals/ci/run ]; then
             msg="No evals/ci/run in this tree: no eval to run."
             echo "::notice title=No evals::$msg"
             printf '### evals\n\n%s\n' "$msg" >>"$GITHUB_STEP_SUMMARY"
+            echo "not_run=none" >>"$GITHUB_OUTPUT"
             exit 0
           fi
           if [ ! -x evals/ci/run ]; then
@@ -223,4 +239,50 @@ jobs:
           done
           if [ "$n" -eq 0 ]; then echo "keep the burn rows: no burn rows (no eval ran in this job)"
           else echo "keep the burn rows: kept in this log for evals/ci/burn-day:$summary"; fi
+          exit 0
+
+  # The pull request shows whether its evals ran: the label evals-not-run goes on when the daily cap was reached and the job passed without
+  # an eval (GP_EVAL_CAP_SKIP, evals/ci/run), and comes off when a later run's evals pass. A failed or cancelled evals job changes nothing.
+  # A job of its own, holding no secret, so that the job with the eval secrets never holds a token that can write to the pull request.
+  # Only on a pull request from this repository: a fork's token cannot write, and its evals have no secret to run with. Labelling is bookkeeping: it
+  # never fails, and says in a warning when GitHub refused it (the evals job's summary and its "Evals not run" warning still say it).
+  mark:
+    name: mark the pull request
+    needs: evals
+    if: ${{ always() && needs.evals.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    permissions:
+      pull-requests: write # the label evals-not-run, and nothing else
+    timeout-minutes: 5
+    steps:
+      - name: the label evals-not-run
+        continue-on-error: true
+        env:
+          NOT_RUN: ${{ needs.evals.outputs.not_run }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_API_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          label=evals-not-run
+          url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$PR/labels"
+          api() { curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$GH_API_TOKEN") \
+            -H 'Accept: application/vnd.github+json' "$@" 2>/dev/null || true; }
+          if [ "$NOT_RUN" = cap ]; then
+            code=$(api -X POST --data "{\"labels\":[\"$label\"]}" "$url")
+            if [ "$code" = 200 ]; then
+              echo "labelled $label: no eval ran (the daily cap)"
+              printf '\nThe pull request is labelled `%s`.\n' "$label" >>"$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning title=Evals not run::the pull request could not be labelled $label (HTTP ${code:-000}); the evals job's summary still says no eval ran"
+            fi
+          elif [ -n "$NOT_RUN" ]; then
+            echo "no eval ran ($NOT_RUN), and not for the cap: the label $label is left as it is"
+          else
+            code=$(api -X DELETE "$url/$label")
+            case $code in
+              200) echo "the evals ran and passed: the label $label is taken off" ;;
+              404) echo "the evals ran and passed: no label $label to take off" ;;
+              *) echo "::warning title=Evals label::the label $label could not be taken off (HTTP ${code:-000})" ;;
+            esac
+          fi
           exit 0

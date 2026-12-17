@@ -42,6 +42,7 @@ const world = (over = {}) => ({
   [RUNS]: runs(wrun(900)),
   [JOBS(900)]: ranEvals(901),
   [NOTES(901)]: [noted()],
+  [NOTES(902)]: [],
   ...over,
 });
 
@@ -96,7 +97,7 @@ test("a push whose tree the pull request's last green run evaluated borrows that
   assert.match(r.outputs.borrowed, /^run 900 \(https:\/\/github\.com\/o\/r\/actions\/runs\/900\), pull request #7 at aaaaaaaaaaaa, tree 777777777777$/);
   assert.match(r.summary, /The evals are not called/);
   assert.match(r.summary, new RegExp(`this push's tree ${TREE} is the tree`));
-  assert.deepEqual(r.calls, [PULLS, RUNS, JOBS(900), NOTES(901)], "it reads the pull request, the runs, the jobs of one run and one annotation list, and nothing else");
+  assert.deepEqual(r.calls, [PULLS, RUNS, JOBS(900), NOTES(901), NOTES(902)], "it reads the pull request, the runs, the jobs of one run and the annotations of its changes and evals jobs, and nothing else");
 });
 
 test("not a push to main: nothing is read and the evals are chosen as for any change", () => {
@@ -144,7 +145,7 @@ test("an edit's run (green, evals skipped) after the run that evaluated is passe
   const r = run(table);
   assert.equal(r.outputs.skip, "true", r.log);
   assert.match(r.outputs.borrowed, /^run 900 /);
-  assert.deepEqual(r.calls, [PULLS, RUNS, JOBS(950), JOBS(900), NOTES(901)]);
+  assert.deepEqual(r.calls, [PULLS, RUNS, JOBS(950), JOBS(900), NOTES(901), NOTES(902)]);
   // The same, with the older run's tree not the push's: no skip, though the newer run recorded the push's own tree and skipped its evals.
   const other = run({ ...table, [NOTES(901)]: [noted("1".repeat(40))] });
   refused(other, /a different tree never borrows/);
@@ -239,7 +240,7 @@ test("runs that are not tests.yml on this pull request's head, from this reposit
 
 test("a read that fails, or an answer that is not whole, leaves the evals to run: the script never fails the job", () => {
   const full = world();
-  for (const missing of [PULLS, RUNS, JOBS(900), NOTES(901)]) {
+  for (const missing of [PULLS, RUNS, JOBS(900), NOTES(901), NOTES(902)]) {
     const table = { ...full };
     delete table[missing];
     const r = run(table);
@@ -265,4 +266,21 @@ test("the output is two lines, one value each, whatever the answer, and the summ
     assert.match(r.lines[1], /^borrowed=[^\n]*$/);
   }
   assert.match(run(world()).summary, /^### The evals of a push to main\n/);
+});
+
+test("a run whose evals job passed without an eval (the daily cap, GP_EVAL_CAP_SKIP) never lends its verdict", () => {
+  const notRun = { path: ".github", start_line: 1, annotation_level: "warning", title: "Evals not run", message: "evals not run: daily cap reached ($15.03 of $15.00). No eval ran on this commit" };
+  const r = run(world({ [NOTES(902)]: [notRun] }));
+  refused(r, /run 900 \(pull request #7\) passed without an eval/);
+  assert.deepEqual(r.calls, [PULLS, RUNS, JOBS(900), NOTES(901), NOTES(902)]);
+  // Beside other annotations too.
+  const second = { path: ".github", start_line: 1, annotation_level: "warning", title: "Eval passed on a second try", message: "x" };
+  refused(run(world({ [NOTES(902)]: [second, notRun] })), /passed without an eval/);
+  // Other annotations of an evals job that did evaluate do not stand in the way.
+  const ok = run(world({ [NOTES(902)]: [second] }));
+  assert.equal(ok.outputs.skip, "true", ok.log);
+  // An answer that is not a list is no verdict either.
+  refused(run(world({ [NOTES(902)]: { message: "Not Found" } })), /evals job were not a list|not readable/);
+  // An evals job with no id gives nothing to read.
+  refused(run(world({ [JOBS(900)]: jobs(job(901, "Which tests apply"), { ...job(902, "evals / evals"), id: "902" }) })), /more than one page, or not a list of jobs/);
 });

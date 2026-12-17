@@ -183,6 +183,7 @@ jobs:
       contents: read
       actions: read
       id-token: write # the evals' agents sign in to Claude with the job's ID token (evals.yml)
+      pull-requests: write # evals.yml's job `mark` alone, which holds no secret: the label evals-not-run (the job with the secrets keeps its own read-only list)
     uses: ./.github/workflows/evals.yml
     secrets:
       GP_EVAL_BOAT_KEY: ${{ secrets.GP_EVAL_BOAT_KEY }}
