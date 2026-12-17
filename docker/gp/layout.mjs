@@ -21,6 +21,7 @@
 //   .gp/hosted.json        {order_url, agent_pubkey, booted_at}: the agent was made by an order service (gp hosted, hosted.mjs)
 //   .gp/pack.json          {name, sha256, skills, installed_at}: the skills pack that is installed (pack.mjs)
 //   .gp/pulse.json         {status, at}: the last busy or idle the order service took (gp hosted pulse, pulse.mjs)
+//   .gp/waking-gifs.json   {relay, there}: the waking gifs found or put on the agent's relay (gp hosted gifs, wakinggifs.mjs)
 //   .gp/onboarding.json    the owner's onboarding questions as the order service's config gave them (gp onboarding, onboarding.mjs)
 //   .gp/onboarding-state.json  the onboarding that was begun: its questions, the owner's answers, and when it was done
 //   .gp/zernio-key         the key of the machine's own Zernio profile, when the order service gave one (0600; hosted.mjs, never printed)
@@ -71,6 +72,7 @@ export const L = {
   claudeMdState: join(GPDIR, "claude-md.json"),
   allowlist: join(GPDIR, "allowlist.json"),
   hosted: join(GPDIR, "hosted.json"),
+  wakingGifs: join(GPDIR, "waking-gifs.json"),
   pack: join(GPDIR, "pack.json"),
   pulse: join(GPDIR, "pulse.json"),
   signin: join(GPDIR, "signin.json"),

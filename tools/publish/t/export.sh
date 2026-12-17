@@ -20,7 +20,10 @@ check_eq "--list names no file of evals/, docs/plans/ or the internal folder" \
 check_eq "--list leaves out a file the allowlist excepts" "$("$PUB/export" --list | grep -c private-note || true)" "0"
 
 mkdir "$T/out"
-"$PUB/export" --dir HEAD "$T/out"
+rc=0
+"$PUB/export" --dir HEAD "$T/out" || rc=$?
+# The last file in path order (tools/publish/allowlist) is a plain one: the export still ends with 0.
+check_eq "--dir exits 0, though its last file is not executable" "$rc" "0"
 check_eq "--dir writes exactly those files" "$(cd "$T/out" && find . -type f | sed 's#^\./##' | sort)" "$want"
 check "--dir keeps the executable bit" test -x "$T/out/src/run"
 check_not "--dir keeps no executable bit on a plain file" test -x "$T/out/src/a.txt"

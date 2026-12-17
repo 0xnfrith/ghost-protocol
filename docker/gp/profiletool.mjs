@@ -96,7 +96,7 @@ export function imageType(b) {
 }
 
 /** The agent's key, relay and tag; throws GpError("bridged") when the key is not in the volume. */
-async function identity() {
+export async function identity() {
   const cfg = readJson(L.config);
   if (!cfg.relay_url) throw new GpError("profile-failed", "the agent is not set up yet");
   if (cfg.bridge === true || !existsSync(L.key)) throw new GpError("bridged", BRIDGED);

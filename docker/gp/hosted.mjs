@@ -3,6 +3,7 @@
 //   gp hosted sync             one pull of the config (GET /v1/machine/config, a NIP-98 event of the agent's key), applied
 //   gp hosted heartbeat        what the entrypoint repeats: a pull, then `error` if it failed, or `online` if the agent runs
 //   gp hosted pulse           what the entrypoint repeats every few seconds: `busy` while the agent has work, `idle` after it (POST /v1/machine/status), when one is due
+//   gp hosted gifs            the two waking gifs, shipped in the image, put once on the agent's own relay (wakinggifs.mjs); never fails
 //   gp hosted report <status>  online, error, stopping, busy or idle (POST /v1/machine/status)
 // The agent's key is kept in the volume the moment it arrives, before anything is checked, because it is given once. The token is read from the environment or from the boot
 // file (bootfile.mjs), sent once and never written; the file is removed once the service has answered. Nothing here prints the key, the token, a body the service sent or the pack's address.
@@ -219,8 +220,19 @@ export async function pulse({ env = process.env, fetchImpl = fetch, now = Date.n
 
 export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, lookup } = {}) {
   const [sub, arg, ...rest] = argv;
-  if (!["start", "sync", "heartbeat", "pulse", "report"].includes(sub) || rest.length || (sub === "report") !== (arg !== undefined)) throw new GpError("usage", `usage: gp hosted start | gp hosted sync | gp hosted heartbeat | gp hosted pulse | gp hosted report <${STATUSES.join("|")}>`, 2);
+  if (!["start", "sync", "heartbeat", "pulse", "report", "gifs"].includes(sub) || rest.length || (sub === "report") !== (arg !== undefined)) throw new GpError("usage", `usage: gp hosted start | gp hosted sync | gp hosted heartbeat | gp hosted pulse | gp hosted gifs | gp hosted report <${STATUSES.join("|")}>`, 2);
   out.header();
+  if (sub === "gifs") {
+    // The waking gifs on the agent's relay (wakinggifs.mjs): only a booted hosted agent, and never a failure of the command.
+    if (!booted()) {
+      out.kv("GIFS", "skipped: not hosted");
+      return 0;
+    }
+    const { uploadWakingGifs } = await import("./wakinggifs.mjs");
+    const r = await uploadWakingGifs({ fetchImpl });
+    out.kv("GIFS", r.result);
+    return 0;
+  }
   if (sub === "pulse") {
     const r = await pulse({ env, fetchImpl });
     out.kv("PULSE", r.sent);

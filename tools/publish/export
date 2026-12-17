@@ -130,7 +130,8 @@ case $mode in
         ln -s "$(git cat-file blob "$sha")" "$folder/$path"
       else
         git cat-file blob "$sha" >"$folder/$path"
-        [ "$fmode" = 100755 ] && chmod +x "$folder/$path"
+        # An if, not `[ ] && chmod`: a last file that is not executable must not end the loop, and the export, with status 1.
+        if [ "$fmode" = 100755 ]; then chmod +x "$folder/$path"; fi
       fi
     done <"$tmp/entries"
     ;;

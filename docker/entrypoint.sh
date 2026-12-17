@@ -83,6 +83,10 @@ if [ "$hosted" = 1 ]; then
     ( while :; do gp hosted pulse >/dev/null 2>&1 || true; sleep 15; done ) &
     pulse_pid=$!
 fi
+# A hosted agent's waking gifs, put once on its own relay (gp hosted gifs): in the background, so neither their upload nor its failure holds up or stops the start.
+if [ "$hosted" = 1 ]; then
+    ( gp hosted gifs 2>/dev/null | sed -n 's/^GP_GIFS=/waking gifs: /p' >&2 || true ) &
+fi
 r=$(node /opt/gp/setup.mjs) || true
 if [ "$r" != ok ]; then
     state "error"
