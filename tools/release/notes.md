@@ -1,3 +1,3 @@
-# v0.23.19
+# v0.23.20
 
-- gates: release-bump-only runs the base commit's copy of the check, never the pull request's
+- evals: a reached daily cap passes, marked "evals not run", behind GP_EVAL_CAP_SKIP
