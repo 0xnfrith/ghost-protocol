@@ -1,3 +1,3 @@
-# v0.23.17
+# v0.23.18
 
-- hosted agent: put the two waking gifs on the agent's own relay, once, in the background
+- github review: inline findings in the one review; release: the bump's commit is GitHub's own, and a bump changes the version and the notes alone
