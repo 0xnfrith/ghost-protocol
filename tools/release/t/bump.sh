@@ -67,6 +67,34 @@ echo "$*" >>"$GH_LOG"
 P=$T/pr
 arg() { local want=$1; shift; while [ $# -gt 0 ]; do [ "$1" = "$want" ] && { echo "$2"; return; }; shift; done; }
 case "$1 $2" in
+  "api -X")
+    # The bump's ref calls, on the bare origin: make the branch at a sha (POST .../git/refs), or move it (PATCH .../git/refs/heads/<b>).
+    G=$T/origin.git
+    if [ "$3" = POST ]; then ref=$(arg -f "$@"); ref=${ref#ref=}; sha=$(printf '%s\n' "$@" | grep '^sha=' | head -1); sha=${sha#sha=}
+    else ref=refs/heads/${4#*/git/refs/heads/}; sha=$(printf '%s\n' "$@" | grep '^sha=' | head -1); sha=${sha#sha=}; fi
+    git --git-dir="$G" update-ref "$ref" "$sha" || exit 1
+    exit 0 ;;
+  "api graphql")
+    # createCommitOnBranch, as GitHub makes it: on the branch's head, which must be expectedHeadOid; each addition's file; the
+    # committer GitHub's own. It prints the new commit's id (the step's --jq picks exactly that).
+    G=$T/origin.git
+    if [ -n "${GH_HOOK_graphql:-}" ]; then eval "$GH_HOOK_graphql"; fi
+    [ -f "$T/graphql-fail" ] && exit 1
+    in=$(cat)
+    v() { jq -r "$1" <<<"$in"; }
+    branch=$(v .variables.input.branch.branchName); head=$(v .variables.input.expectedHeadOid)
+    [ "$(git --git-dir="$G" rev-parse "refs/heads/$branch")" = "$head" ] || exit 1
+    idx=$(mktemp); GIT_INDEX_FILE=$idx git --git-dir="$G" read-tree "$head"
+    for i in $(seq 0 $(( $(v '.variables.input.fileChanges.additions | length') - 1 ))); do
+      blob=$(v ".variables.input.fileChanges.additions[$i].contents" | base64 -d | git --git-dir="$G" hash-object -w --stdin)
+      GIT_INDEX_FILE=$idx git --git-dir="$G" update-index --add --cacheinfo "100644,$blob,$(v ".variables.input.fileChanges.additions[$i].path")"
+    done
+    tree=$(GIT_INDEX_FILE=$idx git --git-dir="$G" write-tree); rm -f "$idx"
+    oid=$(printf '%s\n\n%s\n' "$(v .variables.input.message.headline)" "$(v .variables.input.message.body)" |
+      GIT_AUTHOR_NAME=bot GIT_AUTHOR_EMAIL=dev@example.com GIT_COMMITTER_NAME=GitHub GIT_COMMITTER_EMAIL=dev@example.com git --git-dir="$G" commit-tree "$tree" -p "$head")
+    git --git-dir="$G" update-ref "refs/heads/$branch" "$oid" "$head" || exit 1
+    echo "$oid"
+    exit 0 ;;
   "api repos/"*)
     if [ -n "${GH_HOOK_api:-}" ]; then eval "$GH_HOOK_api"; unset GH_HOOK_api; fi
     [ -f "$T/labels/fail" ] && exit 1
@@ -235,8 +263,8 @@ check_eq "open: plugin.json changes in its version line only" \
 check_eq "open: the notes, one line per shipped merge, without numbers or a hold's reason" "$(at_branch tools/release/notes.md)" \
   $'# v0.22.3\n\n- release: a green version change tags itself\n- buzz: subthread-aware wakes'
 check_not "open: a docs-only merge is not in the notes" "docs: a page" "$(at_branch tools/release/notes.md)"
-check_eq "open: made by GP Publisher, author and committer" "$(git -C "$T/origin.git" log -1 --format='%an <%ae> %cn <%ce>' refs/heads/release/next)" \
-  "GP Publisher <gp-publisher@users.""noreply.github.com> GP Publisher <gp-publisher@users.""noreply.github.com>"
+check_eq "open: GitHub made the commit (createCommitOnBranch, signed): its committer is GitHub's own" "$(git -C "$T/origin.git" log -1 --format='%cn <%ce>' refs/heads/release/next)" "GitHub <dev@example.com>"
+check_has "open: the commit was asked of GitHub's API, on main's tip" "api graphql --input -" "$(cat "$GH_LOG")"
 check_has "open: the body names the versions" "goes from 0.22.2 to 0.22.3: a patch release" "$(cat "$T/pr/body")"
 check_has "open: the body holds the notes" "- buzz: subthread-aware wakes" "$(cat "$T/pr/body")"
 check_not "open: the token is never printed" "$TOKEN" "$out"
@@ -447,9 +475,29 @@ merge "hooks: two" hooks/b.sh >/dev/null
 bump apply
 unset GH_HOOK_list
 check_eq "lease: a branch that moved: exit 1" "$rc" "1"
-check_has "lease: says the push was refused" "the push to release/next was refused" "$out"
+check_has "lease: says the branch moved, and nothing else is tried" "release/next moved since it was read; nothing else is tried" "$out"
 check_eq "lease: the branch is the one the other push made" "$(branch_head)" "$(git -C "$T/d" rev-parse HEAD)"
 check_eq "lease: the pull request is not edited" "$(events)" "create "
+
+# 9b. GitHub makes the commit (createCommitOnBranch): one it does not make, or makes as another bump than the one checked here,
+# stops the run with no pull request opened or edited.
+world 1.0.0
+merge "hooks: one" hooks/a.sh >/dev/null
+touch "$T/graphql-fail"
+bump apply
+rm -f "$T/graphql-fail"
+check_eq "graphql: GitHub made no commit: exit 1" "$rc" "1"
+check_has "graphql: says so" "GitHub did not make the bump's commit on release/next; nothing else is tried" "$out"
+check_eq "graphql: no pull request" "$(events)" ""
+world 1.0.0
+merge "hooks: one" hooks/a.sh >/dev/null
+GH_HOOK_graphql='in=$(jq -c ".variables.input.fileChanges.additions[1].contents = \"$(printf "other\n" | base64 -w0)\"" <<<"$(cat)"); exec <<<"$in"'
+export GH_HOOK_graphql
+bump apply
+unset GH_HOOK_graphql
+check_eq "graphql: a commit that is not the bump checked: exit 1" "$rc" "1"
+check_has "graphql: says so" "the commit GitHub made on release/next is not the bump checked here; nothing else is done" "$out"
+check_eq "graphql: no pull request for it" "$(events)" ""
 world 1.0.0
 merge "hooks: one" hooks/a.sh >/dev/null
 bump apply

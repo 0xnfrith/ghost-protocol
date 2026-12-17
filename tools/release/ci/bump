@@ -6,7 +6,7 @@
 #   GITHUB_REPOSITORY  the repository, owner/name
 #   GP_BUMP_MODE       plan (the default): read main and say whether a release is pending, with no credential; writes
 #                      pending=true or pending=false to $GITHUB_OUTPUT when that is set. apply: open or update the pull request.
-#   GH_TOKEN           (apply only) the merge App's installation token: it pushes the bump branch (contents: write) and opens or
+#   GH_TOKEN           (apply only) the merge App's installation token: GitHub makes the bump's commit on the branch with it, signed (contents: write), and it opens or
 #                      edits the pull request (pull-requests: write). A pull request it opens starts the Tests workflow, which a
 #                      run's own token would not, so it can go green and merge by policy.
 #   GP_BUMP_BRANCH     (optional) the one bump branch, default release/next
@@ -30,8 +30,10 @@
 # The bump is one commit on main's tip, made with git's plumbing (no checkout is touched): plugin.json's version line, and
 # tools/release/notes.md, the release's notes, which tools/release/ci/run puts under "What changed". Before anything is pushed, main
 # is read again and the commit is checked against it: it may change only those two files, and plugin.json only in its version.
-# Anything else (main moved during the run, say) refuses, red, with nothing pushed; the next merge's run builds it again. The push to
-# the branch is forced with a lease on the head read before it, never blind; a refused push is not tried again another way.
+# Anything else (main moved during the run, say) refuses, red, with nothing pushed; the next merge's run builds it again. The branch
+# is put at main's tip only if its head is still the one read before (never blind), and GitHub then makes the commit through its API
+# (createCommitOnBranch), which GitHub signs: the factory's pin policy approves a bump whose commits are all GitHub's. A refusal is
+# not tried again another way.
 # Exit 0: done, or nothing pending. Exit 1: refused, with the reason. Exit 2: the settings are wrong.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -260,12 +262,34 @@ same() { git show "$1:$PJ" | jq -S 'del(.version)'; }
 [ "$(version_at "$new")" = "$next" ] || refuse "the bump's version is not $next; nothing is pushed"
 "$scan" "${words[@]}" tree "$new" --since "$tip" >&2 || refuse "the publish scan stops the bump; nothing is pushed"
 
-# One pull request: the one open from the branch, or a new one. The push leases the branch's head as read here.
+# One pull request: the one open from the branch, or a new one.
 old=$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')
 pr=$(gh pr list --repo "$repo" --head "$branch" --base main --state open --json number --jq '.[0].number // empty') ||
   refuse "cannot read the open pull requests"
-git push --quiet --force-with-lease="refs/heads/$branch:$old" origin "$new:refs/heads/$branch" ||
-  refuse "the push to $branch was refused (it moved since it was read); nothing else is tried"
+# GitHub makes the commit, so that GitHub signs it (committer web-flow): the factory's pin policy approves a bot's bump only when
+# every commit is GitHub's. The branch is put at main's tip first (made there, or moved there from the head read above, which is
+# read again just before the move: a branch that moved since is left alone), then createCommitOnBranch writes the same two files
+# the commit checked above holds, on that tip. What GitHub made is then read back: its parent is the tip and its tree is the tree
+# checked above, or nothing else is done.
+if [ -z "$old" ]; then
+  gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=$tip" >/dev/null ||
+    refuse "cannot make $branch at main's tip; nothing else is tried"
+elif [ "$old" != "$tip" ]; then
+  [ "$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')" = "$old" ] ||
+    refuse "$branch moved since it was read; nothing else is tried"
+  gh api -X PATCH "repos/$repo/git/refs/heads/$branch" -f "sha=$tip" -F force=true >/dev/null ||
+    refuse "cannot move $branch to main's tip; nothing else is tried"
+fi
+input=$(jq -n --arg repo "$repo" --arg branch "$branch" --arg head "$tip" --arg title "$title" --arg notes "$notes" \
+  --arg pjp "$PJ" --arg pj "$(git show "$new:$PJ" | base64 -w0)" --arg np "$NOTES" --arg n "$(git show "$new:$NOTES" | base64 -w0)" \
+  '{query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+    variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: $branch}, expectedHeadOid: $head,
+      message: {headline: $title, body: $notes}, fileChanges: {additions: [{path: $pjp, contents: $pj}, {path: $np, contents: $n}]}}}}')
+made=$(gh api graphql --input - --jq '.data.createCommitOnBranch.commit.oid' <<<"$input") && [[ $made =~ ^[0-9a-f]{40}$ ]] ||
+  refuse "GitHub did not make the bump's commit on $branch; nothing else is tried"
+git fetch --quiet origin "refs/heads/$branch" || refuse "cannot read $branch back; nothing else is tried"
+[ "$(git rev-parse FETCH_HEAD)" = "$made" ] && [ "$(git rev-parse "FETCH_HEAD^")" = "$tip" ] && [ "$(git rev-parse "FETCH_HEAD^{tree}")" = "$tree" ] ||
+  refuse "the commit GitHub made on $branch is not the bump checked here; nothing else is done"
 body=$(mktemp)
 trap 'rm -f "$idx" "$body"' EXIT
 {

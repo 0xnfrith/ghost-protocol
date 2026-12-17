@@ -92,7 +92,7 @@ function checkRequest(req, raw) {
   }
   // The body as the real broker's own body check holds it: five fields and no other, each to its rule.
   if (typeof body !== "object" || body === null || Array.isArray(body)) return "body not one object";
-  if (Object.keys(body).sort().join(",") !== "body,event,head_sha,pr,repo") return "body fields";
+  if (!["body,event,head_sha,pr,repo", "body,comments,event,head_sha,pr,repo"].includes(Object.keys(body).sort().join(","))) return "body fields";
   if (typeof body.repo !== "string" || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/.test(body.repo)) return "repo";
   if (typeof body.pr !== "number" || !Number.isSafeInteger(body.pr) || body.pr < 1 || body.pr > 2_147_483_647) return "pr";
   if (typeof body.head_sha !== "string" || !/^[0-9a-f]{40}$/.test(body.head_sha)) return "head_sha";
@@ -287,6 +287,22 @@ test("key file: an APPROVE with no body is posted through the broker, signed wit
   assert.equal(r.stdout, `posted: APPROVE on o/r#5 at ${SHA} (review 101, as section9-reviewer)\n`);
   assert.equal(broker.requests.length, 1);
   assert.deepEqual(JSON.parse(broker.requests[0].body), { repo: "o/r", pr: 5, head_sha: SHA, event: "APPROVE", body: "" });
+});
+
+test("key file: --comments <file> sends the review's inline findings in the one request; a file that is not a list of findings sends nothing", async () => {
+  reset([200, { ok: true, posted: true, review_id: 102, app: "section9-reviewer", repo: "o/r", pr: 8, head_sha: SHA, event: "REQUEST_CHANGES" }]);
+  const file = join(dir, "findings.json");
+  const comments = [{ path: "src/a.mjs", line: 12, side: "RIGHT", body: "HIGH: a finding" }];
+  writeFileSync(file, JSON.stringify(comments));
+  const r = await client(["--comments", file, "review", "o/r", "8", SHA, "REQUEST_CHANGES", "one HIGH"], keyFileEnv());
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(JSON.parse(broker.requests[0].body), { repo: "o/r", pr: 8, head_sha: SHA, event: "REQUEST_CHANGES", body: "one HIGH", comments });
+  reset();
+  writeFileSync(file, JSON.stringify([{ path: "/etc/x", line: 1, body: "x" }]));
+  const bad = await client(["--comments", file, "review", "o/r", "8", SHA, "REQUEST_CHANGES", "one HIGH"], keyFileEnv());
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /comments\[0\]\.path must be a file of the repository, relative/);
+  assert.equal(broker.requests.length, 0);
 });
 
 test("key file: REQUEST_CHANGES with a body from stdin; two requests in one second each get their own nonce", async () => {

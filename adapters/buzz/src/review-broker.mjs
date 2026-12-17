@@ -7,7 +7,7 @@
 // the broker posts it as the reviewer App of the repo's organisation. No App key,
 // JWT or token is on this machine at all.
 //
-// THE REQUEST. The body is exactly {"repo","pr","head_sha","event","body"},
+// THE REQUEST. The body is exactly {"repo","pr","head_sha","event","body"} (and "comments", the inline findings, when there are any),
 // checked here first with the key service's own checks (github-review.mjs
 // parseRequest), so a request the broker would refuse for its form costs none of
 // the agent's ten a minute. The broker posts APPROVE or REQUEST_CHANGES only, so
@@ -206,7 +206,7 @@ async function sign(signer, url, body) {
 
 /**
  * Posts one review through the broker. `request` is the command line's
- * { repo, pr, head_sha, event, body }. Returns the exit code (EXIT).
+ * { repo, pr, head_sha, event, body } and, when given, its inline findings (comments). Returns the exit code (EXIT).
  */
 export async function reviewViaBroker(request, { env = process.env, socket = null, json = false, out, err, run, defaultKeyFile, waitMs } = {}) {
   const refused = (why) => {
@@ -222,7 +222,7 @@ export async function reviewViaBroker(request, { env = process.env, socket = nul
   }
   // The key service's own checks of the fields, before anything is signed or sent.
   const { parseRequest, Refusal } = await import("./github-review.mjs");
-  const fields = { repo: request.repo, pr: request.pr, head_sha: request.head_sha, event: request.event, body: request.body };
+  const fields = { repo: request.repo, pr: request.pr, head_sha: request.head_sha, event: request.event, body: request.body, ...(request.comments === undefined ? {} : { comments: request.comments }) };
   try {
     parseRequest(JSON.stringify({ action: "review", ...fields }));
   } catch (e) {

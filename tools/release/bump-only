@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# release-bump-only: a release bump changes the version and the notes, and nothing else. The gates run it on every pull request
+# (.github/workflows/gates.yml), and all-tests counts it, so it is required: a pull request from the bump's branch (release/next,
+# which tools/release/ci/bump opens and the automerge App's commits update) passes only when, against its base:
+#   - it changes .claude-plugin/plugin.json and tools/release/notes.md, and no other file;
+#   - plugin.json changes in its "version" alone, and that version is another one;
+#   - the notes begin with that version's heading.
+# The pin policy of the repository's reviewer approves such a pull request by its own rules (its author, its branch, its two files,
+# each commit signed by GitHub); this check is what makes "only the version and the notes" hold whoever reads it. A pull request from
+# any other branch passes here at once: it is not a release bump.
+#
+# Inputs, from the workflow: HEAD_REF (the pull request's branch; none outside a pull request), BASE and HEAD (the base and head commit ids).
+# Exit 0: not a bump, or a bump of the version and the notes alone. Exit 1: a bump that changes anything else, with the reason.
+set -euo pipefail
+PJ=.claude-plugin/plugin.json
+NOTES=tools/release/notes.md
+BRANCH=release/next
+refuse() { echo "::error title=release-bump-only::$1"; echo "release-bump-only: $1" >&2; exit 1; }
+
+if [ "${HEAD_REF:-}" != "$BRANCH" ]; then
+  echo "not a release bump (the pull request's branch is not $BRANCH): nothing to check"
+  exit 0
+fi
+[[ ${BASE:-} =~ ^[0-9a-f]{40}$ && ${HEAD:-} =~ ^[0-9a-f]{40}$ ]] || refuse "BASE and HEAD must be the pull request's base and head commit ids"
+changed=$(git diff --name-only --no-renames "$BASE...$HEAD")
+extra=$(grep -vxF -e "$PJ" -e "$NOTES" <<<"$changed" || true)
+[ -z "$extra" ] || refuse "a release bump changes $PJ and $NOTES alone, and this one changes $(tr '\n' ' ' <<<"$extra")"
+grep -qxF -e "$PJ" <<<"$changed" || refuse "a release bump changes the version in $PJ, and this one does not change $PJ"
+base_at=$(git merge-base "$BASE" "$HEAD")
+same() { git show "$1:$PJ" | jq -S 'del(.version)'; }
+[ "$(same "$base_at")" = "$(same "$HEAD")" ] || refuse "a release bump changes $PJ in its version alone, and this one changes more of it"
+was=$(git show "$base_at:$PJ" | jq -r .version)
+now=$(git show "$HEAD:$PJ" | jq -r .version)
+[[ $now =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "the version in $PJ is not a version: $now"
+[ "$now" != "$was" ] || refuse "a release bump changes the version, and this one leaves it at $was"
+[ "$(git show "$HEAD:$NOTES" | head -n 1)" = "# v$now" ] || refuse "the notes of a release bump begin with its version's heading, # v$now"
+echo "a release bump of $was to $now: the version and the notes alone"

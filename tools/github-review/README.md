@@ -3,12 +3,13 @@
 The session's side of a key service's GitHub review action: a reviewer agent posts a review on a pull request as its GitHub App, without ever holding the App's key, a JWT or a token. The key service's [GitHub App slot](../../README.md#the-github-app-slot) holds the key and does the work; this client holds no key, sends one request to the key service's socket and prints the answer.
 
 ```sh
-gp-github-review [--socket <folder>] [--slot <organisation>] [--json] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
+gp-github-review [--socket <folder>] [--slot <organisation>] [--json] [--comments <file>] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
 gp-github-review [--socket <folder>] [--slot <organisation>] [--json] fingerprint
 gp-github-review [--socket <folder>] [--slot <organisation>] [--json] app
 ```
 
 - `review` posts one review, pinned to `<head-sha>`, the full 40-character id of the head commit the reviewer read. With `-`, the body is read from stdin. `REQUEST_CHANGES` and `COMMENT` need a body. The key service decides what may be posted, and a refusal names its check (below). If the head moves while the review is being posted, or the pull request becomes held or a draft, the answer is not ok ("the head moved while the review was posted"), and it names the review that was posted: the repo's branch rules dismiss it, or the lead deals with it.
+- `--comments <file>` adds the review's inline findings: a JSON list of `{ "path", "line", "side", "body" }`, each a file of the repository (relative), a line of the pull request's diff (`side` `RIGHT`, the head's, the default, or `LEFT`, the base's) and the finding. Every finding goes in the one review, inline on its line, never as a comment of its own. At most 50, each at most 8,000 bytes, and in a repo that is not private each is held to the public-text rules with its file's name.
 - `fingerprint` prints the App key's fingerprint, as GitHub shows it. It makes no request to GitHub.
 - `app` asks GitHub about the App (`GET /app`): its id, slug, owner and permissions.
 - `--socket` names the key service's socket folder, `/run/ghost-protocol-key/<name>`. Without it, `GP_KEY_SOCKET` does, or else the one key service on this machine with a GitHub socket.

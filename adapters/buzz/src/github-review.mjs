@@ -477,6 +477,27 @@ const ACTIONS = {
   app: ["action"],
 };
 
+/** A review's inline findings: at most this many, each at most this many bytes. */
+export const MAX_COMMENTS = 50;
+export const MAX_COMMENT_BODY = 8000;
+
+/**
+ * A review's inline findings (optional): each { path, line, side?, body }, a file of the repository (relative), a line of the diff (the head's side, RIGHT, unless LEFT names the base's), and the finding's text. Every finding
+ * goes in the ONE review, inline, never as a comment of its own. Throws a Refusal.
+ */
+export function parseComments(list) {
+  if (!Array.isArray(list) || list.length > MAX_COMMENTS) refuse(`comments must be a list of at most ${MAX_COMMENTS} inline findings`);
+  return list.map((c, i) => {
+    if (!c || typeof c !== "object" || Array.isArray(c)) refuse(`comments[${i}] must be an object`);
+    if (Object.keys(c).some((k) => !["path", "line", "side", "body"].includes(k))) refuse(`comments[${i}] has path, line, side and body, and nothing else`);
+    if (typeof c.path !== "string" || c.path === "" || c.path.length > 300 || c.path.startsWith("/") || c.path.split("/").includes("..") || /[\u0000-\u001f]/.test(c.path)) refuse(`comments[${i}].path must be a file of the repository, relative`);
+    if (!Number.isSafeInteger(c.line) || c.line < 1) refuse(`comments[${i}].line must be a whole number from 1`);
+    if (c.side !== undefined && c.side !== "RIGHT" && c.side !== "LEFT") refuse(`comments[${i}].side must be RIGHT or LEFT`);
+    if (typeof c.body !== "string" || !c.body.trim() || Buffer.byteLength(c.body, "utf8") > MAX_COMMENT_BODY || c.body.includes("\u0000")) refuse(`comments[${i}].body must be the finding, 1 to ${MAX_COMMENT_BODY} bytes`);
+    return { path: c.path, line: c.line, side: c.side === "LEFT" ? "LEFT" : "RIGHT", body: c.body };
+  });
+}
+
 /** One request line, checked field by field; throws a Refusal. */
 export function parseRequest(line) {
   let r;
@@ -488,7 +509,7 @@ export function parseRequest(line) {
   if (!r || typeof r !== "object" || Array.isArray(r)) refuse("the request is not one JSON object");
   if (typeof r.action !== "string" || !Object.hasOwn(ACTIONS, r.action)) refuse("the action must be review, fingerprint or app");
   const keys = ACTIONS[r.action];
-  const given = Object.keys(r).sort();
+  const given = Object.keys(r).filter((k) => !(r.action === "review" && k === "comments")).sort();
   const wanted = [...keys].sort();
   if (given.length !== wanted.length || given.some((k, i) => k !== wanted[i])) {
     refuse(`a ${r.action} request has exactly the fields ${keys.join(", ")}`);
@@ -504,7 +525,8 @@ export function parseRequest(line) {
   if (Buffer.byteLength(r.body, "utf8") > MAX_BODY) refuse(`the body is longer than ${MAX_BODY} bytes`);
   if (r.body.includes("\u0000")) refuse("the body holds a NUL");
   if (r.event !== "APPROVE" && !r.body.trim()) refuse(`${r.event} needs a body`);
-  return { action: "review", repo: r.repo, pr: r.pr, headSha: r.head_sha, event: r.event, body: r.body };
+  const review = { action: "review", repo: r.repo, pr: r.pr, headSha: r.head_sha, event: r.event, body: r.body };
+  return r.comments === undefined ? review : { ...review, comments: parseComments(r.comments) };
 }
 
 // ---------------------------------------------------------------- the key
@@ -736,6 +758,14 @@ export async function review(req, { config, loadKey, api, now = Date.now, ledger
       const rule = publicTextProblem(req.body, config.rules, { matchMs: config.matchMs, totalMs: config.totalMatchMs });
       if (rule) refuse(`the body fails the public-text check (rule ${rule})`, "public-text");
     }
+    // Each inline finding is public text too, with its file's name.
+    if ((req.comments ?? []).length > 0 && p.base?.repo?.private !== true) {
+      if (!Array.isArray(config.rules) || config.rules.length === 0) refuse("the public-text rules are not loaded", "public-text");
+      for (const [i, c] of req.comments.entries()) {
+        const rule = publicTextProblem(`${c.path}\n${c.body}`, config.rules, { matchMs: config.matchMs, totalMs: config.totalMatchMs });
+        if (rule) refuse(`comments[${i}] fails the public-text check (rule ${rule})`, "public-text");
+      }
+    }
     // The commits, tied to the head the review is pinned to: the list must
     // be the pull request's whole (as many as the pull request says), and hold that head.
     const n = p.commits;
@@ -757,6 +787,8 @@ export async function review(req, { config, loadKey, api, now = Date.now, ledger
     if (!cl.json.some((c) => c.sha === req.headSha)) refuse("the commit list does not hold the head", "own-commit");
     const body = { commit_id: req.headSha, event: req.event };
     if (req.body) body.body = req.body;
+    // Every finding inline, in this one review.
+    if ((req.comments ?? []).length > 0) body.comments = req.comments.map((c) => ({ path: c.path, line: c.line, side: c.side, body: c.body }));
     const r = await api({ method: "POST", path: `${path}/reviews`, auth: token, body });
     if (r.status !== 200 || !r.json || typeof r.json !== "object") refuse(`GitHub did not take the review (${said(r)})`);
     const out = {
@@ -1342,7 +1374,7 @@ export function call(folder, request, { timeoutMs = CALL_MS, slot = "" } = {}) {
   });
 }
 
-const USAGE = `usage: gp-github-review [--socket <folder>] [--slot <organisation>] [--json] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
+const USAGE = `usage: gp-github-review [--socket <folder>] [--slot <organisation>] [--json] [--comments <file>] review <owner/repo> <pr> <head-sha> <APPROVE|REQUEST_CHANGES|COMMENT> [<body> | -]
        gp-github-review [--socket <folder>] [--slot <organisation>] [--json] fingerprint | app
        (COMMENT only where the key service allows it; a review goes to the slot named like the repo's owner when the key service has one, else to its first slot)
        (with GP_SITREP_URL set, every review goes through the broker at that address instead: COMMENT and --slot are refused)`;
@@ -1378,12 +1410,14 @@ export async function main(argv, { out = (s) => process.stdout.write(s), err = (
   let given = null;
   let slot = null;
   let json = false;
+  let commentsFile = null;
   const args = [...argv];
   while (args.length && args[0].startsWith("--")) {
     const o = args.shift();
     if (o === "--socket" && args.length) given = args.shift();
     else if (o === "--slot" && args.length) slot = args.shift();
     else if (o === "--json") json = true;
+    else if (o === "--comments" && args.length) commentsFile = args.shift();
     else return usage();
   }
   if (slot !== null && !RE_SLOT_NAME.test(slot)) return usage("--slot is an organisation's name in lower case: letters, digits and dashes");
@@ -1396,6 +1430,18 @@ export async function main(argv, { out = (s) => process.stdout.write(s), err = (
     const body = text === "-" ? readStdinText() : text;
     if (body === null) return usage(`the body on stdin is longer than ${MAX_BODY} bytes`);
     request = { action, repo, pr: Number(pr), head_sha: sha, event, body };
+    // --comments <file>: the review's inline findings, a JSON list of { path, line, side?, body } (parseComments).
+    if (commentsFile !== null) {
+      let list;
+      try {
+        const text = readFileSync(commentsFile, "utf8");
+        if (Buffer.byteLength(text, "utf8") > MAX_COMMENTS * (MAX_COMMENT_BODY + 1024)) return usage("the comments file is too long");
+        list = JSON.parse(text);
+      } catch {
+        return usage("the comments file could not be read as JSON");
+      }
+      request.comments = list;
+    }
     // GP_SITREP_URL set: the review goes to the broker, signed with the agent's relay key (review-broker.mjs), and no App key is used.
     if (process.env.GP_SITREP_URL) {
       if (slot !== null) return usage("--slot names a key service's App slot; with GP_SITREP_URL set, the broker picks the App by the repo's organisation");

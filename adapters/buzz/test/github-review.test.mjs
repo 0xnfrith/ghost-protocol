@@ -97,6 +97,7 @@ import {
   parseAppKey,
   parseConfig,
   parseRequest,
+  MAX_COMMENTS,
   parseRules,
   publicTextProblem,
   Refusal,
@@ -442,6 +443,23 @@ async function ask(ks, request) {
 
 // ---------------------------------------------------------------- the request and the settings
 
+test("parseRequest: a review's inline findings (comments) are optional, each checked: every finding goes in the one review, inline", () => {
+  const ok = parseRequest(JSON.stringify({ ...reviewRequest(), comments: [{ path: "src/a.mjs", line: 12, body: "HIGH: a finding" }, { path: "README.md", line: 3, side: "LEFT", body: "LOW: a word" }] }));
+  assert.deepEqual(ok.comments, [{ path: "src/a.mjs", line: 12, side: "RIGHT", body: "HIGH: a finding" }, { path: "README.md", line: 3, side: "LEFT", body: "LOW: a word" }]);
+  assert.equal("comments" in parseRequest(JSON.stringify(reviewRequest())), false);
+  for (const [why, comments, said] of [
+    ["too many", Array.from({ length: MAX_COMMENTS + 1 }, () => ({ path: "a", line: 1, body: "x" })), /at most/],
+    ["an absolute path", [{ path: "/etc/passwd", line: 1, body: "x" }], /relative/],
+    ["a path out of the repository", [{ path: "a/../../b", line: 1, body: "x" }], /relative/],
+    ["no line", [{ path: "a", body: "x" }], /line/],
+    ["a side of neither", [{ path: "a", line: 1, side: "UP", body: "x" }], /side/],
+    ["an empty finding", [{ path: "a", line: 1, body: " " }], /body/],
+    ["another field", [{ path: "a", line: 1, body: "x", position: 2 }], /nothing else/],
+  ]) {
+    assert.throws(() => parseRequest(JSON.stringify({ ...reviewRequest(), comments })), (e) => e instanceof Refusal && said.test(e.message), why);
+  }
+});
+
 test("parseRequest: a review takes exactly its fields, each checked", () => {
   const ok = parseRequest(JSON.stringify(reviewRequest()));
   assert.deepEqual(ok, { action: "review", repo: REPO, pr: 12, headSha: HEAD, event: "APPROVE", body: "Looks right." });
@@ -708,6 +726,21 @@ test("review: the token is asked for pull_requests:write alone, for the one repo
     await review(req({ event, body: "x" }), deps(f, { config: { ...CONFIG, allowComment: true } }));
     assert.deepEqual(f.calls[0].body.permissions, { pull_requests: "write" }, event);
   }
+});
+
+test("review: the inline findings go in the ONE review, each on its file and line, and each is held to the public-text rules in a repo that is not private", async () => {
+  const fake = fakeApi();
+  const comments = [{ path: "src/a.mjs", line: 12, side: "RIGHT", body: "HIGH: a finding" }];
+  const a = await review(req({ event: "REQUEST_CHANGES", body: "One HIGH.", comments }), deps(fake));
+  assert.equal(a.ok, true, a.error);
+  assert.deepEqual(fake.shape(), FULL);
+  assert.deepEqual(fake.calls[3].body, { commit_id: HEAD, event: "REQUEST_CHANGES", body: "One HIGH.", comments });
+  // a finding that fails the rules is refused, and nothing is posted
+  const f = fakeApi();
+  const bad = await review(req({ event: "REQUEST_CHANGES", body: "One HIGH.", comments: [{ path: "src/a.mjs", line: 12, side: "RIGHT", body: FAILS_RULES }] }), deps(f));
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error, "comments[0] fails the public-text check (rule example-host)");
+  assert.ok(!f.shape().includes(REVIEW_CALL), "nothing was posted");
 });
 
 test("review: an APPROVE with no body sends none; the installation and the path's case come from the allowlist", async () => {

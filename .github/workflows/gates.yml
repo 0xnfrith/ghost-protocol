@@ -70,6 +70,24 @@ jobs:
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 \
             --config .github/gitleaks.toml --gitleaks-ignore-path .github --ignore-gitleaks-allow .
 
+  # A release bump changes the version and the notes alone (tools/release/bump-only): a pull request from release/next that changes
+  # anything else is red here, and all-tests with it, so the check is required. Every other pull request, push and merge group passes
+  # at once. Its tests: tools/release/t/bump-only.sh.
+  release-bump-only:
+    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: a release bump changes the version and the notes alone
+        env:
+          HEAD_REF: ${{ github.event_name == 'pull_request' && github.head_ref || '' }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash tools/release/bump-only
+
   # The merge-by-policy job's tests (.github/merge-by-policy/test_merge_by_policy.py): its script against a
   # stand-in gh, and the shape of merge-by-policy.yml and merge-by-policy-wake.yml. Standard-library Python
   # and jq only; no key, no network.
