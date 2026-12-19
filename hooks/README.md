@@ -16,6 +16,7 @@ The plugin ships these Claude Code hooks, wired in [`hooks.json`](hooks.json). T
 | [`resume-recover`](resume-recover) | SessionStart | When the instance's own session is resumed (`source=resume`, as after a stop or a wake) and the work ledger of that conversation lists work the last Stop left running, tells the session once that a stop cut it off, which tasks, and that its owner is owed one line on Buzz. See [Work ledger](#work-ledger). | none: only in the `claude` the start script launched |
 | [`memory-size`](memory-size) | Stop | When the instance's auto memory first passes a limit set for it (MEMORY.md's lines or bytes, the number of notes, the folder's size), asks the agent once to tell its operator, with the numbers, in its DM with them on Buzz. Only reads the memory. See [Memory size](#memory-size). | none: on by default (150 lines, 20000 bytes, 150 notes, 800 KiB); each limit's own setting turns it off; only in the `claude` the start script launched |
 | [`load-proof`](load-proof) | SessionStart | At a start of the instance's own `claude`, records the sha256 and first line of its class file (`CLAUDE.md` in its home) and of its team repo's `AGENTS.md`, with the plugin's version and commit, in `proof.json`, and posts one line about it on Buzz. See [Load proof](#load-proof). | `load_proof` |
+| [`glossary-warn`](glossary-warn) | PreToolUse (Write, Edit, MultiEdit, NotebookEdit, and the Buzz send, reply_in_subthread and edit tools) | When the text a call writes uses a name the machine's glossary says is retired, tells the agent once per name per session which name to use instead. It never blocks or changes the call. Without a glossary file it does nothing. See [Glossary warn](#glossary-warn). | `glossary_warn` |
 | [reply guard](../adapters/buzz/hooks/reply-guard) | Stop, and PostToolUse (the Buzz send, reply_in_subthread and react tools, and the channel's task tool) | A turn in which the operator messaged the agent on Buzz cannot end until each message has an answer on Buzz; with `task_roots` on, a top-level DM from the operator also needs a task state and an answer in its thread. The PostToolUse part keeps a record of each successful send, reaction and task state, because the transcript can lag. | `reply_guard` |
 | [root limit](../adapters/buzz/hooks/root-limit) | PreToolUse (the Buzz send and reply_in_subthread tools, and the Buzz channel's task_open) | Refuses a top-level post (a send with no reply, in a channel or a DM, and the root task_open would post) longer than 5 non-empty lines or 400 characters, and tells the agent to post a short root and put the rest in a reply. Replies are never limited. The operator's exceptions: exempt channels, a channel's own limit, and a one-time pass in a file only root can write. | `root_limit` |
 | [outbox attach](../adapters/buzz/hooks/outbox-attach) | PreToolUse (the Buzz tools that read a file by path: send, reply_in_subthread, mem_set, notes_set, canvas_set) | With a [key service](../adapters/buzz/README.md#key-service), puts a file the agent attaches by its own path (`~/report.md`) through the key service's outbox, waits until its copy step has moved it into the folder buzz-mcp reads, and gives the call that path instead; every other field is unchanged. A file that cannot be put through refuses the call, with the reason. Without a key service it does nothing. See the [Buzz adapter's README](../adapters/buzz/README.md#outbox-attach). | `outbox_attach` |
@@ -46,6 +47,8 @@ The plugin ships these Claude Code hooks, wired in [`hooks.json`](hooks.json). T
 | `outbox_attach` | `on` | The outbox attach; it acts only with a key service (`buzz_key_socket`). See the [Buzz adapter's README](../adapters/buzz/README.md#outbox-attach). |
 | `buzz_rules` | `on` | The Buzz rules; see the [Buzz adapter's README](../adapters/buzz/README.md#buzz-rules). |
 | `buzz_deny_tools` | empty | The Buzz tools of the destructive deny that the agent may not use, a comma list of their names. Empty: none is refused. See the [Buzz adapter's README](../adapters/buzz/README.md#destructive-tools). |
+| `glossary_warn` | `on` | The [glossary warn](#glossary-warn). |
+| `glossary_file` | empty | The glossary it reads, a path to a JSON file. Empty: `glossary.json` in Claude Code's own folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`). |
 | `load_proof` | `off` | The load proof. Only an explicit `on` turns it on; off or unset, a start of the instance's own `claude` only removes the last `proof.json`. |
 | `load_proof_channel` | empty | The Buzz channel that gets the load proof's line, a channel id. Empty: the file only, no post. |
 | `memory_limit_index_lines` | `150` | The [memory size](#memory-size) limit on `MEMORY.md`'s lines. `off` or `0`: no limit. |
@@ -198,3 +201,34 @@ Auto-mode drift: the auto-mode rules in ~/.claude/settings.json differ from the 
 - **The rules are data.** They sit in a fence labelled so, longer than any backtick run in them, because a planted rule is exactly what this hook would show the agent.
 - **Bounded:** the check gets 8 seconds (through `timeout`, else perl's `alarm`), and the hook 15. A check that fails prints one line. It always exits 0.
 - **It is the convenience half.** The guard that holds is the systemd timer (see the [top-level README](../README.md#auto-mode-guard)), which reports on Buzz and runs whatever happens to Claude Code's settings.
+
+## Glossary warn
+
+[`glossary-warn`](glossary-warn) helps an agent keep to the names its team has agreed. The machine's operator places a glossary file; GHOST Protocol ships none, and without one the hook does nothing. When a call writes text that uses a retired name, the agent gets one note, before the call runs, as additional context:
+
+```text
+Glossary: notes.md uses a retired name.
+- "Flumph-Engines" is retired: write "Widgetry" instead (ruling 7).
+The call went ahead as written. If the old name is meant (a quote, a file or a tool still called that), leave it; otherwise change it with your next call. Each name is flagged once per session.
+```
+
+- **What it reads:** the new text of a call: a Write's content, an Edit's or each MultiEdit edit's new string, a NotebookEdit's new source, and the text of a Buzz send, reply_in_subthread or edit. The old text of an edit is not read. A file whose name starts with `glossary` is skipped, since it holds the retired names on purpose.
+- **How a name matches:** as a whole name, with case, a hyphen, an underscore or a run of spaces between its words, and a plural of its last word ignored: `Flumph-Engines` is `flumph engine`. A hyphen joins words, so `vm-bloop` is no hit for `bloop`.
+- **Once per name per session:** the names it has flagged are kept in `<plugin data>/hooks/glossary-warn/<session id>.json` (without the plugin: `~/.local/state/ghost-protocol/hooks/glossary-warn/`), and files older than a week are removed.
+- **It never blocks:** the output has no permission decision, and any error, a missing `python3` or a glossary that does not parse lets the call through with no note.
+
+The file is JSON, and the hook reads two keys of it; any other key (a full list of terms, say) is left to other tools:
+
+```json
+{
+  "version": 1,
+  "warn": [{ "word": "flumph engine", "instead": "Widgetry", "why": "ruling 7" }],
+  "keep": ["clean bloop"]
+}
+```
+
+- `warn`: each retired name (`word`), the name to use (`instead`) and, optionally, a few words on where the ruling came from (`why`).
+- `keep`: live names that contain a retired one (`clean bloop` holds `bloop`): an occurrence of one of them is never a hit.
+
+Test: [`install/test/hook-glossary-warn.test.sh`](../install/test/hook-glossary-warn.test.sh).
+

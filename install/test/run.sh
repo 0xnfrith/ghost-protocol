@@ -53,7 +53,7 @@ lint() {
     # in another (SC2034, SC2153) is expected.
     cd "$ROOT" && shellcheck -x -P SCRIPTDIR install/boot.sh install/install install/install-claude-code.sh \
             install/layout/move install/layout/worktree-hook install/service/start \
-            hooks/time-stamp hooks/auto-pull hooks/chrome-guard hooks/sync-mains hooks/automode-drift hooks/session-id hooks/turn-state hooks/load-proof \
+            hooks/time-stamp hooks/auto-pull hooks/chrome-guard hooks/sync-mains hooks/automode-drift hooks/session-id hooks/turn-state hooks/load-proof hooks/glossary-warn \
             adapters/buzz/hooks/reply-guard adapters/buzz/hooks/unattended-deny adapters/buzz/hooks/outbox-attach tools/attach/gp-attach bin/gp-attach tools/ruleset/ruleset \
             tools/automode/watch install/automode-guard/guard install/automode-guard/setup install/keyservice/setup \
             install/memory-backup/backup install/memory-backup/setup hooks/memory-backup \

@@ -345,6 +345,22 @@
       "description": "The same, for the size of every file in the auto-memory folder and below it, in KiB (1024 bytes). 800 by default. off or 0: no limit.",
       "default": "800"
     },
+    "glossary_warn": {
+      "type": "string",
+      "title": "Glossary warn",
+      "description": "on (the default): when the agent writes a file or a Buzz message that uses a name the machine's glossary says is retired, it is told once per session which name to use instead. The call is never blocked or changed. Without a glossary file the hook does nothing. off: no warning.",
+      "options": [
+        "on",
+        "off"
+      ],
+      "default": "on"
+    },
+    "glossary_file": {
+      "type": "string",
+      "title": "Glossary file",
+      "description": "The glossary the glossary warn reads, a path to a JSON file (its format is in hooks/README.md, Glossary warn). Empty (the default): glossary.json in Claude Code's own folder (CLAUDE_CONFIG_DIR, else ~/.claude).",
+      "default": ""
+    },
     "load_proof": {
       "type": "string",
       "title": "Load proof",

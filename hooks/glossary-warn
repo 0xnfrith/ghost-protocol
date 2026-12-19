@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# glossary-warn: a Claude Code PreToolUse hook on the tools that write text a
+# person reads: Write, Edit, MultiEdit and NotebookEdit, and the Buzz send,
+# reply_in_subthread and edit tools. When the text uses a name that a glossary
+# on this machine says is retired, it tells the agent, once per name per
+# session, which name to use instead. It never blocks or changes the call: the
+# warning travels as additional context, and the call goes ahead as written.
+#
+# THE GLOSSARY: a JSON file the machine's operator places (GHOST Protocol ships
+# none), at the plugin option glossary_file, else
+# ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/glossary.json. Without one the hook does
+# nothing. Its format is in hooks/README.md ("Glossary warn").
+#
+# It prints nothing but the warning, and always exits 0: for a PreToolUse hook
+# exit 2 blocks the call, so any error lets the call through (fail open). The
+# plugin option glossary_warn switches it off. Logic: glossary-warn.py next to
+# this file, Python 3.9 or later. Test: install/test/hook-glossary-warn.test.sh
+set -u
+HOOKS_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || exit 0
+# shellcheck source=lib/hook.sh
+. "$HOOKS_DIR/lib/hook.sh" || exit 0
+hook_on glossary_warn || exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+[ -r "$HOOKS_DIR/glossary-warn.py" ] || exit 0
+GLOSSARY_FILE="$(hook_option glossary_file)" GLOSSARY_STATE="$(hook_state_dir)/glossary-warn" python3 -I "$HOOKS_DIR/glossary-warn.py"
+exit 0
