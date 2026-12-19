@@ -1,3 +1,3 @@
-# v0.23.21
+# v0.23.22
 
-- managed settings: the owner's model in a client drop-in, and the profile tool from a plugin
+- hooks: glossary-warn, a note when an agent writes a name the machine's glossary retired
