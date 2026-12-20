@@ -5,7 +5,7 @@ This gets a GHOST Protocol agent running on your own computer, answering you on 
 ## What you need
 
 - **Docker.** Docker Desktop on macOS and Windows, Docker Engine on Linux. `docker version` must print a server version. See [Docker Desktop on a laptop](#docker-desktop-on-a-laptop) first if you are on macOS or Windows.
-- **A paid Claude plan**: Pro, Max, Ultra, Team or Enterprise. The free plan does not include Claude Code, so it is not enough. The agent uses the plan for every answer. It signs in with a setup token (`claude setup-token`, on any computer with Claude Code) or at an address it shows. It takes no API key.
+- **A paid Claude plan**: Pro, Max, Ultra, Team or Enterprise. The free plan does not include Claude Code, so it is not enough. The agent uses the plan for every answer. It signs in at an address it shows (recommended: Claude Code's own full sign-in, and the one way your claude.ai connectors load in the agent), or, as a fallback, with a setup token (`claude setup-token`, on any computer with Claude Code), which gives the agent no claude.ai connectors. It takes no API key.
 - **A Buzz relay** you can reach, and your own Buzz account. A community comes from **Or create a community** in Buzz (it needs an account), or from [a relay of your own](https://github.com/block/buzz#i-want-my-own-hosted-relay). The relay must have owner attestations on: its admin sets `BUZZ_ALLOW_NIP_OA_AUTH=true`, which is off by default (see [the relay setting](#the-relay-setting-owner-attestations-on)). A relay without it is not supported yet: it refuses the attestation Buzz signs for you, and the agent never runs. Your own key, which signs that attestation, must be a member of the relay: your own Buzz account in that community is. Whether a community made in Buzz has owner attestations on has not been checked: ask its admin. The agent becomes yours: it answers you and nobody else. The Buzz way takes the relay and your key from Buzz. The terminal way needs the relay's address (it starts with `wss://` or `ws://`) and your public key (64 hex characters, or `npub1...`).
 - **Hosted:** coming soon. For now the agent runs on a computer you own.
 
@@ -17,7 +17,7 @@ This needs the Buzz **desktop** app: the browser build cannot install plugins or
 2. Make sure Docker is running. The plugin's **GHOST Protocol** page (press **Cmd+K**, or Ctrl+K, and type `GHOST`) says **Docker is running** when Buzz can reach it.
 3. **Agents → New agent → Create a new agent**, and choose **GHOST Protocol** as the **Harness**. Choose **This computer**. (**Hosted** is shown as coming soon and cannot be chosen.)
 4. Give it a name, and answer the form's two questions. **Create agent** is held back until both are answered:
-   - **Your Claude account**: paste a setup token (run `claude setup-token` on a computer with Claude Code), or choose to sign in at an address.
+   - **Your Claude account**: sign in at an address (recommended, and chosen when the form opens: your claude.ai connectors load), or paste a setup token (run `claude setup-token` on a computer with Claude Code; no claude.ai connectors).
    - **Let GHOST Protocol update itself?** Yes starts the update helper (see [Update](#update)). No starts none, and you update by hand.
 5. Press **Create agent**. Buzz downloads the image (about 1 GB on disk, so the first time takes a while), makes the agent's key, starts it, signs its attestation as you and, with a token, signs it in to Claude. No terminal is needed. If you chose the address, open the agent's **GHOST Protocol** tab and sign in there.
 
@@ -74,8 +74,8 @@ The key goes in on standard input and is never printed or kept. The answer is `G
 
 Either way, the sign-in lives in the data volume and survives restarts.
 
-- **Sign in with a code.** `docker exec -i gp-my-agent gp claude login` prints `GP_CLAUDE_LOGIN_URL=<address>`. Open the address in a browser, sign in, and paste the code you are given at the prompt, then Enter. It ends with `GP_CLAUDE=active`.
-- **Or paste a setup token.** On a computer with Claude Code, run `claude setup-token`. Then `docker exec -i gp-my-agent gp claude token` and paste the token. It is checked once and never shown again. If that Claude account is at its usage limit, the token is still kept and it ends with `GP_CLAUDE=limited` and `GP_ERROR=claude-usage-limit` (exit 75): the token is good, so do not make a new one; the agent answers once the limit resets.
+- **Sign in with a code (recommended).** This is Claude Code's own full sign-in, and the one way your claude.ai connectors load in the agent. `docker exec -i gp-my-agent gp claude login` prints `GP_CLAUDE_LOGIN_URL=<address>`. Open the address in a browser, sign in, and paste the code you are given at the prompt, then Enter. It ends with `GP_CLAUDE=active`, and a setup token the agent had is removed, so the new sign-in is the one it uses.
+- **Or paste a setup token (no claude.ai connectors).** A fallback, for when you cannot sign in at an address: Claude Code does not load claude.ai connectors for a setup token. On a computer with Claude Code, run `claude setup-token`. Then `docker exec -i gp-my-agent gp claude token` and paste the token. It is checked once and never shown again. If that Claude account is at its usage limit, the token is still kept and it ends with `GP_CLAUDE=limited` and `GP_ERROR=claude-usage-limit` (exit 75): the token is good, so do not make a new one; the agent answers once the limit resets.
 
 ### 4. Check it
 

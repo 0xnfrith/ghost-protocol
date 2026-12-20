@@ -10,7 +10,7 @@
 # key is made there and never leaves it), starts the agent's container, and
 # prints the agent's public key as one line, GP_AGENT_PUBKEY=<64 hex>.
 # Then: give the agent its owner's tag (gp auth-tag set) and a Claude sign-in
-# (gp claude login, or gp claude token); see the quick start.
+# (gp claude login, recommended; or gp claude token, with no claude.ai connectors); see the quick start.
 # --updater yes also starts the update helper, gp-<slug>.updater: a second
 # container from the same image that holds the Docker socket and swaps in new
 # versions when the agent's owner says yes. Without --updater it asks, when

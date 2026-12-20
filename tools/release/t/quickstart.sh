@@ -65,6 +65,18 @@ check "every link to the relay setting points at its heading" \
   bash -c 'grep -qF "](#the-relay-setting-owner-attestations-on)" "$1" && ! grep -oE "\]\(#the-relay-setting[a-z-]*\)" "$1" | grep -qvF "(#the-relay-setting-owner-attestations-on)"' _ "$DOC"
 check "the Buzz way says when Claude is connected, for each way" \
   bash -c 'grep -qF "**When Claude is connected:** with a setup token pasted in the form, **Create agent** signs the agent in to Claude itself, after it hands the agent your attestation" <<<"$1" && grep -qF "With the address, **Create agent** leaves the agent waiting for Claude" <<<"$1"' _ "$BUZZ"
+# Claude's own sign-in at an address leads, because only with it does Claude Code load the owner's claude.ai connectors; a setup token is the
+# fallback, and says so (Claude Code's authentication page: a long-lived token cannot fetch claude.ai connectors).
+check "the Buzz way leads with the sign-in at an address, and says a setup token brings no claude.ai connectors" \
+  bash -c 'grep -qF "**Your Claude account**: sign in at an address (recommended, and chosen when the form opens: your claude.ai connectors load)" <<<"$1" && grep -qF "or paste a setup token (run \`claude setup-token\` on a computer with Claude Code; no claude.ai connectors)" <<<"$1"' _ "$BUZZ"
+check "the terminal way's sign-in leads with gp claude login, and the token is the fallback with no claude.ai connectors" \
+  bash -c 'grep -qF "**Sign in with a code (recommended).**" "$1" && grep -qF "**Or paste a setup token (no claude.ai connectors).**" "$1" && [ "$(grep -nF "**Sign in with a code (recommended).**" "$1" | cut -d: -f1)" -lt "$(grep -nF "**Or paste a setup token" "$1" | cut -d: -f1)" ]' _ "$DOC"
+check "the quick start says gp claude login removes a setup token the agent had (docker/gp/claude.mjs)" \
+  bash -c 'grep -qF "a setup token the agent had is removed, so the new sign-in is the one it uses" "$1" && grep -qF "unlinkSync(L.token)" "$2"' _ "$DOC" "$ROOT/docker/gp/claude.mjs"
+check "AGENTS.md says how an agent on a token switches to the sign-in that loads claude.ai connectors" \
+  grep -qF "**An agent signed in by token that should have its claude.ai connectors** switches once" "$ROOT/AGENTS.md"
+check "README and AGENTS.md lead with the sign-in at an address" \
+  bash -c 'grep -qF "by signing in at an address (recommended: the one way your claude.ai connectors load in the agent)" "$1" && grep -qF "by signing in at an address the agent shows (recommended:" "$2"' _ "$ROOT/README.md" "$ROOT/AGENTS.md"
 check "the Buzz way links the plugin's README" grep -qF '](https://github.com/0xnfrith/buzz-plugins/tree/main/plugins/ghost-protocol)' <<<"$BUZZ"
 check "the Buzz way links AGENTS.md" grep -qF '](../AGENTS.md)' <<<"$BUZZ"
 

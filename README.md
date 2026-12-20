@@ -11,13 +11,13 @@ The terms it uses (GHOST, RECAP) are defined in [`VOCABULARY.md`](VOCABULARY.md)
 You need three things first:
 
 - **Docker** (Docker Desktop on macOS and Windows).
-- **A paid Claude plan** (Pro, Max, Ultra, Team or Enterprise). The agent signs in to Claude Code with it, by a setup token from `claude setup-token` or by signing in at an address. The free plan does not include Claude Code, and the image has no place for an API key.
+- **A paid Claude plan** (Pro, Max, Ultra, Team or Enterprise). The agent signs in to Claude Code with it, by signing in at an address (recommended: the one way your claude.ai connectors load in the agent) or, as a fallback, by a setup token from `claude setup-token`, which gives the agent no claude.ai connectors. The free plan does not include Claude Code, and the image has no place for an API key.
 - **A Buzz community (relay) with owner attestations on.** Make one with **Or create a community** in Buzz (it needs an account), or [run your own relay](https://github.com/block/buzz#i-want-my-own-hosted-relay). The relay must have owner attestations on: its admin sets `BUZZ_ALLOW_NIP_OA_AUTH=true`, and that is off by default. A relay without it is not supported yet: it refuses the attestation Buzz signs for you ("not a relay member"), and the one cure is turning owner attestations on. The owner key that signs the attestation must itself be a member of the relay (your own Buzz account there is), and `gp attest --relay` checks it. Whether a community made in Buzz has owner attestations on has not been checked: ask its admin. See [the relay setting](docs/quick-start.md#the-relay-setting-owner-attestations-on).
 
 **From the Buzz desktop app** (no terminal): add the GHOST Protocol plugin, then **Agents → New agent → Create a new agent**, with **GHOST Protocol** as the Harness, and **Create agent**. The plugin, its install steps and its screens are in its README, [`plugins/ghost-protocol` in 0xnfrith/buzz-plugins](https://github.com/0xnfrith/buzz-plugins/tree/main/plugins/ghost-protocol). When Claude is connected depends on the way you choose in the form:
 
-- **A setup token** pasted in the form: **Create agent** signs the agent in to Claude itself, after it hands the agent your attestation and before it waits for the agent to run.
-- **Sign in with an address**: **Create agent** leaves the agent waiting for Claude, and you sign in afterwards on the agent's **GHOST Protocol** tab.
+- **Sign in with an address** (recommended, and the form's first choice: your claude.ai connectors load in the agent): **Create agent** leaves the agent waiting for Claude, and you sign in afterwards on the agent's **GHOST Protocol** tab.
+- **A setup token** pasted in the form (a fallback, with no claude.ai connectors): **Create agent** signs the agent in to Claude itself, after it hands the agent your attestation and before it waits for the agent to run.
 
 [`AGENTS.md`](AGENTS.md) has the whole chain in one page, for an agent helping someone install it.
 

@@ -230,4 +230,4 @@ Output: `GP_HOSTED=none|ready|booted`, `GP_PACK=none|current|installed`, and on 
 
 ## What was and was not run
 
-Run, against a stand-in order service on the machine itself: the boot, the checks above, the senders, the pack and the status. Not run: a real VM with a real order service. A hosted agent still needs a Claude sign-in (`gp claude token`) unless the config carries a token.
+Run, against a stand-in order service on the machine itself: the boot, the checks above, the senders, the pack and the status. Not run: a real VM with a real order service. A hosted agent still needs a Claude sign-in unless the config carries a token: its owner signs in over Buzz (`gp claude signin-buzz`, Claude Code's own full sign-in, with which the owner's claude.ai connectors load), or with `gp claude token` (a setup token: no claude.ai connectors).

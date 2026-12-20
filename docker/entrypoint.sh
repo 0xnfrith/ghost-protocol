@@ -170,7 +170,7 @@ signed_in() {
 }
 if ! signed_in; then
     state needs-claude
-    log "waiting for a Claude sign-in (gp claude login, or gp claude token; a hosted agent also asks its owner on Buzz)"
+    log "waiting for a Claude sign-in (gp claude login, which loads claude.ai connectors; or gp claude token, which does not; a hosted agent also asks its owner on Buzz)"
     # A hosted agent's owner is not at a terminal: gp claude signin-buzz posts the sign-in link in their DM and takes the code they paste back (docker/gp/signin.mjs).
     signin_pid=""
     if [ "$hosted" = 1 ]; then
