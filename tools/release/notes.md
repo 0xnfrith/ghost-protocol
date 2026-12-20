@@ -1,3 +1,3 @@
-# v0.23.22
+# v0.23.23
 
-- hooks: glossary-warn, a note when an agent writes a name the machine's glossary retired
+- Lead with Claude's own sign-in at an address; a setup token is the fallback, with no claude.ai connectors
