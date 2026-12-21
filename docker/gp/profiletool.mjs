@@ -1,4 +1,5 @@
-// gp profile mcp: the agent's own profile tool, profile_update, as an MCP server over stdio (the user-level MCP server `gp-profile`,
+// gp profile mcp: the agent's own profile tool, profile_update, as an MCP server over stdio, and, for an agent whose order service gives it storage, its two storage tools and their skills
+// (storagetool.mjs, storageskills.mjs) (the user-level MCP server `gp-profile`,
 // mcpentry.mjs setProfileTool, which setup puts in at each start).
 //
 // buzz-mcp's agent_update cannot change the agent itself on this install ("Agent changes are unavailable on this host": it is Buzz
@@ -184,23 +185,55 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
   }
 }
 
+/**
+ * What the server answers, by its request's method: profile_update always, and the two storage tools with their skills (as resources and prompts, and the server's instructions) only for an agent
+ * whose order service gives it storage (storagetool.mjs hasStorage, read once at the server's start). Returns { capabilities, instructions, handlers }, for serve and for the tests.
+ */
+export async function handlersFor({ storage, runStorage } = {}) {
+  const on = storage ?? (await import("./storagetool.mjs")).hasStorage();
+  const st = on ? await import("./storagetool.mjs") : null;
+  const sk = on ? await import("./storageskills.mjs") : null;
+  const run = runStorage ?? st?.runTool;
+  const handlers = {
+    "tools/list": async () => ({ tools: [TOOL, ...(on ? st.TOOLS : [])] }),
+    "tools/call": async (params) => {
+      if (on && st.TOOLS.some((t) => t.name === params.name)) return run(params.name, params.arguments ?? {});
+      if (params.name !== TOOL.name) return { isError: true, content: [{ type: "text", text: `no tool ${params.name}` }] };
+      try {
+        const content = await updateProfile(params.arguments ?? {});
+        const shown = { about: content.about, picture: content.picture };
+        return { content: [{ type: "text", text: `Your profile is published: ${JSON.stringify(shown)}` }] };
+      } catch (err) {
+        return { isError: true, content: [{ type: "text", text: err instanceof GpError ? err.message : `the profile was not published: ${err?.message ?? err}` }] };
+      }
+    },
+  };
+  if (on) {
+    handlers["resources/list"] = async () => ({ resources: sk.listResources() });
+    handlers["resources/read"] = async (params) => {
+      const r = sk.readResource(params.uri);
+      if (!r) throw new Error(`no resource ${params.uri}`);
+      return r;
+    };
+    handlers["prompts/list"] = async () => ({ prompts: sk.listPrompts() });
+    handlers["prompts/get"] = async (params) => {
+      const p = sk.getPrompt(params.name);
+      if (!p) throw new Error(`no prompt ${params.name}`);
+      return p;
+    };
+  }
+  return { capabilities: on ? { tools: {}, resources: {}, prompts: {} } : { tools: {} }, instructions: on ? sk.INSTRUCTIONS : undefined, handlers };
+}
+
 /** The MCP server, over stdio. */
 export async function serve() {
   const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
-  const { CallToolRequestSchema, ListToolsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
-  const server = new Server({ name: "gp-profile", version: "1" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [TOOL] }));
-  server.setRequestHandler(CallToolRequestSchema, async (req) => {
-    if (req.params.name !== TOOL.name) return { isError: true, content: [{ type: "text", text: `no tool ${req.params.name}` }] };
-    try {
-      const content = await updateProfile(req.params.arguments ?? {});
-      const shown = { about: content.about, picture: content.picture };
-      return { content: [{ type: "text", text: `Your profile is published: ${JSON.stringify(shown)}` }] };
-    } catch (err) {
-      return { isError: true, content: [{ type: "text", text: err instanceof GpError ? err.message : `the profile was not published: ${err?.message ?? err}` }] };
-    }
-  });
+  const types = await import("@modelcontextprotocol/sdk/types.js");
+  const { capabilities, instructions, handlers } = await handlersFor();
+  const server = new Server({ name: "gp-profile", version: "1" }, { capabilities, ...(instructions ? { instructions } : {}) });
+  const SCHEMAS = { "tools/list": types.ListToolsRequestSchema, "tools/call": types.CallToolRequestSchema, "resources/list": types.ListResourcesRequestSchema, "resources/read": types.ReadResourceRequestSchema, "prompts/list": types.ListPromptsRequestSchema, "prompts/get": types.GetPromptRequestSchema };
+  for (const [method, handler] of Object.entries(handlers)) server.setRequestHandler(SCHEMAS[method], async (req) => handler(req.params ?? {}));
   await server.connect(new StdioServerTransport());
   await new Promise(() => {});
 }

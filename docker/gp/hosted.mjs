@@ -46,8 +46,8 @@ export function orderOrigin(raw) {
   return u.origin;
 }
 
-// One request to the order service. Returns { status, body } where body is the parsed JSON or null; the answer is read under a cap, and a redirect is an error.
-export async function request(origin, method, path, { body, authorization, fetchImpl }) {
+// One request to the order service. Returns { status, body } where body is the parsed JSON or null; the answer is read under a cap (`max`, 64 KiB unless the caller names one: a storage listing is larger), and a redirect is an error.
+export async function request(origin, method, path, { body, authorization, fetchImpl, max = MAX_ANSWER }) {
   const headers = { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(authorization ? { authorization } : {}) };
   let res;
   try {
@@ -59,7 +59,7 @@ export async function request(origin, method, path, { body, authorization, fetch
   let n = 0;
   for await (const c of res.body ?? []) {
     n += c.length;
-    if (n > MAX_ANSWER) throw new GpError("order-unreachable", "the order service's answer is too large");
+    if (n > max) throw new GpError("order-unreachable", "the order service's answer is too large");
     chunks.push(c);
   }
   try {
@@ -90,8 +90,9 @@ export function checkConfig(c, { owner = null } = {}) {
   if (pack !== undefined && pack !== null && (typeof pack !== "object" || typeof pack.name !== "string" || !HEX64.test(pack.sha256 ?? "") || typeof pack.url !== "string")) throw bad("the pack is not described");
   if (zernioKey !== undefined && zernioKey !== null && (typeof zernioKey !== "string" || !ZERNIO_KEY.test(zernioKey))) throw bad("the Zernio key is not a key or null");
   if (c.trendtrack !== undefined && c.trendtrack !== null && typeof c.trendtrack !== "boolean") throw bad("trendtrack is not true, false or null");
+  if (c.storage !== undefined && c.storage !== null && typeof c.storage !== "boolean") throw bad("storage is not true, false or null");
   // Questions that are not of the shape are none: they never stop the agent from starting.
-  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, trendtrack: c.trendtrack !== false, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
+  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, trendtrack: c.trendtrack !== false, storage: c.storage === true, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
 }
 
 // What a checked config puts in the volume. The relay is checked first, and a refused one is not written. Nothing here writes the agent's own key.
@@ -126,6 +127,9 @@ async function apply(cfg, { lookup }) {
   // (`trendtrack: false`), the entry this image wrote is taken out and any other of that name stays; a config with no word on it keeps them, as every config did before.
   if (cfg.trendtrack) setTrendTrackerTools(true);
   else retireTrendTrackerTools();
+  // Whether the agent has its own file storage (storagetool.mjs): the profile tool's server lists the two storage tools only where the last config said so. No word on it is none.
+  const h = readJson(L.hosted);
+  if (Object.keys(h).length > 0 && h.storage !== cfg.storage) writeJson(L.hosted, { ...h, storage: cfg.storage });
   // The browser tools, when the image has them (GP_CHROME_MCP_JS names the server's script): the agent's claude drives the machine's one shared Chrome (gp chrome).
   setChromeTools(existsSync(process.env.GP_CHROME_MCP_JS ?? ""));
 }

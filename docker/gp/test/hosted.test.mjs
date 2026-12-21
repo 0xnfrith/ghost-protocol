@@ -334,6 +334,32 @@ test("a pack that is not the one named is refused, and the pack kept stays", asy
   assert.ok(lstatSync(L.skills).isDirectory());
 });
 
+test("the config's word on storage is kept in the hosted state: true is storage, false and no word are none, and anything else is refused", async () => {
+  reset();
+  const s = await fakeOrder();
+  await boot(s);
+  assert.equal(readJson(L.hosted).storage, false, "a config with no word on it gives no storage");
+  s.storage = true;
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.equal(readJson(L.hosted).storage, true);
+  const kept = readJson(L.hosted);
+  assert.deepEqual([kept.order_url, kept.agent_pubkey], [s.origin, s.agentPubkey], "and the rest of the state is as it was");
+  s.storage = null;
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.equal(readJson(L.hosted).storage, false, "null is none");
+  s.storage = true;
+  assert.equal((await gp(["sync"])).code, 0);
+  for (const bad of ["yes", 1, [], {}]) {
+    s.storage = bad;
+    assert.equal((await gp(["sync"])).error, "bad-config", String(bad));
+  }
+  assert.equal(readJson(L.hosted).storage, true, "a config that is refused changes nothing");
+  s.storage = false;
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.equal(readJson(L.hosted).storage, false);
+  await s.close();
+});
+
 test("Trend Tracker's tools are in Claude's file unless the config says the machine has none: then only the entry this image wrote is taken out", async () => {
   reset();
   delete process.env.GP_CHROME_MCP_JS;
