@@ -1,3 +1,3 @@
-# v0.23.23
+# v0.23.24
 
-- Lead with Claude's own sign-in at an address; a setup token is the fallback, with no claude.ai connectors
+- hosted: the agent's own file storage, two tools with their skills, and share links that end
