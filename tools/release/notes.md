@@ -1,3 +1,3 @@
-# v0.23.26
+# v0.23.27
 
-- buzz-channel and gp-profile tools do what their descriptions say
+- Every tool of buzz-channel and gp-profile has a served three-part skill, and a Tools manifest lists them
