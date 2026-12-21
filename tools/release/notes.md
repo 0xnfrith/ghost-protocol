@@ -1,3 +1,3 @@
-# v0.23.24
+# v0.23.25
 
-- hosted: the agent's own file storage, two tools with their skills, and share links that end
+- docker/test and get.sh: a readable build copy under a strict umask, and the update helper gets this machine's Docker socket
