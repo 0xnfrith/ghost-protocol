@@ -77,6 +77,26 @@ export function refusedText(text) {
   return null;
 }
 
+/**
+ * Why long free text (a task's detail) may not be posted, or null when it may:
+ * it holds a secret key or a known token's form. Narrower than refusedText,
+ * because such text names public keys, event ids and paths as a matter of
+ * course: an nsec1 or ncryptsec1 key, a PEM private key, or a token whose
+ * prefix says what it is (GitHub's, Anthropic's, OpenAI's, Slack's, AWS's
+ * access key id, Stripe's secret key).
+ */
+export function secretText(text) {
+  const s = String(text ?? "");
+  if (/(?:nsec|ncryptsec)1[02-9ac-hj-np-z]{20,}/i.test(s)) return "it holds a secret key (nsec1 or ncryptsec1)";
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(s)) return "it holds a private key";
+  if (
+    /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj-)?[A-Za-z0-9_-]{32,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|sk_live_[A-Za-z0-9]{20,})\b/.test(s)
+  ) {
+    return "it holds a token";
+  }
+  return null;
+}
+
 /** Refused words: named() changes nothing. */
 export class StatusTextRefused extends Error {}
 
@@ -313,13 +333,17 @@ export class StatusPublisher {
   /**
    * The agent's `status` call: task names the current task, waits_on what it
    * waits on; "" clears either, undefined leaves it. Returns the line as it
-   * stands now. Words that look like a key, a token or a path are refused
-   * (StatusTextRefused, and nothing changes).
+   * stands now. Words that look like a key, a token or a path are refused,
+   * and so is text longer than its cap once cleaned: a cut could end it
+   * mid-word and change what it says (StatusTextRefused, and nothing changes).
    */
   named({ task, waitsOn }) {
-    for (const [field, text] of [["task", task], ["waits_on", waitsOn]]) {
+    for (const [field, text, max] of [["task", task, TASK_MAX], ["waits_on", waitsOn, WAIT_MAX]]) {
       const why = typeof text === "string" ? refusedText(text) : null;
       if (why) throw new StatusTextRefused(`${field} refused: ${why}; name it by its issue id and a few plain words. Nothing was changed.`);
+      if (typeof text === "string" && clean(text).length > max) {
+        throw new StatusTextRefused(`${field} refused: it is ${clean(text).length} characters, and the most is ${max}; say it in fewer words. Nothing was changed.`);
+      }
     }
     const key = this.root ?? "";
     if (typeof task === "string") {

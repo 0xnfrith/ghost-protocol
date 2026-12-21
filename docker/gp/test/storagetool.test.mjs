@@ -3,7 +3,7 @@
 // for an agent whose order service gives it storage. The order service and R2 are one fake fetch; keys are made at run time.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -130,6 +130,31 @@ test("the upload sends the file with the type its link signed, says done, and sh
   assert.equal(g.seen.length, 0, "nothing was sent for any of them");
 });
 
+test("a share that fails after the upload keeps the file's id: no error, the file and shareError", async () => {
+  setUp();
+  let shares = 0;
+  const base = fake();
+  const f = fake({
+    answer: (req) => {
+      if (req.op === "share") {
+        shares++;
+        return new Response(JSON.stringify({ ok: false, error: "unavailable" }), { status: 503 });
+      }
+      return base.fetchImpl(`${ORDER}${st.ROUTE}`, { method: "POST", headers: { authorization: "Nostr x" }, body: JSON.stringify(req) });
+    },
+  });
+  // The fake's R2 side is its own: the upload's bytes go to base's store, where its done looks.
+  const fetchImpl = (url, init) => (new URL(url).origin === R2 ? base.fetchImpl(url, init) : f.fetchImpl(url, init));
+  writeFileSync(join(work, "media", "s.txt"), "s");
+  const out = await st.upload({ path: join(work, "media", "s.txt"), share: true }, { fetchImpl, fileOpts });
+  assert.equal(shares, 1);
+  assert.deepEqual([out.file.id, out.file.state, out.share], [ID, "stored", undefined]);
+  assert.match(out.shareError, new RegExp(`^the file is stored, but its share link was not made \\(.*\\): make it with downloadStorage, action share, id ${ID}$`));
+  const r = await st.runTool("uploadStorage", { path: join(work, "media", "s.txt"), share: true }, { fetchImpl, fileOpts });
+  assert.equal(r.isError, undefined, "the tool's answer is no error: it carries the id");
+  assert.match(r.content[0].text, new RegExp(`"id": "${ID}"`));
+});
+
 test("the service's refusals are plain words, never its own; a link of another size or kind is not used", async () => {
   setUp();
   const path = join(work, "media", "a.txt");
@@ -160,6 +185,17 @@ test("save puts the file in the workspace under its name, never over a file that
   const named = await st.download({ action: "save", id: ID, to: join(work, "desk", "renamed.mp3") }, { fetchImpl: f.fetchImpl, root: work });
   assert.equal(named.savedTo, join(work, "desk", "renamed.mp3"));
   await assert.rejects(st.download({ action: "save", id: ID, to: join(data, "out") }, { fetchImpl: f.fetchImpl, root: work }), /is saved in .* only/);
+  // A folder outside the work folder is refused before any folder is made, through a link too.
+  const outside = join(data, "elsewhere", "deep");
+  await assert.rejects(st.download({ action: "save", id: ID, to: `${outside}/` }, { fetchImpl: f.fetchImpl, root: work }), /is saved in .* only/);
+  assert.equal(existsSync(join(data, "elsewhere")), false, "no folder was made outside the work folder");
+  symlinkSync(data, join(work, "out-link"));
+  await assert.rejects(st.download({ action: "save", id: ID, to: join(work, "out-link", "made", "x.mp3") }, { fetchImpl: f.fetchImpl, root: work }), /is saved in .* only/);
+  assert.equal(existsSync(join(data, "made")), false, "nor through a link that leads out");
+  rmSync(join(work, "out-link"));
+  const fresh = await st.download({ action: "save", id: ID, to: `${join(work, "desk", "new", "deeper")}/` }, { fetchImpl: f.fetchImpl, root: work });
+  assert.equal(fresh.savedTo, join(work, "desk", "new", "deeper", "song.mp3"), "a new folder inside it is made");
+  rmSync(join(work, "desk", "new"), { recursive: true });
   f.objects.set(ID, Buffer.from("l"));
   await assert.rejects(st.download({ action: "save", id: ID, to: join(work, "desk", "short.mp3") }, { fetchImpl: f.fetchImpl, root: work }), /came back short/);
   assert.deepEqual(readdirSync(join(work, "desk")).sort(), ["renamed.mp3", "song.mp3"], "a short file leaves nothing, not even its part");
@@ -174,10 +210,12 @@ test("list, share, unshare and delete are the service's, and each action takes i
   assert.deepEqual([list.files.map((x) => x.id), list.limits.shareDays], [[ID], { default: 7, max: 30 }]);
   assert.equal((await st.download({ action: "share", id: ID, days: 2 }, { fetchImpl: f.fetchImpl })).share.url, `${ORDER}/v1/shared/${"ab".repeat(32)}`);
   assert.deepEqual(await st.download({ action: "unshare", id: ID }, { fetchImpl: f.fetchImpl }), { id: ID, linksTurnedOff: 2 });
-  assert.deepEqual(await st.download({ action: "delete", id: ID }, { fetchImpl: f.fetchImpl }), { deleted: ID });
+  await assert.rejects(st.download({ action: "delete", id: ID }, { fetchImpl: f.fetchImpl }), /ask your owner first, then call it again with confirm: true/, "no delete without confirm");
+  await assert.rejects(st.download({ action: "delete", id: ID, confirm: "yes" }, { fetchImpl: f.fetchImpl }), /confirm: true/, "confirm is true, nothing else");
+  assert.deepEqual(await st.download({ action: "delete", id: ID, confirm: true }, { fetchImpl: f.fetchImpl }), { deleted: ID });
   assert.deepEqual(f.calls().slice(-4), [{ op: "list" }, { op: "share", id: ID, days: 2 }, { op: "unshare", id: ID }, { op: "delete", id: ID }]);
   const n = f.seen.length;
-  for (const [input, words] of [[{ action: "move", id: ID }, /action is one of/], [{ action: "save" }, /id is a file's id/], [{ action: "get", id: "x" }, /action is one of/], [{ action: "list", id: ID }, /no other field/], [{ action: "share", id: ID, to: "/x" }, /to is for save only/], [{ action: "save", id: ID, days: 1 }, /days is for share only/], [{ action: "share", id: ID, days: 0 }, /days is a whole number/], [{ action: "delete", id: ID, force: true }, /action, id, to and days only/]]) {
+  for (const [input, words] of [[{ action: "move", id: ID }, /action is one of/], [{ action: "save" }, /id is a file's id/], [{ action: "get", id: "x" }, /action is one of/], [{ action: "list", id: ID }, /no other field/], [{ action: "share", id: ID, to: "/x" }, /to is for save only/], [{ action: "save", id: ID, days: 1 }, /days is for share only/], [{ action: "share", id: ID, days: 0 }, /days is a whole number/], [{ action: "delete", id: ID, force: true }, /action, id, to, days and confirm only/], [{ action: "share", id: ID, confirm: true }, /confirm is for delete only/], [{ action: "list", confirm: true }, /no other field/]]) {
     await assert.rejects(st.download(input, { fetchImpl: f.fetchImpl }), words, JSON.stringify(input));
   }
   assert.equal(f.seen.length, n, "a refused input sends nothing");

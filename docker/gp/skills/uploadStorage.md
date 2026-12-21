@@ -18,7 +18,11 @@ Before anything else, look at the input of the tool `uploadStorage` of your host
 - `share` (optional): `true` also makes a share link of the file at once, and the answer gives its address and when it ends.
 - `shareDays` (optional, with `share: true` only): how many days the link lasts. With none, the storage's default. The default and the most it allows are in the limits that `downloadStorage` with `action: "list"` shows (`shareDays`).
 
-It answers with the file's `id`, `name`, `size` and `state` (`stored` once the upload is checked), and the share link when you asked for one.
+It answers with the file's `id`, `name`, `size`, `contentType` and `state` (`stored` once the upload is checked), and the share link when you asked for one. If the file is stored but its share link could not be made, the answer still gives the file, with `shareError` in place of the link: make the link with `downloadStorage`, `action: "share"`, and never upload the file again for it.
+
+After any error, run `downloadStorage` with `action: "list"` before you upload again: the file may be stored already.
+
+Other refusals you may meet: a path outside the allowed folders, a file that changed while it was read, "the order service did not recognise this agent" (401), "this agent has no storage" (403), and a file not stored yet or over the limits (409).
 
 The storage has limits on a file's size, on the total, and on the number of files. A file over them is refused; `downloadStorage` with `action: "list"` shows what is used and the limits, and `action: "delete"` frees room.
 

@@ -18,7 +18,9 @@
 // could not be reached, or did not answer within BUZZ_SEND_TIMEOUT_MS
 // (default 30000). Exit 2: usage, or a bad setting, key or argument. Exit 3:
 // the relay refused an event or a read (its reason on stderr). Exit 4: the
-// move is refused (a done root is never reopened without --reopen). stderr
+// move is refused (a done root is never reopened: not without --reopen, and
+// not before the agent has said why in the root's thread). A message id that
+// is not a root in that channel is exit 2. stderr
 // says why in fixed words or the relay's own reason, never with the key.
 import { ConfigError, parseAuthTag, parsePublicKey, parseSecretKey, publicKeyOf, relaySocketUrl, setting } from "./config.mjs";
 import { RelayClient, RelayError } from "./client.mjs";
@@ -107,7 +109,7 @@ try {
   process.exit(0);
 } catch (err) {
   client.close();
-  if (err instanceof TaskError) quit(err.message.startsWith("this root is done") ? 4 : 2, err.message);
+  if (err instanceof TaskError) quit(err.move === true ? 4 : 2, err.message);
   if (err instanceof RelayError) quit(err.message.startsWith("the relay refused the event") || err.message.startsWith("the relay refused the read") ? 3 : 1, err.message);
   quit(1, "could not reach the relay");
 }

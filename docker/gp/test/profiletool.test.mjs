@@ -68,6 +68,43 @@ test("about: the current profile's other fields stay, and one kind-0 by the agen
   assert.deepEqual(readJson(L.profile).content, content);
 });
 
+test("about is public: a key or a token is refused and nothing is sent; addresses, paths and plain words go out", async () => {
+  setUp();
+  const r = relay();
+  for (const [about, why] of [
+    [`my key is nsec1${"q".repeat(58)}`, /about refused: it looks like a key/],
+    [`event ${"ab".repeat(32)}`, /about refused: it looks like a key/],
+    [`use ghp_${"a1".repeat(18)}`, /about refused: it looks like a token/],
+  ]) {
+    await assert.rejects(updateProfile({ about }, opts(r)), (err) => why.test(err.message) && !err.message.includes(about.slice(-20)), about);
+  }
+  assert.equal(r.seen.length, 0, "a refused about sends nothing");
+  const fine = "I keep reports in /data/work/desk, see https://example.com/about, 24/7.";
+  assert.equal((await updateProfile({ about: fine }, opts(r))).about, fine);
+});
+
+test("the name is the owner's: each call puts back the configured name, whatever the relay had", async () => {
+  setUp();
+  const renamed = finalizeEvent({ kind: 0, created_at: 1000, tags: [], content: JSON.stringify({ name: "Eve", display_name: "Eve", about: "old" }) }, secret);
+  const content = await updateProfile({ about: "new" }, opts(relay(renamed)));
+  assert.deepEqual([content.name, content.display_name, content.about], ["Ada", "Ada", "new"]);
+  assert.match(TOOL.description, /sets name and display_name to the name your owner gave/);
+});
+
+test("a picture uploaded for a profile the relay refuses: the refusal gives the uploaded picture's address", async () => {
+  setUp();
+  const r = relay();
+  const refusing = async (url, init) =>
+    new URL(url).pathname === "/events" ? new Response(JSON.stringify({ accepted: false, message: "blocked: test" }), { status: 200 }) : r.fetchImpl(url, init);
+  await assert.rejects(
+    updateProfile({ picture_path: writePng(join(media, "refused.png")) }, { ...opts(r), fetchImpl: refusing }),
+    /the relay refused the profile: blocked: test \(the picture was uploaded, and stays at https:\/\/relay\.invalid\/media\/abc\.png; no profile points at it\)/,
+  );
+  const failing = async (url, init) => (new URL(url).pathname === "/events" ? new Response("down", { status: 502 }) : r.fetchImpl(url, init));
+  await assert.rejects(updateProfile({ picture_path: writePng(join(media, "failed.png")) }, { ...opts(r), fetchImpl: failing }), /answered 502 .*stays at https:\/\/relay\.invalid/);
+  await assert.rejects(updateProfile({ about: "x" }, { ...opts(r), fetchImpl: failing }), (err) => !/picture/.test(err.message), "no picture, no word of one");
+});
+
 test("a profile on the relay signed by another key is not merged", async () => {
   setUp();
   const other = finalizeEvent({ kind: 0, created_at: 1000, tags: [], content: JSON.stringify({ about: "forged" }) }, generateSecretKey());

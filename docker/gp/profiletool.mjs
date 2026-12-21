@@ -10,9 +10,12 @@
 //     picture_path  an image (PNG, JPEG, WebP or GIF, at most PICTURE_MAX bytes) in /data/work or one of the owner's folders under
 //                   /host, checked as the attach hook checks a file (every link followed, a hard link refused); it is uploaded to the
 //                   community's media (Blossom, signed by the agent) and its address becomes the profile's "picture"
-//   It reads the profile the relay has now, keeps every field it does not change, and publishes one kind-0 signed by the agent's key,
-//   with the owner's NIP-OA tag when there is one. It takes no kind, tags or other fields. The name is not one of its fields: it is
-//   the owner's to change (gp name set, on the owner's signed word).
+//   It reads the profile the relay has now, keeps every other field, and publishes one kind-0 signed by the agent's key, with the
+//   owner's NIP-OA tag when there is one. It takes no kind, tags or other fields. The name is not one of its fields: it is the
+//   owner's to change (gp name set, on the owner's signed word), so each call sets name and display_name to the configured name,
+//   which puts back a name changed on the relay another way. The about text is public: text that looks like a key or a token is
+//   refused, with the status line's rule (paths and addresses are allowed). A picture uploaded for a profile the relay then refuses
+//   stays uploaded, and the refusal gives its address.
 // When Buzz Desktop holds the agent's key (no key in the data volume), it changes nothing and says that the owner edits the agent in
 // Buzz Desktop.
 import { existsSync, lstatSync, openSync, readFileSync, readSync, closeSync, fstatSync, realpathSync, statSync } from "node:fs";
@@ -28,11 +31,13 @@ export const PICTURE_MAX = 5 * 1024 * 1024;
 export const TOOL = Object.freeze({
   name: "profile_update",
   description:
-    "Update your own Buzz profile: its about text and its picture. Keeps every other field. Your name is your owner's to change (they say it to you, and gp name set does it). picture_path is an image file (PNG, JPEG, WebP or GIF, at most 5 MiB) in /data/work or in one of your owner's shared folders under /host.",
+    "Update your own Buzz profile: its about text and its picture. Keeps every other field, except your name: that is your owner's to change (they say it to you, and gp name set does it), so each call sets name and display_name to the name your owner gave, putting back a name changed some other way. " +
+    "The profile is public: about text that looks like a key or a token is refused, and nothing changes. " +
+    "picture_path is an image file (PNG, JPEG, WebP or GIF, at most 5 MiB) in /data/work or in one of your owner's shared folders under /host; any image there can be published, so pick only one meant to be public. The picture is uploaded to the community's media, where it stays: nothing here takes it down, and if the profile is then refused the answer gives the uploaded picture's address.",
   inputSchema: {
     type: "object",
     properties: {
-      about: { type: "string", description: `The about text, at most ${ABOUT_MAX} characters. An empty string clears it.` },
+      about: { type: "string", description: `The about text, at most ${ABOUT_MAX} characters, public; no key or token. An empty string clears it.` },
       picture_path: { type: "string", description: "An image file to use as your picture." },
     },
     additionalProperties: false,
@@ -161,6 +166,12 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
   if (keys.some((k) => k !== "about" && k !== "picture_path")) throw new GpError("usage", "profile_update takes about and picture_path only");
   if (input.about === undefined && input.picture_path === undefined) throw new GpError("usage", "give about, picture_path or both");
   if (input.about !== undefined && (typeof input.about !== "string" || input.about.length > ABOUT_MAX)) throw new GpError("usage", `about is text of at most ${ABOUT_MAX} characters`);
+  if (input.about) {
+    // The status line's rule for public words, but paths and addresses are allowed: an about names a site or a folder as a matter of course.
+    const { refusedText } = await import(adapter("src/status.mjs"));
+    const why = refusedText(input.about.replace(/[/\\]/g, " "));
+    if (why) throw new GpError("usage", `about refused: ${why}. Nothing was changed`);
+  }
   const picture = input.picture_path !== undefined ? readPicture(input.picture_path, pictureOpts) : null;
   const id = await identity();
   try {
@@ -176,8 +187,16 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
     const { finalizeEvent } = await import("nostr-tools/pure");
     const created_at = Math.max(Math.floor(now / 1000), (last.created_at ?? 0) + 1, seen + 1);
     const event = finalizeEvent({ kind: KIND_PROFILE, created_at, tags: id.tag ? [id.tag] : [], content: JSON.stringify(content) }, id.secret);
-    const reply = await call(id, "/events", JSON.stringify(event), fetchImpl);
-    if (!reply?.accepted && !String(reply?.message ?? "").startsWith("duplicate")) throw new GpError("profile-failed", `the relay refused the profile${reply?.message ? `: ${reply.message}` : ""}`);
+    // The picture is uploaded by now: a profile that does not go out says where it is, so it is never lost from sight.
+    const uploaded = picture ? ` (the picture was uploaded, and stays at ${content.picture}; no profile points at it)` : "";
+    let reply;
+    try {
+      reply = await call(id, "/events", JSON.stringify(event), fetchImpl);
+    } catch (err) {
+      if (uploaded && err instanceof GpError) throw new GpError(err.code, `${err.message}${uploaded}`);
+      throw err;
+    }
+    if (!reply?.accepted && !String(reply?.message ?? "").startsWith("duplicate")) throw new GpError("profile-failed", `the relay refused the profile${reply?.message ? `: ${reply.message}` : ""}${uploaded}`);
     writeJson(L.profile, { ...last, pubkey: id.pubkey, name: id.cfg.name, relay_url: id.cfg.relay_url, proof: id.tag ? id.tag[3] : null, event_id: event.id, created_at, content, at: new Date(now).toISOString() });
     return content;
   } finally {

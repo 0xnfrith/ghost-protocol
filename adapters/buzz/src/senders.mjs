@@ -16,6 +16,10 @@
 // time is kept. The `used` and `removed` lists are in the same file, which the agent's user can write: they narrow what a hand edit
 // can do (no old message re-adds a removed sender, no message that was not an add counts), they do not wall it.
 //
+// The message must also ask for that action, in its words (askedFor): an add says to let the person in and nothing about stopping, a
+// remove says to stop, a clear names everyone or the list. So "don't listen to @Alice" is never the word for an add of Alice. One
+// message makes one kind of change: the message that added someone cannot also remove them, nor clear the list.
+//
 // What this is not: the agent holds its own key, so a model set on it could do much without this tool. It stops other people's
 // requests and instructions planted in what the agent reads; it is not a wall against the agent itself (as src/owner-guard.mjs).
 import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -107,6 +111,20 @@ export function saidRefusal(event, { owner, now, addressed }) {
   return null;
 }
 
+// The words that ask for each action: English, whole words, lower-cased. A word to stop is never an add.
+const STOP_WORDS = /\b(?:remove|stop|don'?t|do not|no longer|never|block|ignore|unlist|drop|revoke|mute|forget)\b/;
+const LET_WORDS = /\b(?:add|allow|let|listen to|take messages|talk to you|trust|hear from|answer)\b/;
+const CLEAR_WORDS = /\b(?:clear|everyone|everybody|anyone|anybody|nobody|no one|only me|just me|me alone)\b/;
+
+/** Whether the owner's message asks for `action`, by its words (the header above). */
+export function askedFor(event, action) {
+  const text = String(event?.content ?? "").toLowerCase().replace(/[\u2018\u2019]/g, "'");
+  if (action === "add") return LET_WORDS.test(text) && !STOP_WORDS.test(text);
+  if (action === "remove") return STOP_WORDS.test(text);
+  if (action === "clear") return CLEAR_WORDS.test(text);
+  return false;
+}
+
 /** What each refusal tells the agent: fixed words, so that no part of a message is repeated back as an instruction. */
 export const REFUSALS = {
   "no-owner":
@@ -124,7 +142,9 @@ export const REFUSALS = {
   "too-old": "that message is more than 15 minutes old: ask your owner to say it again",
   "not-addressed": "that message is not to you: it neither mentions you nor is in your owner's direct message with you",
   "not-named": "that message does not name that key: your owner names the person (a mention) or the key in the message itself",
-  used: "that message has already made this change",
+  used: "that message has already made this change, or another kind of change: one message makes one kind of change",
+  "not-asked":
+    "that message does not ask for this. For add it says to let the person in (add, allow, let, listen to, take messages) and nothing about stopping; for remove it says to stop (remove, stop, don't, no longer, block, ignore); for clear it says clear, everyone or only me. Ask your owner to say it in those words",
   "too-many": `the list holds ${MAX_ENTRIES} senders at most`,
   "order-managed": "the order service lists that sender: your owner changes it where they manage the agent, not here",
   "not-listed": "that key is not in the list",
@@ -171,7 +191,10 @@ export const useOf = (said, action, pubkey) => `${said}:${action}:${pubkey ?? "*
 export function applyChange(doc, { action, pubkey, event }) {
   const use = useOf(event.id, action, pubkey);
   if (doc.used.includes(use)) return { doc, changed: false, refusal: "used" };
+  // One message, one kind of change: an add of two people is one message's, but never an add and a remove.
+  if (doc.used.some((u) => u.startsWith(`${event.id}:`) && !u.startsWith(`${event.id}:${action}:`))) return { doc, changed: false, refusal: "used" };
   if (action !== "clear" && !keysNamed(event).has(pubkey)) return { doc, changed: false, refusal: "not-named" };
+  if (!askedFor(event, action)) return { doc, changed: false, refusal: "not-asked" };
   const found = doc.entries.find((e) => e.pubkey === pubkey);
   let entries = doc.entries;
   if (action === "add") {

@@ -431,6 +431,9 @@ test("publisher: the status tool's words that look like a key, a token or a path
     [{ task: "#4 fix /srv/tenants/acme/config" }, /^task refused: it looks like a path/],
     [{ waitsOn: "C:\\Users\\x" }, /^waits_on refused: it looks like a path/],
     [{ task: "#8 fine", waitsOn: "see a/b" }, /^waits_on refused/],
+    // longer than its cap once cleaned: refused, never cut mid-word
+    [{ task: `#6 ${"word ".repeat(10)}` }, /^task refused: it is 52 characters, and the most is 50;/],
+    [{ waitsOn: "w".repeat(51) }, /^waits_on refused: it is 51 characters, and the most is 50;/],
   ];
   for (const [args, want] of refused) {
     assert.throws(() => h.pub.named(args), (err) => err instanceof StatusTextRefused && want.test(err.message) && !err.message.includes("\n"), JSON.stringify(args));
@@ -441,6 +444,7 @@ test("publisher: the status tool's words that look like a key, a token or a path
   for (const fine of ["#42 fix the login timeout", "the operator's yes", "update to version 0.16.0", "supercalifragilisticexpialidociousness", "npub", "x | y", ""]) {
     assert.equal(refusedText(fine), null, fine);
   }
+  assert.equal(h.pub.named({ task: `#6 ${"x".repeat(47)}` }), `working | task: #6 ${"x".repeat(47)}`, "50 characters exactly is taken whole");
 });
 
 test("the line: accented text counts in UTF-16 units, as Buzz's app does (one for é, two for e and its accent)", () => {

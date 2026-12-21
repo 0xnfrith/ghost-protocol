@@ -323,6 +323,8 @@ export async function startFakeRelay({
           // never answered
         } else if (hooks.refuseEvents) {
           send(conn, ["OK", id, false, hooks.refuseEvents]);
+        } else if (typeof hooks.refuseEventsIf === "function" && hooks.refuseEventsIf(event)) {
+          send(conn, ["OK", id, false, hooks.refuseEventsIf(event)]);
         } else if (hooks.refuseDeletions && event?.kind === 5) {
           send(conn, ["OK", id, false, "blocked: deletions refused (test)"]);
         } else if (!verifyEvent(event)) {

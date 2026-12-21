@@ -117,15 +117,16 @@ test("bad emoji settings are refused, without repeating the value", () => {
   }
 });
 
-test("the moves: anything but out of done; reopen corrects a premature done", () => {
+test("the moves: anything but out of done, none included (none then open would reopen it); reopen corrects a premature done", () => {
   for (const from of ["none", "open", "emergency"]) {
     for (const to of ["none", "open", "done", "emergency"]) assert.equal(moveProblem(from, to), undefined, `${from}>${to}`);
   }
   assert.equal(moveProblem("done", "done"), undefined);
-  assert.equal(moveProblem("done", "none"), undefined);
+  assert.match(moveProblem("done", "none"), /never reopened/);
   assert.match(moveProblem("done", "open"), /never reopened/);
   assert.match(moveProblem("done", "emergency"), /never reopened/);
   assert.equal(moveProblem("done", "open", true), undefined);
+  assert.equal(moveProblem("done", "none", true), undefined);
   assert.match(moveProblem("open", "closed"), /not a state/);
 });
 
@@ -225,20 +226,28 @@ test("the same state again publishes nothing new; none removes the state", async
   assert.equal(reactions(r, key, m.id).length, 0);
 });
 
-test("a done root is never reopened (exit 4, nothing written); --reopen corrects a premature done", async () => {
+test("a done root is never reopened (exit 4, nothing written), not even by none then open; --reopen corrects a premature done said in its thread", async () => {
   const r = await relay();
   const key = identity();
   const chan = randomUUID();
   const m = root(r, key, chan);
   await set(r, key, chan, m.id, "done");
   const before = r.stats.events.length;
-  for (const state of ["open", "emergency"]) {
+  for (const state of ["open", "emergency", "none"]) {
     const res = await set(r, key, chan, m.id, state);
     assert.equal(res.status, 4);
     assert.equal(res.stdout, "");
     assert.match(res.stderr, /never reopened/);
   }
   assert.equal(r.stats.events.length, before);
+  const unsaid = await set(r, key, chan, m.id, "open", ["--reopen"]);
+  assert.equal(unsaid.status, 4, "a reopen needs a word in the thread first");
+  assert.match(unsaid.stderr, /only after you say so in its thread/);
+  assert.equal(r.stats.events.length, before);
+  // Someone else's reply is not the agent's word; then the agent's own reply, after the done.
+  r.publish(message(identity().secret, { channel: chan, content: "reopen it", createdAt: Math.floor(Date.now() / 1000) + 5, tags: [["e", m.id, "", "reply"]] }));
+  assert.equal((await set(r, key, chan, m.id, "open", ["--reopen"])).status, 4, "only the agent's own word counts");
+  r.publish(message(key.secret, { channel: chan, content: "not done: the fix failed", createdAt: Math.floor(Date.now() / 1000) + 5, tags: [["e", m.id, "", "reply"]] }));
   const res = await set(r, key, chan, m.id, "open", ["--reopen"]);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(res.stdout, `${m.id.slice(0, 8)}: done -> open\n`);
@@ -269,7 +278,8 @@ test("a deletion the relay refuses: the success line stays bare, the note goes t
   assert.equal(res.status, 0, res.stderr);
   assert.equal(res.stdout, `${m.id.slice(0, 8)}: open -> done\n`);
   assert.match(res.stderr, /an earlier state reaction could not be removed; the new one reads as the state/);
-  const cleared = await set(r, key, chan, m.id, "none");
+  r.publish(message(key.secret, { channel: chan, content: "not done after all", createdAt: Math.floor(Date.now() / 1000) + 5, tags: [["e", m.id, "", "reply"]] }));
+  const cleared = await set(r, key, chan, m.id, "none", ["--reopen"]);
   assert.equal(cleared.status, 3, "a removal that cannot go through fails");
 });
 

@@ -98,6 +98,7 @@ export class SenderAllowlist {
     this.ownerDms = ownerDms;
     this.owned = new Map();
     this.ownedLists = { used: [], removed: [] };
+    this.vetoed = new Set(); // keys an add of the senders tool could not tell the owner of, nor undo: never heard in this process
     this.pending = false;
     if (owner === null) log("hosted agent with no owner key known (GP_GUARD_OWNER): only the order service's senders count from the file");
     this.fs = fs;
@@ -122,12 +123,21 @@ export class SenderAllowlist {
     }
   }
 
+  /**
+   * Shuts `pubkey` out for the life of this process, whatever the file says (the configured and trusted keys excepted): for an add the owner
+   * could not be told of and that could not be undone, so the file still lists them.
+   */
+  veto(pubkey) {
+    this.vetoed.add(pubkey);
+  }
+
   /** Whether a message by `pubkey` may reach the session. Never throws; on any error, no. */
   allows(pubkey) {
     if (!this.enabled) return true;
     try {
       this.pending = false;
       if (this.listed.has(pubkey)) return true;
+      if (this.vetoed.has(pubkey)) return false;
       this.reload();
       if (this.fromFile.has(pubkey)) return true;
       // An owner's entry, judged now: the owner's DM may have become known since the file was read.

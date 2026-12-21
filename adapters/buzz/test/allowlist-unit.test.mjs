@@ -66,6 +66,19 @@ test("off unless a list or a file is set: everyone is allowed, and it says so on
   assert.equal(lines.filter((l) => l.includes("no sender allowlist")).length, 1);
 });
 
+test("veto: a key shut out stays out whatever the file says; the configured and trusted keys stay heard", () => {
+  const { log } = logger();
+  const dir = tempDir("veto-");
+  const file = join(dir, "allowlist.json");
+  writeFileSync(file, JSON.stringify({ entries: [{ pubkey: other.pubkey }] }));
+  const a = new SenderAllowlist({ listed: { keys: [listed.pubkey], skipped: 0 }, file, trusted: [trustedPerson.pubkey], log });
+  assert.equal(a.allows(other.pubkey), true, "the file lists them");
+  for (const k of [other.pubkey, listed.pubkey, trustedPerson.pubkey]) a.veto(k);
+  assert.equal(a.allows(other.pubkey), false, "shut out, though the file still lists them");
+  assert.equal(a.allows(listed.pubkey), true);
+  assert.equal(a.allows(trustedPerson.pubkey), true);
+});
+
 test("on with a list: the listed and the trusted are allowed, nobody else", () => {
   const { log, text } = logger();
   const a = new SenderAllowlist({ listed: { keys: [listed.pubkey], skipped: 2 }, trusted: [trustedPerson.pubkey], log });

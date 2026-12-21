@@ -34,7 +34,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { refusedText } from "./status.mjs";
+import { refusedText, secretText } from "./status.mjs";
 
 export const INDEX_VERSION = 1;
 /** The most entries the file keeps: past it the oldest closed ones go first, and with none closed a new root is refused. */
@@ -216,6 +216,8 @@ export function checkRootSize(text) {
 export function detailField(value) {
   if (typeof value !== "string" || !value.trim()) throw new TaskError("detail is required: the first reply's text");
   if (Buffer.byteLength(value, "utf8") > DETAIL_MAX_BYTES) throw new TaskError(`detail is longer than ${DETAIL_MAX_BYTES} bytes`);
+  const why = secretText(value);
+  if (why) throw new TaskError(`detail refused: ${why}. Nothing was posted`);
   return value.trim();
 }
 

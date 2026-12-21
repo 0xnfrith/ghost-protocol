@@ -24,8 +24,14 @@
 // (NIP-30) naming its image. The three must differ.
 //
 // THE MOVES: any state to any other, except out of done: a done root is never
-// reopened, and new work in it gets a new root. `reopen` lets a move out of
-// done through, only to correct a premature done.
+// reopened, and new work in it gets a new root. Out of done means to open,
+// emergency or none, since none then open would reopen it in two calls.
+// `reopen` lets a move out of done through, only to correct a premature done,
+// and only once the agent has said so in the root's thread: a message of its
+// own there, newer than the done.
+//
+// THE ROOT: a state is set only on a message that is on the relay in that
+// channel and is not a reply in a thread (a reply's id, or a typo, is refused).
 //
 // Setting a state REPLACES, never stacks: the new reaction goes on first,
 // then every earlier state reaction of the agent's on that message is
@@ -36,6 +42,7 @@
 import { verifyEvent } from "nostr-tools/pure";
 import { RelayError } from "./client.mjs";
 import { ConfigError, parsePublicKey, setting } from "./config.mjs";
+import { threadOf } from "./relay.mjs";
 import {
   bounded,
   checkEntry,
@@ -144,14 +151,43 @@ export function stateOf(content, forms) {
 
 /**
  * Whether a move is allowed: undefined when it is, else why not. A move out
- * of done is refused unless `reopen`: a done root is never reopened.
+ * of done (to open, emergency or none) is refused unless `reopen`: a done
+ * root is never reopened, and none then open would reopen it in two calls.
  */
 export function moveProblem(from, to, reopen = false) {
   if (!STATES.includes(from) || !STATES.includes(to)) return "not a state: use open, done, emergency or none";
-  if (from === "done" && (to === "open" || to === "emergency") && !reopen) {
-    return "this root is done, and a done root is never reopened: post a new root for the new work (reopen=true only corrects a premature done, said in its thread)";
+  if (from === "done" && to !== "done" && !reopen) {
+    return "this root is done, and a done root is never reopened: post a new root for the new work (reopen=true only corrects a premature done, after you say so in its thread)";
   }
   return undefined;
+}
+
+/**
+ * The root a state goes on, read from the relay: a chat message with that id
+ * in that channel, which is not a reply in a thread. Throws a TaskError when
+ * it is not one (a reply's id, a typo, another channel's message).
+ */
+async function checkRoot(client, { channel, target }) {
+  const found = (await client.query([{ kinds: [KIND_MESSAGE], ids: [target], "#h": [channel], limit: 1 }])).find(
+    (e) => e && typeof e.id === "string" && e.id.toLowerCase() === target && signed(e),
+  );
+  if (!found) throw new TaskError(`no message with id ${target.slice(0, 8)} is in channel ${channel}: give a root's event id and its own channel`);
+  const root = threadOf(found);
+  if (root) throw new TaskError(`${target.slice(0, 8)} is a reply in a thread, not a root: set the state on its thread's root, ${root}`);
+  return found;
+}
+
+/** A refused move out of done: a TaskError marked `move`, which the one-shot answers with exit 4. */
+function refusedMove(message) {
+  const err = new TaskError(message);
+  err.move = true;
+  return err;
+}
+
+/** Whether `self` has said something in the root's thread since `since` (seconds): what a reopen needs. */
+async function saidInThread(client, { channel, target, self, since }) {
+  const said = await client.query([{ kinds: [KIND_MESSAGE], authors: [self], "#h": [channel], "#e": [target], since, limit: 20 }]);
+  return said.some((e) => e && e.pubkey === self && Number.isSafeInteger(e.created_at) && e.created_at >= since && threadOf(e) === target && signed(e));
 }
 
 /** The message a reaction is on: its last well-formed `e` tag (NIP-25). */
@@ -216,19 +252,28 @@ export async function rootState(client, { channel, id, self, forms }) {
 
 /**
  * Sets the state of message `id` in `channel` to `state`, replacing the
- * agent's earlier state reaction there. Returns { from, to, swept, line, note },
+ * agent's earlier state reaction there. The message must be a root on the
+ * relay in that channel (checkRoot), unless `posted` says this call just
+ * posted it. A move out of done needs `reopen` and a message of the agent's
+ * own in the root's thread, newer than the done. Returns { from, to, swept, line, note },
  * where line is "<first 8 hex of id>: <from> -> <to>", always bare (the
  * success line the reply guard reads), and note, when set, says an earlier
  * reaction could not be removed. Throws a TaskError for a bad request or a
  * refused move, and a RelayError when the relay fails.
  */
-export async function setTask(client, { channel, id, state, reopen = false, self, forms, now = () => Math.floor(Date.now() / 1000) }) {
+export async function setTask(client, { channel, id, state, reopen = false, self, forms, posted = false, now = () => Math.floor(Date.now() / 1000) }) {
   const target = checkTarget(channel, id);
   if (!STATES.includes(state)) throw new TaskError("state must be open, done, emergency or none");
+  if (!posted) await checkRoot(client, { channel, target });
   const mine = await reactionsOn(client, { channel, target, self, forms });
   const from = mine[0]?.state ?? "none";
   const problem = moveProblem(from, state, reopen === true);
-  if (problem) throw new TaskError(problem);
+  if (problem) throw refusedMove(problem);
+  if (from === "done" && state !== "done" && !(await saidInThread(client, { channel, target, self, since: mine[0].event.created_at }))) {
+    throw refusedMove(
+      "this root is done, and reopen corrects a premature done only after you say so in its thread: reply there first (why it is not done), then set the state again with reopen=true",
+    );
+  }
   let keep = null;
   if (state !== "none") {
     const form = forms[state];
@@ -511,14 +556,19 @@ export async function openTask(client, { index, args, self, forms, label, defaul
       }
       let line = null;
       try {
-        line = (await setTask(client, { channel, id: rootEvent.id, state: "open", self, forms, now })).line;
+        line = (await setTask(client, { channel, id: rootEvent.id, state: "open", self, forms, posted: true, now })).line;
       } catch (err) {
         problems.push(`the open state was not set (${why(err)}): set it with the task tool`);
       }
       return { tasks: bounded([...tasks, entry]), entry, line, problems };
     });
   } catch (err) {
-    if (posted) throw new TaskError(`the root ${posted} was posted, but the task index could not be written (${why(err)})`);
+    if (posted) {
+      const e = new TaskError(`the root ${posted} was posted, but the task index could not be written (${why(err)})`);
+      e.posted = posted;
+      e.channel = channel;
+      throw e;
+    }
     throw err;
   }
 }

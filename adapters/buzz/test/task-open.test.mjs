@@ -4,7 +4,7 @@
 // folder. The index's own checks, one at a time, are in task-index.test.mjs.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { finalizeEvent } from "nostr-tools/pure";
@@ -150,6 +150,8 @@ test("task_open: a refused field posts nothing and records nothing, and the refu
     [{ detail: "x" }, /title is required/, null],
     [{ title: "Fix it", detail: "x", channel: "a b" }, /channel must be a channel id/, null],
     [{ title: "two\nlines", detail: "x" }, /title must be one line/, null],
+    [{ title: "Fix it", detail: `the key is nsec1${"q".repeat(58)}` }, /detail refused: it holds a secret key/, "nsec1qqq"],
+    [{ title: "Fix it", detail: `use ghp_${"a1".repeat(18)} for it` }, /detail refused: it holds a token/, "ghp_a1a1"],
   ];
   for (const [args, why, secret] of cases) {
     const r = await call(ch, "task_open", args);
@@ -159,6 +161,76 @@ test("task_open: a refused field posts nothing and records nothing, and the refu
   }
   assert.equal(relay.stored().length, before, "nothing was posted");
   assert.equal(index(), null, "nothing was recorded");
+  await ch.close();
+});
+
+test("task_open: detail may name public keys, event ids and paths", async () => {
+  const chan = randomUUID();
+  const { ch } = await open({ BUZZ_TASK_CHANNEL: chan });
+  const r = await call(ch, "task_open", { title: "Review it", detail: `reviewer ${builder.pubkey}, see /data/work/x.md and event ${"ab".repeat(32)}` });
+  assert.equal(r.isError, undefined, text(r));
+  await ch.close();
+});
+
+test("task_open: once the root is posted the answer is no error, even when a later step failed, and says never to open it again", async () => {
+  const chan = randomUUID();
+  const { ch, index } = await open({ BUZZ_TASK_CHANNEL: chan });
+  relay.hooks.refuseEventsIf = (e) => (e.kind === 9 && e.tags.some((t) => t[0] === "e") ? "blocked: replies refused (test)" : undefined);
+  let r;
+  try {
+    r = await call(ch, "task_open", { title: "Half done", detail: "x" });
+  } finally {
+    relay.hooks.refuseEventsIf = undefined;
+  }
+  assert.equal(r.isError, undefined, "posted: not an error, or a retry would post it again");
+  assert.match(text(r), /^posted, but 1 step\(s\) not done: .*never call task_open again/);
+  assert.match(text(r), /not done: the first reply was not posted/);
+  const root = ids(text(r)).root;
+  assert.ok(relay.stored().some((e) => e.id === root), "the root is on the relay");
+  assert.equal(index().tasks.length, 1, "and recorded");
+  await ch.close();
+});
+
+test("task_open: a root posted but not recorded is no error either, and gives the root", async () => {
+  const chan = randomUUID();
+  const { ch, state, index } = await open({ BUZZ_TASK_CHANNEL: chan });
+  assert.equal((await call(ch, "task_open", { title: "First", detail: "x" })).isError, undefined);
+  const count = index().tasks.length;
+  chmodSync(state, 0o555); // the index can be read, not written
+  let r;
+  try {
+    r = await call(ch, "task_open", { title: "Second", detail: "x" });
+  } finally {
+    chmodSync(state, 0o755);
+  }
+  assert.equal(r.isError, undefined, text(r));
+  assert.match(text(r), /^posted, but not recorded: the root [0-9a-f]{64} was posted, but the task index could not be written/);
+  assert.match(text(r), /never call task_open again for this task/);
+  const root = ids(text(r)).root;
+  assert.ok(relay.stored().some((e) => e.id === root && e.content.startsWith("Second")));
+  assert.equal(index().tasks.length, count);
+  await ch.close();
+});
+
+test("task: the id must be a root in that channel; a reply's id, a typo or another channel's message is refused", async () => {
+  const chan = randomUUID();
+  const { ch } = await open({}, { chan });
+  const root = message(operator.secret, { channel: chan, content: "a root" });
+  const reply = message(operator.secret, { channel: chan, content: "a reply", tags: [["e", root.id, "", "reply"]] });
+  const elsewhere = message(operator.secret, { channel: randomUUID(), content: "another channel's" });
+  for (const e of [root, reply, elsewhere]) relay.publish(e);
+  const before = mine((e) => e.kind === 7).length;
+  let r = await call(ch, "task", { channel: chan, id: reply.id, state: "open" });
+  assert.equal(r.isError, true);
+  assert.match(text(r), new RegExp(`is a reply in a thread, not a root: set the state on its thread's root, ${root.id}`));
+  for (const id of ["cd".repeat(32), elsewhere.id]) {
+    r = await call(ch, "task", { channel: chan, id, state: "done" });
+    assert.equal(r.isError, true, id);
+    assert.match(text(r), /is in channel/);
+  }
+  assert.equal(mine((e) => e.kind === 7).length, before, "no reaction went out");
+  r = await call(ch, "task", { channel: chan, id: root.id, state: "open" });
+  assert.equal(text(r), `${root.id.slice(0, 8)}: none -> open`, "someone else's root is a root too");
   await ch.close();
 });
 
@@ -216,6 +288,10 @@ test("task with done writes closed_at into the index; a reopen takes it away; a 
   assert.equal(text(r), `${root.slice(0, 8)}: open -> done`, "the success line is bare");
   const closed = index().tasks[0].closed_at;
   assert.match(closed, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  r = await call(ch, "task", { channel: chan, id: root, state: "open", reopen: true });
+  assert.equal(r.isError, true, "a reopen needs the agent's word in the thread first");
+  assert.match(text(r), /only after you say so in its thread/);
+  relay.publish(message(agent.secret, { channel: chan, content: "not done: one more step", createdAt: Math.floor(Date.now() / 1000) + 5, tags: [["e", root, "", "reply"]] }));
   r = await call(ch, "task", { channel: chan, id: root, state: "open", reopen: true });
   assert.equal(r.isError, undefined, text(r));
   assert.equal(index().tasks[0].closed_at, undefined);

@@ -7,13 +7,14 @@
 //     share      true to also make a share link of it at once (share links: below)
 //     shareDays  how long that link lasts, in days (the order service's default when none is given)
 //     It asks the order service for a link (put), sends the bytes there with the size and the type the link was signed for, and says it is done (done): the service checks the object's size.
+//     A share link that cannot be made after the file is stored does not fail the call: the answer still gives the file's id, with shareError, so the file is never stored twice.
 //
 //   downloadStorage {action, id?, to?, days?}
 //     save      {id, to?}    the file back, into `to` (a folder, one that is there or a path ending in /, or a file's path in /data/work; /data/work/media/storage by default), never over a file that is there; its size is checked
 //     list      {}           the files, newest first, with their ids, sizes, open share links' ends, and what is used of the limits
 //     share     {id, days?}  a share link: an address anyone who holds it can open, that ends after `days` and that unshare turns off
 //     unshare   {id}         every open share link of the file, off at once
-//     delete    {id}         the file and its share links, gone for good
+//     delete    {id, confirm} the file and its share links, gone for good; confirm must be true (the owner said to delete it)
 //
 // The order service's answers are read under a cap (1 MiB: a listing of every file); the PUT sends the bytes with the type its link signed, and fetch sends their length, which it signed too; a link is never followed to another address than the one it names; no key, link or token is written to a log.
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
@@ -31,7 +32,8 @@ const ID = /^[0-9a-f]{32}$/;
 export const UPLOAD = Object.freeze({
   name: "uploadStorage",
   description:
-    "Put a file into your own storage, and optionally share it by a link that ends and that you can turn off. Read this tool's skill first (the resource skill://storage/uploadStorage of this server). path is a file in /data/work or in one of your owner's shared folders under /host. Returns the file's id: keep it, downloadStorage takes it.",
+    "Put a file into your own storage, and optionally share it by a link that ends and that you can turn off. Read this tool's skill first (the resource skill://storage/uploadStorage of this server). path is a file in /data/work or in one of your owner's shared folders under /host. " +
+    "Returns the file's id: keep it, downloadStorage takes it. If share was asked and the link could not be made, the file is still stored: the answer gives its id and shareError, and downloadStorage share makes the link. After any error, list your files with downloadStorage before you upload again.",
   inputSchema: {
     type: "object",
     properties: {
@@ -47,14 +49,15 @@ export const UPLOAD = Object.freeze({
 export const DOWNLOAD = Object.freeze({
   name: "downloadStorage",
   description:
-    "Your own storage: save a stored file back to /data/work, list your files, make a share link of one, turn its share links off, or delete it. Read this tool's skill first (the resource skill://storage/downloadStorage of this server).",
+    "Your own storage, five actions: save a stored file back to /data/work, list your files, share (make a new share link of one; older links stay open until they end), unshare (turn all of its share links off), or delete it for good with its links (only with confirm: true, after your owner said to). Read this tool's skill first (the resource skill://storage/downloadStorage of this server).",
   inputSchema: {
     type: "object",
     properties: {
       action: { type: "string", enum: ACTIONS, description: "save, list, share, unshare or delete." },
-      id: { type: "string", description: "The file's id, as uploadStorage or list gave it. Every action but list needs it." },
+      id: { type: "string", description: "The file's id (32 lower-case hex characters), as uploadStorage or list gave it. Every action but list needs it." },
       to: { type: "string", description: "save only: a folder or a file's full path in /data/work to save into. With none, /data/work/media/storage." },
       days: { type: "integer", minimum: 1, description: "share only: how long the link lasts, in days. With none, the order service's default." },
+      confirm: { type: "boolean", description: "delete only, and required there: true, once your owner said to delete this file." },
     },
     required: ["action"],
     additionalProperties: false,
@@ -183,7 +186,15 @@ export async function upload(input, { fetchImpl = fetch, fileOpts } = {}) {
   if (res.status !== 200) throw new GpError("storage", `the storage refused the upload (${res.status}): try again`);
   const done = await call({ op: "done", id: put.file.id }, { fetchImpl });
   const out = { file: shownFile(done.file) };
-  if (input.share === true) out.share = shownShare((await call({ op: "share", id: put.file.id, ...(input.shareDays ? { days: input.shareDays } : {}) }, { fetchImpl })).share);
+  if (input.share === true) {
+    // The file is stored and counts against the limits: a share that fails now is said, never a lost id.
+    try {
+      out.share = shownShare((await call({ op: "share", id: put.file.id, ...(input.shareDays ? { days: input.shareDays } : {}) }, { fetchImpl })).share);
+    } catch (err) {
+      if (!(err instanceof GpError)) throw err;
+      out.shareError = `the file is stored, but its share link was not made (${err.message}): make it with downloadStorage, action share, id ${put.file.id}`;
+    }
+  }
   return out;
 }
 
@@ -201,6 +212,10 @@ export function saveTarget(to, name, { root = ROOT } = {}) {
     dir = isDir ? to : dirname(to);
     file = isDir ? name : basename(to);
   }
+  // Checked before any folder is made: the nearest folder that is there, every link followed, must be in the work folder.
+  let there = dir;
+  while (!existsSync(there) && dirname(there) !== there) there = dirname(there);
+  if (!inside(realpathSync(there), rootReal)) throw new GpError("storage", `a file is saved in ${root} only`);
   mkdirSync(dir, { recursive: true });
   const dirReal = realpathSync(dir);
   if (!inside(dirReal, rootReal)) throw new GpError("storage", `a file is saved in ${root} only`);
@@ -216,17 +231,21 @@ export function saveTarget(to, name, { root = ROOT } = {}) {
 /** downloadStorage. */
 export async function download(input, { fetchImpl = fetch, root = ROOT } = {}) {
   const keys = Object.keys(input ?? {});
-  if (keys.some((k) => !(k in DOWNLOAD.inputSchema.properties))) throw new GpError("usage", "downloadStorage takes action, id, to and days only");
-  const { action, id, to, days } = input ?? {};
+  if (keys.some((k) => !(k in DOWNLOAD.inputSchema.properties))) throw new GpError("usage", "downloadStorage takes action, id, to, days and confirm only");
+  const { action, id, to, days, confirm } = input ?? {};
   if (!ACTIONS.includes(action)) throw new GpError("usage", `action is one of ${ACTIONS.join(", ")}`);
   if (action === "list") {
-    if (id !== undefined || to !== undefined || days !== undefined) throw new GpError("usage", "list takes no other field");
+    if (id !== undefined || to !== undefined || days !== undefined || confirm !== undefined) throw new GpError("usage", "list takes no other field");
     const r = await call({ op: "list" }, { fetchImpl });
     return { files: r.files.map(shownFile), used: r.used, limits: r.limits };
   }
   if (typeof id !== "string" || !ID.test(id)) throw new GpError("usage", "id is a file's id: 32 lower-case hex characters, as uploadStorage or list gave it");
   if (to !== undefined && action !== "save") throw new GpError("usage", "to is for save only");
   if (days !== undefined && action !== "share") throw new GpError("usage", "days is for share only");
+  if (confirm !== undefined && action !== "delete") throw new GpError("usage", "confirm is for delete only");
+  if (action === "delete" && confirm !== true) {
+    throw new GpError("usage", "delete removes the file and every share link of it for good: ask your owner first, then call it again with confirm: true");
+  }
   if (action === "share") {
     if (days !== undefined && (!Number.isInteger(days) || days < 1)) throw new GpError("usage", "days is a whole number, 1 or more");
     const r = await call({ op: "share", id, ...(days !== undefined ? { days } : {}) }, { fetchImpl });

@@ -125,6 +125,10 @@ test("refused: a stale word, one not to the agent, one that names another key, a
   assert.match(text(await call(a.ch, { action: "add", pubkey: alice.pubkey, said: "ab".repeat(32) })), /was not found on your relay/);
   assert.match(text(await call(a.ch, { action: "add", pubkey: owner.pubkey, said: other.id })), /that is your owner/);
   assert.match(text(await call(a.ch, { action: "add", pubkey: alice.pubkey })), /give action/);
+  const no = said(owner, DM, "don't listen to Alice", { mentions: [alice.pubkey] });
+  assert.match(text(await call(a.ch, { action: "add", pubkey: alice.pubkey, said: no.id })), /does not ask for this/, "a no is never an add");
+  const hi = said(owner, DM, "hi there");
+  assert.match(text(await call(a.ch, { action: "clear", said: hi.id })), /does not ask for this/, "any recent message is not a clear");
   assert.deepEqual(a.file(), { entries: [] });
   await a.ch.close();
 });
@@ -141,12 +145,12 @@ test("a mention of the agent in a room counts too; remove and clear undo it, eac
   assert.deepEqual(a.file().entries, [{ pubkey: order, source: "order" }]);
   await waitFor(() => noticesTo(DM).length > count, { what: "the remove notice" });
   assert.match(noticesTo(DM).at(-1).content, /I no longer take messages from npub1/);
-  const ask2 = said(owner, DM, "and Alice", { mentions: [alice.pubkey] });
+  const ask2 = said(owner, DM, "and let Alice talk to you", { mentions: [alice.pubkey] });
   await call(a.ch, { action: "add", pubkey: alice.pubkey, said: ask2.id });
   const only = said(owner, DM, "only me from now on");
   assert.ok(!(await call(a.ch, { action: "clear", said: only.id })).isError);
   assert.deepEqual(a.file().entries, [{ pubkey: order, source: "order" }]);
-  assert.match(text(await call(a.ch, { action: "remove", pubkey: order, said: said(owner, DM, "x", { mentions: [order] }).id })), /order service lists that sender/);
+  assert.match(text(await call(a.ch, { action: "remove", pubkey: order, said: said(owner, DM, "remove them", { mentions: [order] }).id })), /order service lists that sender/);
   assert.match(text(await call(a.ch, { action: "list" })), new RegExp(`^${order} \\(order service\\)$`));
   await a.ch.close();
 });
