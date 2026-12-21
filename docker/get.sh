@@ -12,7 +12,8 @@
 # Then: give the agent its owner's tag (gp auth-tag set) and a Claude sign-in
 # (gp claude login, recommended; or gp claude token, with no claude.ai connectors); see the quick start.
 # --updater yes also starts the update helper, gp-<slug>.updater: a second
-# container from the same image that holds the Docker socket and swaps in new
+# container from the same image that holds the Docker socket (DOCKER_HOST's, for
+# a rootless Docker, else /var/run/docker.sock) and swaps in new
 # versions when the agent's owner says yes. Without --updater it asks, when
 # there is a terminal to ask on; with none it keeps what an earlier install
 # chose (a helper there is moved onto this image), else starts none.
@@ -206,6 +207,16 @@ gp_choose() {
     done
 }
 
+# The Docker socket the update helper is given: the one this machine's docker command talks to. A rootless Docker's is not
+# /var/run/docker.sock, and DOCKER_HOST names it (unix://<path>): a mount of /var/run/docker.sock there would give the helper an empty
+# folder, and it could never swap in a new version. Any other DOCKER_HOST (tcp://, ssh://), or none, gives the usual socket.
+gp_helper_socket() {
+    case "${DOCKER_HOST:-}" in
+        unix://?*) printf '%s\n' "${DOCKER_HOST#unix://}" ;;
+        *) printf '%s\n' /var/run/docker.sock ;;
+    esac
+}
+
 [ "${GP_GET_SOURCE:-}" != 1 ] || return 0 2>/dev/null || exit 0
 
 IMAGE="${GP_IMAGE:-@GP_IMAGE@}"
@@ -297,7 +308,7 @@ if [ -z "$updater" ]; then
 fi
 docker rm -f "gp-$slug.updater" >/dev/null 2>&1 || true
 if [ "$updater" = yes ]; then
-    docker run -d --name "gp-$slug.updater" --restart unless-stopped -v /var/run/docker.sock:/var/run/docker.sock "$IMAGE" updater --target "gp-$slug" >/dev/null
+    docker run -d --name "gp-$slug.updater" --restart unless-stopped -v "$(gp_helper_socket):/var/run/docker.sock" "$IMAGE" updater --target "gp-$slug" >/dev/null
     echo "get.sh: the update helper runs in container gp-$slug.updater" >&2
 else
     echo "get.sh: no update helper; the agent says when a new version is out, and the quick start says how to update by hand" >&2

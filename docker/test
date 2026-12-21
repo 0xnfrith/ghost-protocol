@@ -5,6 +5,7 @@
 #   GP_TEST_IMAGE=<ref>  check an image already built instead of building one
 #   GP_TEST_KEEP=1       keep the image and volumes it made
 #   GP_TEST_OLD_IMAGE=<ref>  also start a volume an older release made with this image
+#   GP_TEST_DOCKER_SOCKET=<path>  the Docker socket the update helper is given (default: DOCKER_HOST's, else /var/run/docker.sock)
 #
 # It builds docker/Dockerfile from the repository root, then runs the image's
 # own commands in throwaway containers and volumes, and removes them on exit.
@@ -21,10 +22,13 @@ images=()
 fails=0
 
 stub_pid=""
+ctx=""
 cleanup() {
     local c v
+    [ -z "$ctx" ] || rm -rf "$ctx"
     [ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null || true
-    for c in "${containers[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+    # -v: a container with no volume at /data (the update helper) has an anonymous one there, from the image's VOLUME, and it goes too.
+    for c in "${containers[@]}"; do docker rm -fv "$c" >/dev/null 2>&1 || true; done
     if [ "${GP_TEST_KEEP:-}" != 1 ]; then
         for c in "${images[@]}"; do docker image rm -f "$c" >/dev/null 2>&1 || true; done
         for v in "${volumes[@]}"; do docker volume rm -f "$v" >/dev/null 2>&1 || true; done
@@ -92,7 +96,15 @@ check "the installers' folder rule (docker/folders)" node --test docker/folders/
 pin="$(sed -n 's/^CLAUDE_CODE_VERSION="\(.*\)"$/\1/p' install/pins.env)"
 if [ -z "${GP_TEST_IMAGE:-}" ]; then
     echo "building $IMAGE"
-    docker build -q -f docker/Dockerfile -t "$IMAGE" . >/dev/null
+    # The build context is a copy of the checkout whose files everyone may read, whatever the checkout's modes: COPY keeps a file's mode, and
+    # under a restrictive umask (077 checks files out 0600) the image's own user, node, could read nothing of /opt/gp. The copy leaves out what
+    # .dockerignore leaves out anyway (.git, node_modules), and keeps .dockerignore for the rest.
+    ctx="$(mktemp -d)"
+    tar -cf - --exclude=.git --exclude=node_modules . | tar -xf - -C "$ctx"
+    chmod -R go+rX "$ctx"
+    docker build -q -f "$ctx/docker/Dockerfile" -t "$IMAGE" "$ctx" >/dev/null
+    rm -rf "$ctx"
+    ctx=""
     made_image=1
 fi
 pass "the image builds"
@@ -392,6 +404,12 @@ PY
     rm -rf "$stub_dir"
 fi
 
+# The Docker socket an update helper is given, by get.sh's own rule (gp_helper_socket): DOCKER_HOST's when it is a unix one (a rootless
+# Docker, whose socket is not /var/run/docker.sock: a mount of that path gives the helper an empty folder), else /var/run/docker.sock.
+# GP_TEST_DOCKER_SOCKET overrides it for this script's own helper.
+docker_sock="$(GP_GET_SOURCE=1 sh -c '. ./docker/get.sh && gp_helper_socket')"
+test_sock="${GP_TEST_DOCKER_SOCKET:-$docker_sock}"
+
 # The install with no terminal: get.sh, with the image already here.
 name="Get Test $run_id"
 slug="$(docker run --rm "$IMAGE" gp slug "$name" | sed -n 's/^GP_SLUG=//p')"
@@ -408,6 +426,10 @@ check "get.sh again keeps the key" test "$out2" = "$out"
 check "get.sh with no terminal and no --updater starts no helper" sh -c "! docker inspect 'gp-$slug.updater' >/dev/null 2>&1"
 out2="$(GP_IMAGE="$IMAGE" GP_NO_PULL=1 sh docker/get.sh --name "$name" --relay ws://127.0.0.1:9 --owner "$owner" --updater yes 2>/dev/null)" || true
 check "get.sh --updater yes starts the update helper beside the agent" test "$(docker inspect -f '{{.State.Running}} {{index .Config.Cmd 0}}' "gp-$slug.updater" 2>/dev/null)" = "true updater"
+check "get.sh gives the helper this Docker's socket ($docker_sock)" test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/docker.sock"}}{{.Source}}{{end}}{{end}}' "gp-$slug.updater" 2>/dev/null)" = "$docker_sock"
+seen=0
+for _ in $(seq 1 30); do docker exec "gp-$slug" test -s /data/.gp/updater-seen 2>/dev/null && seen=1 && break; sleep 1; done
+check "and the helper reaches Docker: the agent has seen it" test "$seen" = 1
 out2="$(GP_IMAGE="$IMAGE" GP_NO_PULL=1 sh docker/get.sh --name "$name" --relay ws://127.0.0.1:9 --owner "$owner" 2>/dev/null)" || true
 check "get.sh again keeps the helper an earlier install chose" test "$(docker inspect -f '{{.State.Running}}' "gp-$slug.updater" 2>/dev/null)" = true
 check "get.sh still prints only the key" test "$out2" = "$out"
@@ -547,7 +569,7 @@ out="$(docker exec "$a" gp update request 2>/dev/null)" || true
 check "with no helper, gp update request is no-updater" grep -qx 'GP_ERROR=no-updater' <<<"$out"
 out="$(docker exec "$a" gp update rollback 2>/dev/null)" || true
 check "with no helper, gp update rollback is no-updater" grep -qx 'GP_ERROR=no-updater' <<<"$out"
-docker run -d --name "$a.updater" --restart unless-stopped -v /var/run/docker.sock:/var/run/docker.sock "$repo:1.0.0" updater --target "$a" --poll 2 >/dev/null
+docker run -d --name "$a.updater" --restart unless-stopped -v "$test_sock:/var/run/docker.sock" "$repo:1.0.0" updater --target "$a" --poll 2 >/dev/null
 for _ in $(seq 1 30); do docker exec "$a" test -s /data/.gp/updater-seen 2>/dev/null && break; sleep 1; done
 out="$(docker exec "$a" gp update request 2>/dev/null)" || true
 check "with the helper and nothing newer: no-update-available" grep -qx 'GP_ERROR=no-update-available' <<<"$out"

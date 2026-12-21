@@ -1,5 +1,6 @@
 // The installers' copies of the folder rule (docker/get.sh and docker/get.ps1) against the shared vectors (docker/folders/vectors.json),
 // and get.sh's folder steps on a real disk: links and .. resolved before the rule, the warning's yes, and the mount arguments.
+// And the Docker socket get.sh gives the update helper (gp_helper_socket): a rootless Docker's, which DOCKER_HOST names, else the usual one.
 // get.sh runs under dash and bash when they are here; get.ps1 under pwsh when it is here (its rule only: Windows' own resolving of a
 // path is proven on a Windows machine).
 import { test } from "node:test";
@@ -114,6 +115,32 @@ test("get.ps1 (pwsh): the questions and the picker (mocked): what is chosen is m
   const json = JSON.parse(r.stdout.split(/\r?\n/).find((l) => l.startsWith("JSON="))?.slice(5) ?? "null");
   assert.deepEqual(json.folders.map((f) => f.path), [`/host${home}/Desktop`, `/host${home}/Documents/Client Work`]);
   assert.match(r.stdout, /\.ssh is not shared \(a hidden folder/);
+});
+
+for (const shell of shells) {
+  test(`get.sh (${shell}): the update helper gets this machine's Docker socket: a rootless Docker's from DOCKER_HOST, else /var/run/docker.sock`, () => {
+    const sock = (env) => {
+      const r = spawnSync(shell, ["-c", 'GP_GET_SOURCE=1; . "$1"; gp_helper_socket', "get", GET_SH], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout;
+    };
+    // A rootless Docker: its socket is under the user's runtime folder, and /var/run/docker.sock is not it.
+    assert.equal(sock({ DOCKER_HOST: "unix:///run/user/1000/docker.sock" }), "/run/user/1000/docker.sock\n");
+    assert.equal(sock({}), "/var/run/docker.sock\n");
+    assert.equal(sock({ DOCKER_HOST: "" }), "/var/run/docker.sock\n");
+    assert.equal(sock({ DOCKER_HOST: "unix://" }), "/var/run/docker.sock\n");
+    // A Docker reached over the network has no socket on this machine to give: the helper gets the usual one.
+    assert.equal(sock({ DOCKER_HOST: "tcp://127.0.0.1:2375" }), "/var/run/docker.sock\n");
+    assert.equal(sock({ DOCKER_HOST: "ssh://me@box" }), "/var/run/docker.sock\n");
+  });
+}
+
+test("get.sh starts the update helper with gp_helper_socket's socket, never a fixed /var/run/docker.sock", () => {
+  const text = spawnSync("cat", [GET_SH], { encoding: "utf8" }).stdout;
+  const runs = text.split("\n").filter((l) => /docker run .*updater --target/.test(l));
+  assert.equal(runs.length, 1, runs.join("\n"));
+  assert.match(runs[0], /-v "\$\(gp_helper_socket\):\/var\/run\/docker\.sock"/);
+  assert.doesNotMatch(text, /-v \/var\/run\/docker\.sock:/);
 });
 
 test("proof.sh, the folders proof for a Mac, runs here with no failure (its Docker, picker and install steps skipped)", () => {
