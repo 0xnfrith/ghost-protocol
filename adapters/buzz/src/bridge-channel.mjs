@@ -18,8 +18,8 @@ import { SenderAllowlist } from "./allowlist.mjs";
 import { BridgeClient, DEFAULT_SOCKET } from "./bridge.mjs";
 import { ConfigError, parsePublicKey, setting } from "./config.mjs";
 import { createLog } from "./log.mjs";
-import { INSTRUCTIONS, isoTime, threadBlock } from "./notify.mjs";
-import { parentOf, rejectReason, threadContext, threadOf } from "./relay.mjs";
+import { INSTRUCTIONS, messageNotification } from "./notify.mjs";
+import { rejectReason, threadContext, threadOf } from "./relay.mjs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
@@ -84,7 +84,6 @@ export function notificationFor(delivery, { config, allows, seen, now = Math.flo
   if (reason) return { reason };
   const channel = hs[0];
   const thread = threadOf(event);
-  const parent = parentOf(event);
   let context;
   if (thread) {
     const events = Array.isArray(delivery.context) ? delivery.context.filter(isObject) : null;
@@ -92,22 +91,12 @@ export function notificationFor(delivery, { config, allows, seen, now = Math.flo
       ? { thread, ...threadContext(events, { thread, channel, delivered: event, agents: [config.watchPubkey], watchPubkey: config.watchPubkey, allows, now }) }
       : { thread, unavailable: true };
   }
+  // Desktop hands over the thread's events: its messages, and the reactions, edits and deletions among them,
+  // which threadContext reads too. It reads no profiles, channel names or files for the bridge.
+  const overlay = context && !context.unavailable ? context.overlay : undefined;
+  if (overlay?.deleted) return { reason: "deleted by its author" };
   return {
-    notification: {
-      method: "notifications/claude/channel",
-      params: {
-        content: event.content + threadBlock(context),
-        meta: {
-          channel_id: channel,
-          event_id: event.id,
-          author: event.pubkey,
-          sent_at: isoTime(event.created_at),
-          ...(dm ? { dm: "true" } : {}),
-          ...(thread && HEX64.test(thread) ? { thread_id: thread } : {}),
-          ...(parent && HEX64.test(parent) ? { parent_id: parent } : {}),
-        },
-      },
-    },
+    notification: messageNotification(event, { channel, dm, context, details: { overlay }, watchPubkey: config.watchPubkey }),
   };
 }
 

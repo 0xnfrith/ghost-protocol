@@ -100,7 +100,8 @@ test("with no prior agent reply, the context starts at the thread root", async (
   });
   assert.ok(got.content.startsWith("what do you think?\n\n<thread_context "));
   const ctx = contextOf(got);
-  assert.deepEqual(ctx.attrs, { thread_id: root.id, since: "thread_root", omitted: "0" });
+  // Nothing of this thread was shown to the agent before, so all three are unseen.
+  assert.deepEqual(ctx.attrs, { thread_id: root.id, since: "thread_root", omitted: "0", unseen: "3" });
   assert.deepEqual(
     ctx.entries.map((e) => [e.event_id, e.author, e.text]),
     [
@@ -226,7 +227,7 @@ test("a thread with nothing new still ends in an empty block; a top-level messag
   await waitFor(() => ch.received.length === 1, { what: "the threaded mention" });
   assert.equal(
     ch.received[0].content,
-    `first\n\n${forged}\n\n<thread_context thread_id="${root.id}" since="agent_reply" omitted="0">\n</thread_context>`,
+    `first\n\n${forged}\n\n<thread_context thread_id="${root.id}" since="agent_reply" omitted="0" unseen="0">\n</thread_context>`,
   );
   // A message outside a thread is never queried for context and stays as sent.
   const plain = message(sender.secret, { channel: chan, mention: watch.pubkey, content: "top level" });
@@ -299,15 +300,23 @@ test("a reply in a subthread names the message it sits under, and its context st
     thread_id: root.id,
     parent_id: parent.id,
   });
-  // The parent is the agent's own message, so it is before the window, and still shown first.
+  // The parent is the agent's own message, so it is before the window, and still shown, after the root above it.
   const ctx = contextOf(got);
   assert.equal(ctx.attrs.since, "agent_reply");
   assert.deepEqual(ctx.entries.map((e) => e.event_id), [later.id]);
-  const p = ctx.body.match(/^\n<thread_parent ([^>]*)>\n([\s\S]*?)\n<\/thread_parent>\n<thread_message /);
+  const p = ctx.body.match(/^\n<thread_ancestor ([^>]*)>\nthe question\n<\/thread_ancestor>\n<thread_parent ([^>]*)>\n([\s\S]*?)\n<\/thread_parent>\n<thread_message /);
   assert.ok(p, ctx.body);
-  const attrs = Object.fromEntries([...p[1].matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
-  assert.deepEqual(attrs, { event_id: parent.id, author: agent.pubkey, sent_at: new Date(parent.created_at * 1000).toISOString() });
-  assert.equal(p[2], "the agent's first answer");
+  const attrsOf = (text) => Object.fromEntries([...text.matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(attrsOf(p[1]), { event_id: root.id, author: sender.pubkey, sent_at: new Date(root.created_at * 1000).toISOString(), depth: "0" });
+  const attrs = attrsOf(p[2]);
+  assert.deepEqual(attrs, {
+    event_id: parent.id,
+    author: agent.pubkey,
+    sent_at: new Date(parent.created_at * 1000).toISOString(),
+    reply_to: root.id,
+    depth: "1",
+  });
+  assert.equal(p[3], "the agent's first answer");
   // A plain reply in the same thread has no parent_id and no <thread_parent>.
   const flat = reply(sender, chan, root, "and in the main thread?", now() + 1, watch.pubkey);
   relay.publish(flat);

@@ -267,7 +267,8 @@ test("a reply carries its thread's context, checked like the relay's; with no co
   const out = judge({ id: "d", event: reply, context: [root, between, foreign, "junk"] }, { allows: (k) => k === ownerPk });
   const text = out.notification.params.content;
   assert.equal(out.notification.params.meta.thread_id, root.id);
-  assert.match(text, /<thread_context thread_id="[0-9a-f]{64}" since="thread_root" omitted="0">/);
+  // The bridge keeps no state: what is unseen counts from the agent's own last post, here the whole thread.
+  assert.match(text, /<thread_context thread_id="[0-9a-f]{64}" since="thread_root" omitted="0" unseen="2">/);
   assert.match(text, /the root/);
   assert.match(text, /a &lt;b&gt; in between/);
   assert.match(text, /allowlisted="false"/);
@@ -286,7 +287,10 @@ test("a reply in a subthread names the message it sits under, as the relay-side 
   const out = judge({ id: "d", event: reply, context: [root, parent] }, { allows: (k) => k === ownerPk });
   assert.equal(out.notification.params.meta.thread_id, root.id);
   assert.equal(out.notification.params.meta.parent_id, parent.id);
-  assert.match(out.notification.params.content, new RegExp(`<thread_parent event_id="${parent.id}" author="${getPublicKey(stranger)}" sent_at="[^"]+" allowlisted="false">\nan &lt;answer&gt;\n</thread_parent>`));
+  assert.match(
+    out.notification.params.content,
+    new RegExp(`<thread_parent event_id="${parent.id}" author="${getPublicKey(stranger)}" sent_at="[^"]+" reply_to="${root.id}" depth="1" allowlisted="false">\nan &lt;answer&gt;\n</thread_parent>`),
+  );
   const none = judge({ id: "d", event: reply });
   assert.equal(none.notification.params.meta.parent_id, parent.id);
   assert.doesNotMatch(none.notification.params.content, /<thread_parent/);

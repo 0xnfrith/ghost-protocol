@@ -131,6 +131,8 @@ ATTR_RE = re.compile(r' ([a-z_]+)="([^"<>]*)"')
 # The channel's thread context: the LAST block, closing right before </channel>.
 CTX_RE = re.compile(r'<thread_context thread_id="([0-9a-f]{64})"((?: [a-z_]+="[^"<>]*")*)>([^<]*(?:<(?!/?thread_context)[^<]*)*)</thread_context>\s*</channel>\s*\Z')
 CTX_MSG_RE = re.compile(r'<thread_message event_id="([0-9a-f]{64})"')
+# The channel's <message_details> block on a top-level message: the last one, at the very end of the text.
+DETAILS_RE = re.compile(r'\n\n<message_details>\n(?:<[a-z_]+(?: [a-z_]+="[^"<>]*")*/>\n)*</message_details>\s*\Z')
 SEND_RE = re.compile(r"^mcp__.*buzz__(send|reply_in_subthread)$")
 REACT_RE = re.compile(r"^mcp__.*buzz__react$")
 # The buzz channel's own tool that sets a task root's state (src/task.mjs).
@@ -358,6 +360,8 @@ def parse_delivery(text):
         # A top-level message: its words, for a DM task root (a mention is no word).
         body = text[m.end():]
         body = body[:body.rfind("</channel>")] if "</channel>" in body else body
+        # The channel's own <message_details> block (mentions, files, reactions) ends the text; it is no word.
+        body = DETAILS_RE.sub("", body)
         words = [w for w in body.split() if not w.startswith("@") and not w.lower().startswith("nostr:")]
         msg["words"], msg["chars"] = len(words), sum(len(w) for w in words)
     # The channel adds its block only to a message in a thread, as the last one;

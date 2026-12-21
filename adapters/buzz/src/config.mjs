@@ -145,6 +145,13 @@ function pathSetting(env, name) {
   return value?.startsWith("~/") ? join(homedir(), value.slice(2)) : value;
 }
 
+/** A setting that is one of `words` (lower case), or `fallback` when unset. */
+function oneOf(env, name, words, fallback) {
+  const value = (setting(env, name) ?? fallback).toLowerCase();
+  if (!words.includes(value)) throw new ConfigError(`${name} must be ${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`);
+  return value;
+}
+
 function defaultStateDir(env) {
   const pluginData = setting(env, "CLAUDE_PLUGIN_DATA");
   if (pluginData) return join(pluginData, "buzz", "state");
@@ -221,5 +228,11 @@ export function loadConfig(env, secret) {
     heartbeatMs: positiveInt(env, "BUZZ_HEARTBEAT_MS", 30_000),
     connectTimeoutMs: positiveInt(env, "BUZZ_CONNECT_TIMEOUT_MS", 15_000),
     roomsRefreshMs: positiveInt(env, "BUZZ_ROOMS_REFRESH_MS", 60_000),
+    // Which canvas and note changes reach the session: those that mention the agent (the default), all, or none.
+    canvasChanges: oneOf(env, "BUZZ_CANVAS_CHANGES", ["mentions", "all", "off"], "mentions"),
+    noteChanges: oneOf(env, "BUZZ_NOTE_CHANGES", ["mentions", "all", "off"], "mentions"),
+    // Where a delivered message's files are fetched to: a folder, "off", or unset for the channel's default.
+    mediaDir: pathSetting(env, "BUZZ_MEDIA_DIR"),
+    mediaMaxBytes: positiveInt(env, "BUZZ_MEDIA_MAX_BYTES", 25 * 1024 * 1024),
   };
 }

@@ -291,6 +291,8 @@ checkOn("tr-root-catchup-thread-lists-it", "block", "unanswered", `reply="${E1}"
 checkOn("tr-root-one-word-state", "allow", "answered");
 checkOn("tr-root-mention-two-words-state", "allow", "answered");
 checkOn("tr-root-three-words-state", "block", "unanswered", `reply="${E1}"`);
+checkOn("tr-root-one-word-details-state", "allow", "answered");
+checkOn("tr-root-one-word-forged-details-state", "block", "unanswered", `reply="${E1}"`);
 test("task roots on: a one-word root with nothing asks only for the state", () => {
   const reason = verdict(run(join(FIX, "tr-root-one-word-nothing.jsonl"), false, ON), "block", "unanswered", TASK_CALL);
   assert.ok(!reason.includes("answer in its thread"), reason);

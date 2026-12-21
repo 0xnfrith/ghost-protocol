@@ -2,7 +2,7 @@
 //
 // Buzz keeps both facts in relay-signed NIP-29 events:
 //   kind 39002, the member roster: `d` = channel id, one `p` tag per member;
-//   kind 39000, the channel metadata: `d` = channel id, `t` = its type
+//   kind 39000, the channel metadata: `d` = channel id, `name` = its name, `t` = its type
 //     (stream, forum, dm, workflow, system), an `archived` tag once it is
 //     archived, and for a DM one `p` tag per participant.
 // Only events signed by the relay's own key (its NIP-11 `self`) are trusted,
@@ -57,12 +57,13 @@ export function memberships(events, relayKey, member) {
   return ids;
 }
 
-/** Channel id -> { type, members, archived }, from relay-signed metadata. */
+/** Channel id -> { type, members, archived, public, name }, from relay-signed metadata (`name`: its `name` tag, or ""). */
 export function channelInfo(events, relayKey) {
   const info = new Map();
   for (const [id, event] of latestByChannel(events, relayKey, KIND_GROUP_METADATA)) {
     info.set(id, {
       type: first(event, "t") ?? "stream",
+      name: first(event, "name") ?? "",
       members: people(event),
       archived: event.tags.some((t) => Array.isArray(t) && t[0] === "archived"),
       // Open to every member: Buzz marks an open channel ["public"], any other

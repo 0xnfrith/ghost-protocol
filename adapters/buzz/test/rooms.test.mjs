@@ -251,7 +251,7 @@ test("an untrusted DM partner needs a mention, by default and when another perso
   const reqs = relay.stats.reqs.length;
   const ch = await startChannel({ relayUrl: relay.url, key: agent, env: envFor("dm-trust", "*", trustPartner) });
   await waitFor(
-    () => relay.stats.reqs.slice(reqs).some((r) => r.subId.startsWith("buzz-channel-sub-") && r.filters[1]),
+    () => relay.stats.reqs.slice(reqs).some((r) => r.subId.startsWith("buzz-channel-sub-") && r.filters.some((f, i) => i > 0 && f.kinds?.includes(9) && !f["#p"])),
     { what: "the trusted DM filter" },
   );
   assert.deepEqual(relay.latestSubscription().direct, [D]);

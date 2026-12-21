@@ -1,5 +1,7 @@
 // The channel's durable state: a cursor, the ids it has already delivered,
-// and apart from them, the ids the sender allowlist refused.
+// apart from them the ids the sender allowlist refused, and for each thread
+// the last message the agent was shown there (its id and time), from which
+// the next delivery in that thread counts what the agent has not seen.
 //
 // The file holds event ids, timestamps and, for a refused event, the public
 // key the allowlist refused (its author's, or its workflow's owner's): never
@@ -10,6 +12,8 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { join } from "node:path";
 
 const MAX_SEEN = 5000;
+/** The most threads whose last seen message is kept; the ones seen longest ago go first. */
+export const MAX_THREADS = 1000;
 /** The most refused ids kept in all, and for any one author. */
 export const MAX_REFUSED = 1000;
 export const MAX_REFUSED_PER_AUTHOR = 20;
@@ -44,6 +48,7 @@ export class State {
     this.cursor = null; // { id: string|null, created_at: number }
     this.seen = new Map(); // id -> created_at
     this.refused = new Map(); // id -> [created_at, refused key], never a delivered id
+    this.threads = new Map(); // thread root id -> [created_at, id] of the last message the agent was shown there
   }
 
   load() {
@@ -70,6 +75,12 @@ export class State {
           if (Array.isArray(e) && HEX64.test(e[0]) && Number.isInteger(e[1]) && HEX64.test(e[2])) this.refused.set(e[0], [e[1], e[2]]);
         }
         this.pruneRefused();
+      }
+      if (Array.isArray(data.threads)) {
+        for (const e of data.threads) {
+          if (Array.isArray(e) && HEX64.test(e[0]) && Number.isInteger(e[1]) && HEX64.test(e[2])) this.threads.set(e[0], [e[1], e[2]]);
+        }
+        this.pruneThreads();
       }
     }
     if (!this.cursor) {
@@ -136,6 +147,33 @@ export class State {
     if (this.unsaved) this.save();
   }
 
+  /** The last message the agent was shown in `thread`, as { at, id }, or undefined. */
+  seenIn(thread) {
+    const point = this.threads.get(thread);
+    return point ? { at: point[0], id: point[1] } : undefined;
+  }
+
+  /**
+   * Notes that the agent was shown `event` in `thread` (a delivered message,
+   * the newest of what its delivery showed). A point never moves back. The
+   * next record() or save() writes it.
+   */
+  saw(thread, event) {
+    if (!HEX64.test(thread ?? "") || !HEX64.test(event?.id ?? "") || !Number.isInteger(event.created_at)) return;
+    const old = this.threads.get(thread);
+    if (old && (old[0] > event.created_at || (old[0] === event.created_at && old[1] >= event.id))) return;
+    this.threads.delete(thread); // a Map keeps insertion order: the newest seen goes last
+    this.threads.set(thread, [event.created_at, event.id]);
+    this.pruneThreads();
+  }
+
+  /** At most MAX_THREADS threads, the ones seen longest ago going first. */
+  pruneThreads() {
+    if (this.threads.size <= MAX_THREADS) return;
+    const oldestFirst = [...this.threads].sort((a, b) => a[1][0] - b[1][0]);
+    for (const [id] of oldestFirst.slice(0, this.threads.size - MAX_THREADS)) this.threads.delete(id);
+  }
+
   /** Records a delivered event and moves the cursor forward, never past now. */
   record(event) {
     this.seen.set(event.id, event.created_at);
@@ -194,7 +232,8 @@ export class State {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.${process.pid}.tmp`;
     const refused = [...this.refused].map(([id, [at, author]]) => [id, at, author]);
-    const body = JSON.stringify({ version: 1, cursor: this.cursor, seen: [...this.seen], refused });
+    const threads = [...this.threads].map(([id, [at, last]]) => [id, at, last]);
+    const body = JSON.stringify({ version: 1, cursor: this.cursor, seen: [...this.seen], refused, threads });
     writeFileSync(tmp, body, { mode: 0o600 });
     chmodSync(tmp, 0o600);
     renameSync(tmp, this.file);

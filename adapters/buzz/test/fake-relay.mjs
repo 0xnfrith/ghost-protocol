@@ -62,6 +62,10 @@ export async function startFakeRelay({
   const presence = new Map();
   const http = createServer((req, res) => {
     const routes = { "POST /query": queryHttp, "POST /events": eventsHttp, "PUT /upload": uploadHttp };
+    if (req.method === "GET" && String(req.url).startsWith("/media/")) {
+      mediaHttp(req, res);
+      return;
+    }
     const route = routes[`${req.method} ${req.url}`];
     if (route) {
       const chunks = [];
@@ -183,6 +187,36 @@ export async function startFakeRelay({
     res.end(JSON.stringify(ok ? { accepted: true, message: "" } : { accepted: false, message: "invalid: bad proof or signature" }));
     if (ok) relay.publish(event);
   };
+  // GET /media/<sha256>[.ext]: a stored file (relay.addMedia, or an upload), as Buzz serves one (BUD-01), to a
+  // request with a valid kind 24242 `t get` proof that has not expired; hooks.mediaStatus answers every one
+  // with that status instead. Recorded in stats.mediaGets (the proof's key and the x-auth-tag header).
+  const mediaHttp = (req, res) => {
+    const proof = (() => {
+      try {
+        return JSON.parse(Buffer.from(String(req.headers.authorization ?? "").replace(/^Nostr /, ""), "base64url").toString("utf8"));
+      } catch {
+        return null;
+      }
+    })();
+    const name = String(req.url).slice("/media/".length);
+    stats.mediaGets.push({ name, pubkey: proof?.pubkey, authTag: req.headers["x-auth-tag"] });
+    const ok = proof && proof.kind === 24242 && verifyEvent(proof) && tagOf(proof, "t") === "get" && Number(tagOf(proof, "expiration")) > Date.now() / 1000;
+    if (hooks.mediaStatus) {
+      res.writeHead(hooks.mediaStatus).end("test");
+      return;
+    }
+    if (!ok) {
+      res.writeHead(401).end("bad get proof");
+      return;
+    }
+    const file = media.get(name.slice(0, 64));
+    if (!file) {
+      res.writeHead(404).end("no such blob");
+      return;
+    }
+    res.writeHead(200, { "content-type": file.type, "content-length": String(file.data.length) });
+    res.end(file.data);
+  };
   // PUT /upload: a Blossom upload, kept in memory and described as Buzz describes one.
   const uploadHttp = (req, res, body) => {
     const proof = (() => {
@@ -199,6 +233,7 @@ export async function startFakeRelay({
       Number(tagOf(proof, "expiration")) > Date.now() / 1000 && req.headers["x-sha-256"] === hash;
     const type = String(req.headers["content-type"] ?? "application/octet-stream");
     stats.uploads.push({ sha256: hash, size: body.length, type, data: body, accepted: Boolean(ok), pubkey: proof?.pubkey });
+    if (ok) media.set(hash, { data: body, type });
     if (!ok) {
       res.writeHead(401).end("bad upload proof");
       return;
@@ -213,7 +248,8 @@ export async function startFakeRelay({
   const httpBase = `http://127.0.0.1:${http.address().port}`;
   const stored = [];
   const conns = new Set();
-  const stats = { connections: 0, auths: 0, reqs: [], handshakes: 0, rejected: 0, hung: 0, upgrades: [], events: [], authTags: [], httpQueries: [], httpEvents: [], uploads: [] };
+  const stats = { connections: 0, auths: 0, reqs: [], handshakes: 0, rejected: 0, hung: 0, upgrades: [], events: [], authTags: [], httpQueries: [], httpEvents: [], uploads: [], mediaGets: [] };
+  const media = new Map(); // sha256 -> { data, type }
   let refuse = false;
   // refuseEvents: a reason to refuse every client EVENT with; silentEvents:
   // never answer one; refuseAuth: refuse every login.
@@ -229,6 +265,7 @@ export async function startFakeRelay({
     scopedReads: false,
     refuseDeletions: false,
     holdNip11: false, // the NIP-11 document is not answered until releaseNip11()
+    mediaStatus: 0, // when set, every GET /media/ is answered with this HTTP status
     nip11: "ok", // or "fail": an HTTP 500
     presenceHttp: "ok", // or "fail" (an HTTP 500), or "forged" (signed by another key)
     httpAuthAdmits: null, // with handshake "nostr-auth": the keys whose NIP-98 upgrade is let in (null: any valid one)
@@ -421,16 +458,23 @@ export async function startFakeRelay({
       this.publish(finalizeEvent({ kind: 39002, created_at: nextTime(), content: "", tags }, signer));
     },
     /** Publishes a channel's metadata (kind 39000), signed by the relay unless `signer` is given. */
-    metadata(channel, { type = "stream", members = [], archived = false, visibility, signer = relaySecret } = {}) {
+    metadata(channel, { type = "stream", members = [], archived = false, visibility, name = "test room", signer = relaySecret } = {}) {
       const tags = [
         ["d", channel],
-        ["name", "test room"],
+        ["name", name],
         ["t", type],
         ...(visibility ? [[visibility]] : []),
         ...(archived ? [["archived"]] : []),
         ...members.map((m) => ["p", m]),
       ];
       this.publish(finalizeEvent({ kind: 39000, created_at: nextTime(), content: "", tags }, signer));
+    },
+    /** Stores a file as Blossom media and returns its URL (`<http base>/media/<sha256>.<ext>`) and sha256. */
+    addMedia(data, type = "application/octet-stream", ext = "bin") {
+      const buf = Buffer.from(data);
+      const hash = sha256(buf);
+      media.set(hash, { data: buf, type });
+      return { url: `${httpBase}/media/${hash}.${ext}`, sha256: hash, size: buf.length };
     },
     /** The relay's notice that `member` was added to (44100) or removed from (44101) `channel`. */
     notify(kind, channel, member) {
@@ -441,10 +485,15 @@ export async function startFakeRelay({
     latestSubscription() {
       const req = [...stats.reqs].reverse().find((r) => r.subId.startsWith("buzz-channel-sub-"));
       if (!req) return null;
+      // The DM filter is the chat filter without a `#p`; the canvas and note filters ask for other kinds.
+      const chat = (f) => Array.isArray(f?.kinds) && f.kinds.includes(9);
+      const direct = req.filters.slice(1).find((f) => chat(f) && !f["#p"]);
       return {
         subId: req.subId,
         mentions: [...(req.filters[0]?.["#h"] ?? [])].sort(),
-        direct: [...(req.filters[1]?.["#h"] ?? [])].sort(),
+        direct: [...(direct?.["#h"] ?? [])].sort(),
+        canvas: req.filters.find((f) => f?.kinds?.includes(40100)) ?? null,
+        notes: req.filters.find((f) => f?.kinds?.includes(30023)) ?? null,
       };
     },
     async close() {

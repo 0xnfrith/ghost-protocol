@@ -40,7 +40,7 @@ test("delivered ids survive a restart; the file holds ids, times and refused aut
   assert.ok(again.has("a".padEnd(64, "0")) && again.has("b".padEnd(64, "0")));
   const text = readFileSync(f, "utf8");
   assert.ok(!text.includes("secret words"));
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ["cursor", "refused", "seen", "version"]);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ["cursor", "refused", "seen", "threads", "version"]);
   assert.equal(statSync(f).mode & 0o777, 0o600);
   assert.equal(statSync(join(f, "..")).mode & 0o777, 0o700);
 });

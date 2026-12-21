@@ -43,8 +43,17 @@
 import { finalizeEvent, verifyEvent } from "nostr-tools/pure";
 import { describeRefusal, isRefusal, needsNostrHttpAuth, RelaySocket } from "./socket.mjs";
 import { channelInfo, directPartners, KIND_GROUP_MEMBERS, KIND_GROUP_METADATA, memberships, roomsFor } from "./rooms.mjs";
+import { npubEncode } from "nostr-tools/nip19";
+import { attachmentsOf, contentMentions, KIND_PROFILE, mentionsOf, OVERLAY_KINDS, overlaysFor, profileNames } from "./extras.mjs";
+import { fetchMedia, MediaError } from "./media.mjs";
 
 export const KIND_MESSAGE = 9;
+/** A channel's shared canvas: each revision is a whole new event in the channel. */
+export const KIND_CANVAS = 40100;
+/** A shared note (NIP-23 long-form): community-wide, named by its `d` tag, the newest of each author and name wins. */
+export const KIND_NOTE = 30023;
+/** The most characters of a canvas or note a delivery carries. */
+export const CHANGE_MAX_CHARS = 8000;
 const KIND_AUTH = 22242;
 export const CATCHUP_LIMIT = 500;
 const ROOM_QUERY_LIMIT = 1000;
@@ -54,8 +63,13 @@ const AUTH_WAIT_MS = 2000;
 const QUERY_TIMEOUT_MS = 15_000;
 const THREAD_QUERY_LIMIT = 200;
 const THREAD_QUERY_TIMEOUT_MS = 5000;
+const OVERLAY_QUERY_LIMIT = 1000;
+const NAMES_MAX = 200;
+const NAMES_TTL_MS = 10 * 60_000;
+const NAMES_CACHE_MAX = 2000;
 const CONTEXT_MAX_ENTRIES = 20;
 const CONTEXT_MAX_CHARS = 8000;
+const CONTEXT_MAX_ANCESTORS = 10;
 const PARENT_MAX_CHARS = 300;
 const REFRESH_DEBOUNCE_MS = 300;
 const PREFIX = "buzz-channel";
@@ -133,15 +147,15 @@ function threadRef(event) {
   return reply ? { root: root ?? reply, parent: reply } : undefined;
 }
 
-/** Why an event is not a well-formed channel message, or null when it is one. */
-function shapeReason(event, now) {
+/** Why an event is not a well-formed channel message (or, with `kinds`, an event of one of those kinds), or null when it is one. */
+function shapeReason(event, now, kinds = [KIND_MESSAGE]) {
   if (!event || typeof event !== "object") return "malformed";
   if (typeof event.id !== "string" || !HEX64.test(event.id)) return "malformed id";
   if (typeof event.pubkey !== "string" || !HEX64.test(event.pubkey)) return "malformed author";
   if (typeof event.content !== "string" || !Array.isArray(event.tags)) return "malformed";
   const at = event.created_at;
   if (!Number.isSafeInteger(at) || at <= 0 || at > now + MAX_FUTURE_SECONDS) return "bad timestamp";
-  if (event.kind !== KIND_MESSAGE) return "kind";
+  if (!kinds.includes(event.kind)) return "kind";
   return null;
 }
 
@@ -255,6 +269,54 @@ export function rejectReason(
 }
 
 /**
+ * Why a canvas or note change must not be delivered, or null when it may be.
+ * A change is delivered when it concerns the agent: `mode` ("mentions" or
+ * "all", for its kind) is "all", or it mentions the watched identity, in a
+ * `p` tag or as a `nostr:npub1…` link in its text (`watchNpub`). A canvas
+ * (KIND_CANVAS) belongs to exactly one of `channels`; a note (KIND_NOTE) is
+ * community-wide, names itself with a `d` tag, and has no channel. Neither
+ * is delivered when the agent wrote it, when its signature is bad, or when
+ * the sender allowlist refuses its author.
+ */
+export function changeRejectReason(event, { channels, watchPubkey, watchNpub, ownPubkey, mode, allows = () => true, now = Math.floor(Date.now() / 1000) }) {
+  const shape = shapeReason(event, now, [KIND_CANVAS, KIND_NOTE]);
+  if (shape) return shape;
+  if (event.pubkey === watchPubkey || event.pubkey === ownPubkey) return "own message";
+  if (mode !== "all" && mode !== "mentions") return "changes of this kind are off";
+  if (event.kind === KIND_CANVAS) {
+    if (new Set(tagValues(event, "h")).size !== 1) return "not exactly one channel";
+    if (!channelOf(event, channels)) return "channel not allowlisted";
+  } else if (!tagValues(event, "d")[0]) return "a note without a name";
+  const mentioned = tagValues(event, "p").includes(watchPubkey) || contentMentions(event.content, watchNpub);
+  if (mode !== "all" && !mentioned) return "no mention";
+  if (!signed(event)) return "bad signature";
+  if (!allows(event.pubkey)) return `not on the sender allowlist (author ${event.pubkey})`;
+  return null;
+}
+
+/**
+ * The newest revision of each canvas (one per channel) and each note (one per
+ * author and name) among `events`, and every other event as it is, in their
+ * order: a catch-up that missed five revisions of a canvas delivers the one
+ * that stands.
+ */
+export function latestRevisions(events) {
+  const keyOf = (e) =>
+    e?.kind === KIND_CANVAS ? `c:${tagValues(e, "h")[0]}` : e?.kind === KIND_NOTE ? `n:${e.pubkey}:${tagValues(e, "d")[0]}` : undefined;
+  const newest = new Map();
+  for (const e of events) {
+    const key = keyOf(e);
+    if (key === undefined || !Array.isArray(e.tags)) continue;
+    const seen = newest.get(key);
+    if (!seen || byTime(seen, e) < 0) newest.set(key, e);
+  }
+  return events.filter((e) => {
+    const key = Array.isArray(e?.tags) ? keyOf(e) : undefined;
+    return key === undefined || newest.get(key) === e;
+  });
+}
+
+/**
  * Why a correctly signed event is not delivered: the sender allowlist. It
  * names the author, and the workflow owner too when the owner is whom the
  * allowlist judged (see senderOf).
@@ -263,24 +325,48 @@ const notAllowedReason = (event, { owner }) =>
   `not on the sender allowlist (author ${event.pubkey}${owner === undefined ? "" : `, workflow owner ${owner}`})`;
 
 /**
- * The thread context of `delivered`, a message in `thread` in `channel`:
- * the thread's messages since the agent's own last one there (`agents` are
- * its keys; a workflow message owned by one of them is its own too), or since
- * the thread root when it never posted, oldest first,
- * without `delivered` itself and nothing newer than it. Every event is
+ * The thread context of `delivered`, a message in `thread` in `channel`, read
+ * from `events`: the thread's messages (kind 9) and the events that changed
+ * them (reactions, edits, deletions: OVERLAY_KINDS, src/extras.mjs), in any
+ * order. It holds the thread's messages since the agent's own last one there
+ * (`agents` are its keys; a workflow message owned by one of them is its own
+ * too), or since the thread root when it never posted, oldest first,
+ * without `delivered` itself and nothing newer than it. Every message is
  * checked like a delivered one: a well-formed, correctly signed kind 9 in
- * exactly this channel, and the root or a reply in this thread. Only the
- * newest CONTEXT_MAX_ENTRIES entries and CONTEXT_MAX_CHARS characters of
- * text are kept; `omitted` counts the older ones left out. `full` says the
- * relay's page was full, so when neither the agent's message nor the root is
- * in it, older ones may be missing too (`partial`). Senders the sender
- * allowlist rejects are kept, with `allowlisted: false`. The sender of a
- * workflow message from the relay is judged as for a delivered one (see
- * senderOf): by its owner, if it names `watchPubkey`, and `workflowOwner`
- * then says so. When `delivered` sits in a subthread (parentOf), `parent` is
- * the message it sits under, as an entry whose text is cut to
- * PARENT_MAX_CHARS, if that message is among the events (checked the same
- * way, whether or not it is in the window); otherwise there is no `parent`.
+ * exactly this channel, and the root or a reply in this thread.
+ *
+ * - Edits and deletions: a message shows its author's latest edit (`edited`);
+ *   one its author deleted is left out and counted (`deleted`).
+ * - Each entry carries the message it replies to (`replyTo`: the root for a
+ *   direct reply) and its `depth` below the root (1 for a direct reply),
+ *   when its chain up to the root is among the events; its reactions, files
+ *   and the other people it mentions; and its author's display name from
+ *   `names` (pubkey -> name), when known.
+ * - Only the newest CONTEXT_MAX_ENTRIES entries and CONTEXT_MAX_CHARS
+ *   characters are kept, the text and what an entry carries besides it
+ *   (entryCost) together, after the levels above `delivered` take theirs;
+ *   `omitted` counts the older ones left out. `full` says the relay's page
+ *   was full, so when neither the agent's message nor the root is in it,
+ *   older ones may be missing too (`partial`).
+ * - Senders the sender allowlist rejects are kept, with `allowlisted:
+ *   false`. The sender of a workflow message from the relay is judged as for
+ *   a delivered one (see senderOf): by its owner, if it names `watchPubkey`,
+ *   and `workflowOwner` then says so.
+ * - When `delivered` sits in a subthread (parentOf), `parent` is the message
+ *   it sits under, cut to PARENT_MAX_CHARS, if that message is among the
+ *   events, whether or not it is in the window. `ancestors` are the levels
+ *   above that one up to the root, root first, each cut the same way, less
+ *   those already among the entries: at most CONTEXT_MAX_ANCESTORS, the
+ *   nearest kept. `levelsOmitted` counts the levels left out, and
+ *   `levelsMissing` says a level was not among the events at all, so there
+ *   may be more.
+ * - `unseen` counts the thread's messages before `delivered` that the agent
+ *   has not seen: those after the later of `seen` (the last message it was
+ *   shown in this thread, {at, id}, from an earlier delivery) and its own
+ *   last post there; every one before `delivered` when it has neither.
+ *   `unseenPartial` says the count is a lower bound, as for `partial`.
+ * - `overlay` is what happened to `delivered` itself: its reactions, its
+ *   latest edit, and whether its author deleted it.
  */
 export function threadContext(
   events,
@@ -293,59 +379,169 @@ export function threadContext(
     relayKey = null,
     allows = () => true,
     full = false,
+    names = new Map(),
+    seen = undefined,
     now = Math.floor(Date.now() / 1000),
   },
 ) {
-  const seen = new Set([delivered.id]);
+  const ids = new Set([delivered.id]);
   const inThread = [];
   for (const event of events) {
-    if (shapeReason(event, now) || seen.has(event.id)) continue;
+    if (shapeReason(event, now) || ids.has(event.id)) continue;
     const hs = new Set(tagValues(event, "h"));
     if (hs.size !== 1 || !hs.has(channel)) continue;
     if (event.id !== thread && threadOf(event) !== thread) continue;
     if (event.created_at > delivered.created_at || !signed(event)) continue;
-    seen.add(event.id);
+    ids.add(event.id);
     inThread.push(event);
   }
   inThread.sort(byTime);
+  const overlays = overlaysFor([...inThread, delivered], events, { channel });
+  const deleted = inThread.filter((e) => overlays.get(e.id).deleted).length;
+  // The thread as it stands: deleted messages out, each other one at its latest edit.
+  const standing = inThread
+    .filter((e) => !overlays.get(e.id).deleted)
+    .map((e) => {
+      const edit = overlays.get(e.id).edit;
+      return edit ? { ...e, content: edit.content, edited: true } : e;
+    });
+  const byId = new Map(standing.map((e) => [e.id, e]));
+  const replyTo = (e) => threadRef(e)?.parent;
+  const depths = new Map([[thread, 0]]);
+  const depthOf = (e) => {
+    const chain = [];
+    let id = e.id;
+    let event = e;
+    while (!depths.has(id) && event && chain.length <= standing.length) {
+      chain.push(id);
+      id = replyTo(event);
+      event = id === undefined ? undefined : byId.get(id);
+    }
+    const base = depths.get(id);
+    chain.reverse().forEach((c, i) => depths.set(c, base === undefined ? undefined : base + i + 1));
+    return depths.get(e.id);
+  };
   const entryOf = (e, text) => {
     const sender = senderOf(e, { relayKey, watchPubkey });
+    const overlay = overlays.get(e.id);
+    const files = attachmentsOf(e);
+    const mentioned = mentionsOf(e, [e.pubkey]);
+    const to = e.id === thread ? undefined : replyTo(e);
+    const depth = depthOf(e);
     return {
       id: e.id,
       author: e.pubkey,
+      ...(names.has(e.pubkey) ? { authorName: names.get(e.pubkey) } : {}),
       createdAt: e.created_at,
       text,
       truncated: text.length < e.content.length,
       allowlisted: allows(sender.key) === true,
       ...(sender.owner === undefined ? {} : { workflowOwner: sender.owner }),
+      ...(to === undefined ? {} : { replyTo: to }),
+      ...(depth === undefined ? {} : { depth }),
+      ...(e.edited ? { edited: true } : {}),
+      mentions: mentioned.map((key) => ({ key, ...(names.has(key) ? { name: names.get(key) } : {}) })),
+      reactions: overlay.reactions.map((r) => ({ ...r, ...(names.has(r.by) ? { byName: names.get(r.by) } : {}) })),
+      moreReactions: overlay.moreReactions,
+      attachments: files.files,
+      moreAttachments: files.more,
     };
   };
-  const parentId = parentOf(delivered);
-  const parentEvent = parentId === undefined ? undefined : inThread.find((e) => e.id === parentId);
   const isOwn = (e) => {
     const { owner } = senderOf(e, { relayKey, watchPubkey });
     return agents.includes(e.pubkey) || (owner !== undefined && agents.includes(owner));
   };
-  const lastOwn = inThread.findLastIndex(isOwn);
-  const window = inThread.slice(lastOwn + 1);
+  const lastOwn = standing.findLastIndex(isOwn);
+  const window = standing.slice(lastOwn + 1);
+  const rootHere = standing.some((e) => e.id === thread) || inThread.some((e) => e.id === thread);
+
+  // The levels above `delivered`: its parent, then each one above, up to the root.
+  let budget = CONTEXT_MAX_CHARS;
+  const parentId = parentOf(delivered);
+  const parentEvent = parentId === undefined ? undefined : byId.get(parentId);
+  let parent;
+  if (parentEvent) {
+    parent = entryOf(parentEvent, parentEvent.content.slice(0, PARENT_MAX_CHARS));
+    budget -= entryCost(parent);
+  }
+  const above = [];
+  let levelsMissing = false;
+  if (parentId !== undefined) {
+    let id = parentEvent ? replyTo(parentEvent) : undefined;
+    if (!parentEvent) levelsMissing = true;
+    while (id !== undefined && above.length <= standing.length) {
+      const event = byId.get(id);
+      if (!event) {
+        levelsMissing = true;
+        break;
+      }
+      above.push(event);
+      if (id === thread) break;
+      id = replyTo(event);
+    }
+    if (id === undefined && above.length > 0 && above[above.length - 1].id !== thread) levelsMissing = true;
+  }
+
+  // The levels above the parent, nearest first, take their room before the entries.
+  const reserved = [];
+  let levelsOmitted = 0;
+  for (let i = 0; i < above.length; i++) {
+    const entry = entryOf(above[i], above[i].content.slice(0, PARENT_MAX_CHARS));
+    if (reserved.length >= CONTEXT_MAX_ANCESTORS || entryCost(entry) > budget) {
+      levelsOmitted = above.length - i;
+      break;
+    }
+    budget -= entryCost(entry);
+    reserved.push(entry);
+  }
+
   const entries = [];
   let chars = 0;
   for (let i = window.length - 1; i >= 0 && entries.length < CONTEXT_MAX_ENTRIES; i--) {
     const e = window[i];
-    const room = CONTEXT_MAX_CHARS - chars;
+    const room = budget - chars;
+    const whole = entryOf(e, e.content);
     // Only the newest entry is ever cut short; an older one that does not fit ends the list.
-    if (room <= 0 || (entries.length > 0 && e.content.length > room)) break;
-    const text = e.content.slice(0, room);
-    chars += text.length;
-    entries.unshift(entryOf(e, text));
+    if (room <= 0 || (entries.length > 0 && entryCost(whole) > room)) break;
+    const entry = entries.length > 0 ? whole : entryOf(e, e.content.slice(0, Math.max(0, room - (entryCost(whole) - whole.text.length))));
+    chars += entryCost(entry);
+    entries.unshift(entry);
   }
+  // The levels the entries already show are not repeated; the rest go root first.
+  const listed = new Set(entries.map((e) => e.id));
+  const ancestors = reserved.filter((e) => !listed.has(e.id)).reverse();
+
+  // What the agent has not seen: the messages after its last seen point (an earlier delivery's, or its own post).
+  const seenAt = (e) => seen !== undefined && byTime(e, { created_at: seen.at, id: seen.id }) <= 0;
+  const lastSeen = Math.max(lastOwn, standing.findLastIndex(seenAt));
+  const unseen = standing.length - (lastSeen + 1);
   return {
     since: lastOwn >= 0 ? "agent_reply" : "thread_root",
     entries,
     omitted: window.length - entries.length,
-    partial: full && lastOwn < 0 && !inThread.some((e) => e.id === thread),
-    ...(parentEvent ? { parent: entryOf(parentEvent, parentEvent.content.slice(0, PARENT_MAX_CHARS)) } : {}),
+    partial: full && lastOwn < 0 && !rootHere,
+    unseen,
+    unseenPartial: full && lastSeen < 0 && !rootHere,
+    deleted,
+    ...(parent ? { parent } : {}),
+    ancestors,
+    levelsOmitted,
+    levelsMissing,
+    overlay: overlays.get(delivered.id),
   };
+}
+
+/**
+ * What an entry of the thread context costs against CONTEXT_MAX_CHARS: its
+ * text, and the names, reactions, files and mentions it carries besides it,
+ * at their printed length less the fixed markup.
+ */
+export function entryCost(entry) {
+  let cost = entry.text.length + (entry.authorName?.length ?? 0);
+  for (const r of entry.reactions ?? []) cost += r.emoji.length + 64 + (r.byName?.length ?? 0);
+  for (const f of entry.attachments ?? []) cost += f.name.length + f.type.length + f.url.length;
+  for (const m of entry.mentions ?? []) cost += 64 + (m.name?.length ?? 0);
+  return cost;
 }
 
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -377,6 +573,9 @@ export class RelayListener {
    * @param {number} [o.liveTimeoutMs] how long an open connection may take to log in and catch up
    * @param {() => void} [o.onLive] called when a connection has logged in and subscribed
    * @param {() => void} [o.onLost] called when a connection is given up (lost or stopped)
+   * @param {{dir: string, maxBytes: number}|null} [o.media] where a delivered message's files are fetched to; none when absent
+   * @param {"mentions"|"all"|"off"} [o.canvasChanges] which canvas changes are delivered ("mentions" when absent)
+   * @param {"mentions"|"all"|"off"} [o.noteChanges] which note changes are delivered ("mentions" when absent)
    */
   constructor(o) {
     this.url = o.relayUrl;
@@ -394,7 +593,13 @@ export class RelayListener {
       o.log("BUZZ_DM_MESSAGES=all has no effect without BUZZ_TRUSTED_PUBKEYS; DMs deliver mentions only");
     }
     this.watchPubkey = o.watchPubkey;
+    this.watchNpub = npubEncode(o.watchPubkey);
     this.ownPubkey = o.ownPubkey;
+    this.media = o.media ?? null;
+    this.canvasChanges = o.canvasChanges ?? "mentions";
+    this.noteChanges = o.noteChanges ?? "mentions";
+    this.names = new Map(); // pubkey -> { name, at }: display names read lately
+    this.channelNames = new Map(); // channel id -> { name, at }, for channels whose metadata is not read with the rooms
     this.allows = o.allows ?? (() => true);
     this.allowsSettled = o.allowsSettled ?? (() => true);
     this.state = o.state;
@@ -820,6 +1025,11 @@ export class RelayListener {
     const filters = [{ ...base, "#h": this.channels, "#p": [this.watchPubkey] }];
     const dms = [...this.partners.keys()];
     if (dms.length) filters.push({ ...base, "#h": dms });
+    // Canvas changes: a canvas names nobody in its tags, so every revision in the rooms is read and judged here.
+    if (this.canvasChanges !== "off") filters.push({ ...base, kinds: [KIND_CANVAS], "#h": this.channels });
+    // Notes are community-wide: with "mentions", only those that tag the watched identity.
+    if (this.noteChanges === "all") filters.push({ ...base, kinds: [KIND_NOTE] });
+    else if (this.noteChanges === "mentions") filters.push({ ...base, kinds: [KIND_NOTE], "#p": [this.watchPubkey] });
     this.subId = `${PREFIX}-sub-${++this.seq}`;
     this.inCatchup = true;
     this.send(["REQ", this.subId, ...filters]);
@@ -859,35 +1069,143 @@ export class RelayListener {
       this.log(`catch-up returned the maximum of ${CATCHUP_LIMIT} messages; older missed messages are skipped`);
     }
     batch.sort(byTime);
+    const changes = batch.filter((e) => e?.kind === KIND_CANVAS || e?.kind === KIND_NOTE).length;
+    if (changes >= CATCHUP_LIMIT) this.log(`catch-up returned the maximum of ${CATCHUP_LIMIT} canvas or note changes; older ones are skipped`);
+    const kept = latestRevisions(batch);
+    if (kept.length < batch.length) this.log(`catch-up: ${batch.length - kept.length} older revision(s) of a canvas or note left out; the newest is delivered`);
     this.log(`caught up: ${batch.length} stored message(s) in the window`);
     this.synced = true;
     this.attempt = 0; // a full sync means the connection is healthy
-    this.enqueue(batch, true);
+    this.enqueue(kept, true);
   }
 
   /**
-   * The thread context of a message about to be delivered (see threadContext),
-   * read from the relay; undefined when the message is not in a thread. Never
-   * throws: when the relay cannot be read, it is `{ thread, unavailable: true }`
-   * and the message is delivered all the same.
+   * A one-shot read for a delivery's details: its events, or [] when the
+   * relay did not finish in time (the details then go without them).
    */
-  async readThreadContext(event, channel) {
+  async readSome(filters, what) {
+    const result = await this.query(filters, THREAD_QUERY_TIMEOUT_MS);
+    if (!result.complete) this.log(`${what} unavailable; delivering without them`);
+    return result.complete ? result.events : [];
+  }
+
+  /**
+   * Display names for `keys` (src/extras.mjs, profileNames), from their kind 0
+   * profiles: read from the relay once per NAMES_TTL_MS, at most NAMES_MAX at
+   * a time. Map(key -> name) of those that have one.
+   */
+  async namesFor(keys) {
+    const wanted = [...new Set(keys)].filter((k) => typeof k === "string" && HEX64.test(k)).slice(0, NAMES_MAX);
+    const fresh = (k) => {
+      const n = this.names.get(k);
+      return n !== undefined && Date.now() - n.at < NAMES_TTL_MS;
+    };
+    const missing = wanted.filter((k) => !fresh(k));
+    if (missing.length) {
+      const found = profileNames(await this.readSome([{ kinds: [KIND_PROFILE], authors: missing, limit: missing.length * 2 }], "display names"));
+      for (const k of missing) {
+        this.names.delete(k);
+        this.names.set(k, { name: found.get(k) ?? "", at: Date.now() });
+      }
+      while (this.names.size > NAMES_CACHE_MAX) this.names.delete(this.names.keys().next().value);
+    }
+    return new Map(wanted.map((k) => [k, this.names.get(k)?.name]).filter(([, n]) => n));
+  }
+
+  /**
+   * A channel's name: from the room details read with the rooms, else from
+   * its relay-signed metadata (kind 39000), read once per NAMES_TTL_MS. ""
+   * when unknown, or when the relay's key is not known (an unsigned name is
+   * not taken).
+   */
+  async channelName(channel) {
+    const known = this.info.get(channel)?.name;
+    if (known) return known;
+    const cached = this.channelNames.get(channel);
+    if (cached && Date.now() - cached.at < NAMES_TTL_MS) return cached.name;
+    if (!this.relayKey) return "";
+    const meta = await this.readSome([{ kinds: [KIND_GROUP_METADATA], "#d": [channel], limit: 5 }], "the channel's name");
+    const name = channelInfo(meta, this.relayKey).get(channel)?.name ?? "";
+    this.channelNames.set(channel, { name, at: Date.now() });
+    while (this.channelNames.size > NAMES_CACHE_MAX) this.channelNames.delete(this.channelNames.keys().next().value);
+    return name;
+  }
+
+  /**
+   * The thread of a message about to be delivered, read from the relay: its
+   * messages, the reactions, edits and deletions on them, and the levels
+   * above the message that the first read did not hold (a deep subthread
+   * whose middle is older than the page), read by id, a level at a time, up
+   * to CONTEXT_MAX_ANCESTORS. Returns { events, full }; throws when the
+   * messages themselves cannot be read.
+   */
+  async readThread(event, thread, channel) {
+    const base = { kinds: [KIND_MESSAGE], "#h": [channel] };
+    const result = await this.query(
+      [
+        { ...base, "#e": [thread], limit: THREAD_QUERY_LIMIT },
+        { ...base, ids: [thread] },
+      ],
+      THREAD_QUERY_TIMEOUT_MS,
+    );
+    if (!result.complete) throw new Error("incomplete");
+    const events = result.events.filter((e) => e && typeof e === "object");
+    const full = events.filter((e) => e.id !== thread).length >= THREAD_QUERY_LIMIT;
+    const byId = new Map(events.map((e) => [e.id, e]));
+    byId.set(event.id, event);
+    let id = parentOf(event);
+    for (let level = 0; id !== undefined && id !== thread && level < CONTEXT_MAX_ANCESTORS; level++) {
+      if (!byId.has(id)) {
+        const more = await this.readSome([{ ...base, ids: [id] }], "a level of the subthread");
+        const found = more.find((e) => e?.id === id);
+        if (!found) break;
+        events.push(found);
+        byId.set(id, found);
+      }
+      id = threadRef(byId.get(id))?.parent;
+    }
+    return { events, full };
+  }
+
+  /**
+   * Everything a delivery carries besides the message: its thread context
+   * (see threadContext; undefined when the message is not in a thread), the
+   * message's own reactions, latest edit and deletion (`overlay`), the
+   * display names of its author and of those it mentions, the channel's
+   * name, and its files, fetched when a media folder is set. Never throws:
+   * when the thread cannot be read, the context is `{ thread, unavailable:
+   * true }`; anything else that cannot be read is left out.
+   */
+  async readDetails(event, channel) {
     const thread = threadOf(event);
-    if (!thread) return undefined;
-    try {
-      const base = { kinds: [KIND_MESSAGE], "#h": [channel] };
-      const result = await this.query(
-        [
-          { ...base, "#e": [thread], limit: THREAD_QUERY_LIMIT },
-          { ...base, ids: [thread] },
-        ],
-        THREAD_QUERY_TIMEOUT_MS,
-      );
-      if (!result.complete) throw new Error("incomplete");
-      const replies = result.events.filter((e) => e?.id !== thread).length;
-      return {
+    let context;
+    let events = [];
+    let full = false;
+    if (thread) {
+      try {
+        ({ events, full } = await this.readThread(event, thread, channel));
+      } catch {
+        this.log(`thread context for ${event.id} unavailable; delivering without it`);
+        context = { thread, unavailable: true };
+      }
+    }
+    const messages = [event, ...events.filter((e) => e?.kind === KIND_MESSAGE && typeof e.id === "string" && HEX64.test(e.id))];
+    const ids = [...new Set(messages.map((e) => e.id))];
+    // Scoped to the channel, as Buzz serves channel content only to a read that names it.
+    const overlays = await this.readSome([{ kinds: OVERLAY_KINDS, "#h": [channel], "#e": ids, limit: OVERLAY_QUERY_LIMIT }], "reactions, edits and deletions");
+    const all = [...events, ...overlays];
+    const reacters = overlays.filter((e) => e?.kind === OVERLAY_KINDS[0] && HEX64.test(e?.pubkey ?? "")).map((e) => e.pubkey);
+    const names = await this.namesFor([
+      event.pubkey,
+      ...mentionsOf(event),
+      ...messages.flatMap((e) => (HEX64.test(e.pubkey ?? "") ? [e.pubkey, ...mentionsOf(e)] : [])),
+      ...reacters,
+    ]);
+    let overlay;
+    if (thread && !context) {
+      context = {
         thread,
-        ...threadContext(result.events, {
+        ...threadContext(all, {
           thread,
           channel,
           delivered: event,
@@ -895,13 +1213,39 @@ export class RelayListener {
           watchPubkey: this.watchPubkey,
           relayKey: this.relayKey,
           allows: this.allows,
-          full: replies >= THREAD_QUERY_LIMIT,
+          full,
+          names,
+          seen: this.state.seenIn?.(thread),
         }),
       };
-    } catch {
-      this.log(`thread context for ${event.id} unavailable; delivering without it`);
-      return { thread, unavailable: true };
+      overlay = context.overlay;
+    } else {
+      overlay = overlaysFor([event], overlays, { channel }).get(event.id);
     }
+    return { context, overlay, names, channelName: await this.channelName(channel), files: await this.filesOf(event) };
+  }
+
+  /**
+   * The files of a delivered message (src/extras.mjs, attachmentsOf), each
+   * with the local `path` it was fetched to, or a `note` that says why it
+   * was not (no media folder, too large, not the community's own...).
+   */
+  async filesOf(event) {
+    const { files, more } = attachmentsOf(event);
+    const out = [];
+    for (const file of files) {
+      if (!this.media) {
+        out.push({ ...file, note: "not fetched: the channel has no media folder; fetch it with media_get" });
+        continue;
+      }
+      try {
+        const got = await fetchMedia(file, { relayHttpUrl: this.httpUrl, secret: this.secret, authTag: this.authTag, dir: this.media.dir, maxBytes: this.media.maxBytes, fetchImpl: this.fetch });
+        out.push({ ...file, path: got.path, size: got.size, type: got.type || file.type });
+      } catch (err) {
+        out.push({ ...file, note: err instanceof MediaError ? err.message : "could not be fetched" });
+      }
+    }
+    return { files: out, more };
   }
 
   /**
@@ -932,6 +1276,10 @@ export class RelayListener {
             this.log(`skipped ${id}: refused before by the sender allowlist`);
             continue;
           }
+          if (event?.kind === KIND_CANVAS || event?.kind === KIND_NOTE) {
+            if (!(await this.deliverChange(event, id, catchUp))) return;
+            continue;
+          }
           const reason = rejectReason(event, {
             channels: this.channels,
             watchPubkey: this.watchPubkey,
@@ -954,15 +1302,21 @@ export class RelayListener {
             continue;
           }
           const channel = channelOf(event, this.channels);
-          const context = await this.readThreadContext(event, channel);
+          const details = await this.readDetails(event, channel);
+          if (details.overlay?.deleted) {
+            this.log(`skipped ${id}: its author deleted it`);
+            this.remember(event);
+            continue;
+          }
           let notification;
           try {
             notification = this.format(event, {
               catchUp,
               channel,
               dm: this.info.get(channel)?.type === "dm",
-              context,
+              context: details.context,
               workflowOwner: sender.owner,
+              details,
             });
           } catch {
             this.log(`skipped ${id}: could not be formatted`);
@@ -978,11 +1332,58 @@ export class RelayListener {
             this.onDeliveryError(err);
             return;
           }
+          // What the agent has now seen in this thread (a top-level message is its own thread's root).
+          this.state.saw?.(threadOf(event) ?? event.id, event);
           this.remember(event);
           this.log(`delivered ${id}${catchUp ? " (catch-up)" : ""}`);
         }
       })
       .catch(() => this.log("unexpected error while delivering; continuing"));
+  }
+
+  /**
+   * Delivers one canvas or note change (see changeRejectReason), with its
+   * author's and channel's names. False when the session can no longer be
+   * written to, which stops the queue.
+   */
+  async deliverChange(event, id, catchUp) {
+    const canvas = event.kind === KIND_CANVAS;
+    const reason = changeRejectReason(event, {
+      channels: this.channels,
+      watchPubkey: this.watchPubkey,
+      watchNpub: this.watchNpub,
+      ownPubkey: this.ownPubkey,
+      mode: canvas ? this.canvasChanges : this.noteChanges,
+      allows: this.allows,
+    });
+    if (reason) {
+      this.log(`skipped ${id}: ${reason}`);
+      return true;
+    }
+    const channel = canvas ? channelOf(event, this.channels) : undefined;
+    const names = await this.namesFor([event.pubkey]);
+    let notification;
+    try {
+      notification = this.format(event, {
+        catchUp,
+        channel,
+        change: canvas ? "canvas" : "note",
+        details: { names, channelName: channel ? await this.channelName(channel) : "" },
+      });
+    } catch {
+      this.log(`skipped ${id}: could not be formatted`);
+      this.remember(event);
+      return true;
+    }
+    try {
+      await this.deliver(notification, { public: false });
+    } catch (err) {
+      this.onDeliveryError(err);
+      return false;
+    }
+    this.remember(event);
+    this.log(`delivered ${id} (a ${canvas ? "canvas" : "note"} change${catchUp ? ", catch-up" : ""})`);
+    return true;
   }
 
   remember(event) {

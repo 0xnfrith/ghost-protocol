@@ -57,7 +57,8 @@ import { acquireLock } from "./lock.mjs";
 import { createLog } from "./log.mjs";
 import { channelInfo, directPartners, KIND_GROUP_METADATA } from "./rooms.mjs";
 import { ACTIONS, applyChange, keyArg, listText as sendersListText, notice, readDoc, REFUSALS, saidRefusal, writeDoc } from "./senders.mjs";
-import { parentOf, RelayListener, threadOf } from "./relay.mjs";
+import { RelayListener } from "./relay.mjs";
+import { join } from "node:path";
 import { parseAdvice } from "./session.mjs";
 import { State, stateFileFor } from "./state.mjs";
 import {
@@ -74,7 +75,7 @@ import {
 } from "./status.mjs";
 import { instructionsFor, skillHandlers } from "./channel-skills.mjs";
 import { AGENT_STATUS_TOOL, SENDERS_TOOL, STATUS_TOOL, TOOLS } from "./channel-tools.mjs";
-import { INSTRUCTIONS, isoTime, threadBlock } from "./notify.mjs";
+import { changeNotification, INSTRUCTIONS, messageNotification } from "./notify.mjs";
 import { channelSetting, indexFileFor, labelSetting, messageLink, TaskIndex } from "./task-index.mjs";
 import {
   formsLine,
@@ -613,6 +614,18 @@ mcp.setRequestHandler(CallToolRequestSchema, async (request) => {
   return taskTool(name, args);
 });
 
+/**
+ * Where a delivered message's files are fetched to (BUZZ_MEDIA_DIR): that
+ * folder; none for "off"; and when unset, the channel's state folder, except
+ * in a key service, whose folders the session's user cannot read: there the
+ * agent fetches a file itself, with the Buzz MCP server's media_get.
+ */
+function mediaSetting() {
+  const dir = config.mediaDir;
+  if (dir?.toLowerCase() === "off" || (dir === undefined && keyService)) return null;
+  return { dir: dir ?? join(config.stateDir, "media"), maxBytes: config.mediaMaxBytes };
+}
+
 const listener = new RelayListener({
   ...config,
   secret,
@@ -620,29 +633,12 @@ const listener = new RelayListener({
   log,
   allows: (pubkey) => allowlist.allows(pubkey),
   allowsSettled: () => allowlist.settled(),
+  media: mediaSetting(),
   // Every attribute is either from the allowlist or checked by rejectReason
-  // (hex ids and keys, a sane timestamp); a value that fails a check is left out.
-  format: (event, { catchUp, channel, dm, context, workflowOwner }) => {
-    const thread = threadOf(event);
-    const parent = parentOf(event);
-    return {
-      method: "notifications/claude/channel",
-      params: {
-        content: event.content + threadBlock(context),
-        meta: {
-          channel_id: channel,
-          event_id: event.id,
-          author: event.pubkey,
-          ...(workflowOwner ? { workflow_owner: workflowOwner } : {}),
-          sent_at: isoTime(event.created_at),
-          ...(dm ? { dm: "true" } : {}),
-          ...(thread ? { thread_id: thread } : {}),
-          ...(parent ? { parent_id: parent } : {}),
-          ...(catchUp ? { catch_up: "true" } : {}),
-        },
-      },
-    };
-  },
+  // (hex ids and keys, a sane timestamp), or a name cut to one safe line
+  // (src/extras.mjs, attributeLabel); a value that fails a check is left out.
+  format: (event, info) =>
+    info.change ? changeNotification(event, info) : messageNotification(event, { ...info, watchPubkey: config.watchPubkey }),
   // The status line learns only the delivered message's root id, and whether
   // its room is a public channel (only there may the line show that id).
   deliver: (notification, room) => {
