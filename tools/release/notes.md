@@ -1,3 +1,3 @@
-# v0.23.27
+# v0.23.28
 
-- Every tool of buzz-channel and gp-profile has a served three-part skill, and a Tools manifest lists them
+- gp-github-review: a signer named outright beats the default key file, and the tests never read the box's own key
