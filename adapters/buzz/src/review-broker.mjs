@@ -14,16 +14,20 @@
 // COMMENT is refused here. The Authorization is `Nostr <base64 event>`, a
 // NIP-98 event of kind 27235 with exactly the tags u (the exact address),
 // method (POST), payload (the sha256 of the exact body bytes) and a random
-// nonce. It is signed by:
-//   - the agent's key file, on a box where the agent holds its own key file (GP_KEY_FILE, else
-//     /data/.gp/agent.key when it is there), as gp-github-token signs its
-//     /github/token asks: nip98.mjs, GHOST Protocol's own NIP-98 signer;
-//   - else the key service's git.sock (--socket <folder>, GP_KEY_SOCKET, or
-//     the one key service on this machine with a git.sock; a --socket folder
-//     with no git.sock leaves the key file to sign), whose
-//     review-broker op (git-auth.mjs) signs for the broker's review endpoint at
-//     the address setup pinned, and for nothing else. The two addresses must
-//     be the same, or nothing is sent.
+// nonce. It is signed by the first of these that is there, a signer named
+// outright before one found by default:
+//   1. the key service's git.sock in the --socket <folder> (a --socket folder
+//      with no git.sock, a GitHub slot's, names no signer);
+//   2. the key file GP_KEY_FILE names;
+//   3. the key service's git.sock in the GP_KEY_SOCKET folder;
+//   4. the default key file, <GP_DATA or /data>/.gp/agent.key, when this
+//      process can read it (the box where the agent holds its own key file);
+//   5. the one key service on this machine with a git.sock.
+// A key file signs as gp-github-token signs its /github/token asks:
+// nip98.mjs, GHOST Protocol's own NIP-98 signer. A key service's git.sock
+// signs with its review-broker op (git-auth.mjs), for the broker's review
+// endpoint at the address setup pinned, and for nothing else. The two
+// addresses must be the same, or nothing is sent.
 //
 // THE ANSWER. Nothing is ever retried: a review may have been posted.
 //   - {"ok":true,"posted":true,"review_id",...}: posted; exit 0.
@@ -52,7 +56,8 @@ import { join } from "node:path";
 export const REVIEW_PATH = "/github/review";
 /** The broker posts these; COMMENT is not one. */
 export const BROKER_EVENTS = new Set(["APPROVE", "REQUEST_CHANGES"]);
-export const DEFAULT_KEY_FILE = "/data/.gp/agent.key";
+/** The agent's own key file where it holds one: in its data folder (GP_DATA, else /data), as docker/gp/layout.mjs lays it out. */
+export const defaultKeyFileOf = (env) => join(env.GP_DATA || "/data", ".gp", "agent.key");
 export const GIT_SOCKET = "git.sock";
 /** The request's body: the broker takes at most this many bytes. */
 export const MAX_REQUEST = 128 * 1024;
@@ -113,9 +118,15 @@ function readable(path) {
   }
 }
 
+/** The GP_KEY_SOCKET folder when it holds a git.sock; else null. */
+function namedKeyService(env) {
+  return env.GP_KEY_SOCKET && isSocket(join(env.GP_KEY_SOCKET, GIT_SOCKET)) ? env.GP_KEY_SOCKET : null;
+}
+
 /** The key service's folder whose git.sock signs: GP_KEY_SOCKET when it holds a git.sock, else the one key service here that has one; else null. */
 export function keyServiceFolder(env, run = "/run/ghost-protocol-key") {
-  if (env.GP_KEY_SOCKET && isSocket(join(env.GP_KEY_SOCKET, GIT_SOCKET))) return env.GP_KEY_SOCKET;
+  const named = namedKeyService(env);
+  if (named) return named;
   let found = [];
   try {
     found = readdirSync(run).filter((n) => isSocket(join(run, n, GIT_SOCKET)));
@@ -126,15 +137,18 @@ export function keyServiceFolder(env, run = "/run/ghost-protocol-key") {
 }
 
 /**
- * How the request is signed: { keyFile } or { folder }, or { error }. --socket
- * names the key service when that folder has a git.sock (a reviewer may pass
- * --socket for its GitHub slot on a box that signs with its key file, and
- * that folder has none); else the key file, when GP_KEY_FILE names one or the
- * default one is there and readable; else the key service found on this machine.
+ * How the request is signed: { keyFile } or { folder }, or { error }, in the
+ * header's order, a signer named outright before one found by default:
+ * --socket when that folder has a git.sock (a reviewer may pass --socket for
+ * its GitHub slot on a box that signs with its key file, and that folder has
+ * none); GP_KEY_FILE; GP_KEY_SOCKET when it has a git.sock; the default key
+ * file when it is readable; the one key service found on this machine.
  */
-export function chooseSigner(given, env, { run, defaultKeyFile = DEFAULT_KEY_FILE } = {}) {
+export function chooseSigner(given, env, { run, defaultKeyFile = defaultKeyFileOf(env) } = {}) {
   if (given && isSocket(join(given, GIT_SOCKET))) return { folder: given };
   if (env.GP_KEY_FILE) return { keyFile: env.GP_KEY_FILE };
+  const named = namedKeyService(env);
+  if (named) return { folder: named };
   if (readable(defaultKeyFile)) return { keyFile: defaultKeyFile };
   const folder = keyServiceFolder(env, run);
   if (folder) return { folder };

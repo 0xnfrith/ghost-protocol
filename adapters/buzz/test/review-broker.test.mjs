@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { verifyEvent } from "nostr-tools/pure";
 import { answer, relayGitOrigin, brokerSign } from "../src/git-auth.mjs";
-import { chooseSigner, keyServiceFolder, brokerReviewUrl } from "../src/review-broker.mjs";
+import { chooseSigner, defaultKeyFileOf, keyServiceFolder, brokerReviewUrl } from "../src/review-broker.mjs";
 import { ADAPTER, identity } from "./helpers.mjs";
 
 const CLIENT = join(ADAPTER, "..", "..", "tools", "github-review", "gp-github-review");
@@ -26,6 +26,17 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 const KEY_FILE = join(dir, "agent.key");
 writeFileSync(KEY_FILE, `${agent.hex}\n`, { mode: 0o600 });
 const SHA = "a".repeat(40);
+// The data folders the client is run with (GP_DATA), so its default key file is never the one of the box the test
+// runs on: an empty one, and one whose .gp/agent.key is another key than the agent's, as a box's own key would be.
+const NO_DATA = join(dir, "data-empty");
+mkdirSync(NO_DATA);
+function dataWithKey(name, hex) {
+  const data = join(dir, name);
+  mkdirSync(join(data, ".gp"), { recursive: true });
+  writeFileSync(join(data, ".gp", "agent.key"), `${hex}\n`, { mode: 0o600 });
+  return data;
+}
+const BOX_DATA = dataWithKey("data-box", identity().hex);
 
 // ---------------------------------------------------------------- the stand-in the broker
 
@@ -134,10 +145,11 @@ async function keyService(label, pinned) {
 }
 
 // Run with spawn, never spawnSync: the stand-ins answer from this process's event loop.
-// The child's environment is built here: nothing of this process's is passed on.
+// The child's environment is built here: nothing of this process's is passed on, and its data folder is an empty one
+// of the test's own unless a test names another, so no key file of the box's is ever read.
 function client(args, env = {}, input = "") {
   return new Promise((done) => {
-    const child = spawn(process.execPath, [CLIENT, ...args], { env: { PATH: process.env.PATH, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [CLIENT, ...args], { env: { PATH: process.env.PATH, GP_DATA: NO_DATA, ...env }, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (c) => (stdout += c));
@@ -248,7 +260,7 @@ test("brokerSign builds the four tags and nothing else", () => {
 
 // ---------------------------------------------------------------- which key signs
 
-test("the signer: --socket names the key service when it has a git.sock; else the key file; else the one key service with a git.sock", async () => {
+test("the signer: --socket names the key service when it has a git.sock; else GP_KEY_FILE; else GP_KEY_SOCKET; else the default key file; else the one key service with a git.sock", async () => {
   const none = join(dir, "no-such-key");
   const withGit = await keyService("ks-signer", PINNED);
   assert.deepEqual(chooseSigner(withGit.folder, { GP_KEY_FILE: KEY_FILE }, { defaultKeyFile: none }), { folder: withGit.folder });
@@ -264,16 +276,33 @@ test("the signer: --socket names the key service when it has a git.sock; else th
   assert.deepEqual(chooseSigner(null, { GP_KEY_SOCKET: withGit.folder }, { defaultKeyFile: none, run: join(dir, "empty-run") }), { folder: withGit.folder });
   // GP_KEY_SOCKET naming a folder with no git.sock is not used: the refusal says there is no key to sign with, never a bare ENOENT.
   assert.match(chooseSigner(null, { GP_KEY_SOCKET: noGit }, { defaultKeyFile: none, run: join(dir, "empty-run") }).error, /no relay key to sign with/);
-  // A default key file this process cannot read leaves the key service to sign (as root, every file reads, so this half is skipped).
-  const locked = join(dir, "locked.key");
-  writeFileSync(locked, `${agent.hex}\n`, { mode: 0o000 });
-  if (process.getuid?.() !== 0) assert.deepEqual(chooseSigner(null, { GP_KEY_SOCKET: withGit.folder }, { defaultKeyFile: locked }), { folder: withGit.folder });
   // A run folder with one key service that has only a git.sock (no GitHub App slot): found.
   const run = join(dir, "run");
   mkdirSync(run);
   const ks = await keyService(join("run", "agent-1"), PINNED);
   assert.equal(keyServiceFolder({}, run), ks.folder);
   assert.deepEqual(chooseSigner(null, {}, { defaultKeyFile: none, run }), { folder: ks.folder });
+  // A signer named outright beats one found by default. With every signer there: --socket, then GP_KEY_FILE, then
+  // GP_KEY_SOCKET, then the default key file (a box's own), then the one key service found.
+  const all = { GP_KEY_FILE: KEY_FILE, GP_KEY_SOCKET: withGit.folder };
+  const boxKey = join(BOX_DATA, ".gp", "agent.key");
+  assert.deepEqual(chooseSigner(withGit.folder, all, { defaultKeyFile: boxKey, run }), { folder: withGit.folder });
+  assert.deepEqual(chooseSigner(null, all, { defaultKeyFile: boxKey, run }), { keyFile: KEY_FILE });
+  assert.deepEqual(chooseSigner(noGit, all, { defaultKeyFile: boxKey, run }), { keyFile: KEY_FILE });
+  assert.deepEqual(chooseSigner(null, { GP_KEY_SOCKET: withGit.folder }, { defaultKeyFile: boxKey, run }), { folder: withGit.folder });
+  assert.deepEqual(chooseSigner(noGit, { GP_KEY_SOCKET: withGit.folder }, { defaultKeyFile: boxKey, run }), { folder: withGit.folder });
+  // GP_KEY_SOCKET with no git.sock names no signer: the default key file signs, before the key service found.
+  assert.deepEqual(chooseSigner(null, { GP_KEY_SOCKET: noGit }, { defaultKeyFile: boxKey, run }), { keyFile: boxKey });
+  assert.deepEqual(chooseSigner(null, {}, { defaultKeyFile: boxKey, run }), { keyFile: boxKey });
+  // The default key file is <GP_DATA>/.gp/agent.key, else /data's; it is what chooseSigner reads when none is passed.
+  assert.equal(defaultKeyFileOf({}), "/data/.gp/agent.key");
+  assert.equal(defaultKeyFileOf({ GP_DATA: BOX_DATA }), boxKey);
+  assert.deepEqual(chooseSigner(null, { GP_DATA: BOX_DATA }, { run }), { keyFile: boxKey });
+  assert.deepEqual(chooseSigner(null, { GP_DATA: NO_DATA }, { run }), { folder: ks.folder });
+  // A default key file this process cannot read leaves the key service found to sign (as root, every file reads, so this half is skipped).
+  const locked = join(dir, "locked.key");
+  writeFileSync(locked, `${agent.hex}\n`, { mode: 0o000 });
+  if (process.getuid?.() !== 0) assert.deepEqual(chooseSigner(null, {}, { defaultKeyFile: locked, run }), { folder: ks.folder });
   assert.match(chooseSigner(null, {}, { defaultKeyFile: none, run: join(dir, "empty-run") }).error, /no relay key to sign with/);
 });
 
@@ -317,10 +346,11 @@ test("key file: REQUEST_CHANGES with a body from stdin; two requests in one seco
   assert.equal(JSON.parse(broker.requests.find((x) => JSON.parse(x.body).pr === 6).body).body, "fix the ünïcode\n");
 });
 
-test("exe.dev: the key service's git.sock signs, with --socket or GP_KEY_SOCKET, and the request is the same", async () => {
+test("exe.dev: the key service's git.sock signs, with --socket or GP_KEY_SOCKET, and the request is the same, also with another key at the default key file", async () => {
   const ks = await keyService("ks-ok", broker.url);
   reset();
-  const r = await client(["--socket", ks.folder, "review", "o/r", "8", SHA, "APPROVE", "lgtm"], { GP_SITREP_URL: broker.base });
+  // BOX_DATA's .gp/agent.key is not the agent's: had it signed, the broker would refuse "not the agent's key".
+  const r = await client(["--socket", ks.folder, "review", "o/r", "8", SHA, "APPROVE", "lgtm"], { GP_SITREP_URL: broker.base, GP_DATA: BOX_DATA });
   assert.deepEqual(broker.problems, []);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /^posted: APPROVE on o\/r#8/);
@@ -328,9 +358,28 @@ test("exe.dev: the key service's git.sock signs, with --socket or GP_KEY_SOCKET,
   assert.deepEqual(Object.keys(ks.requests[0]).sort(), ["method", "op", "payload", "url"]);
   assert.equal(ks.requests[0].url, broker.url);
   assert.equal(ks.requests[0].payload, createHash("sha256").update(broker.requests[0].body).digest("hex"));
-  const r2 = await client(["review", "o/r", "9", SHA, "APPROVE"], { GP_SITREP_URL: broker.base, GP_KEY_SOCKET: ks.folder });
+  const r2 = await client(["review", "o/r", "9", SHA, "APPROVE"], { GP_SITREP_URL: broker.base, GP_KEY_SOCKET: ks.folder, GP_DATA: BOX_DATA });
+  assert.deepEqual(broker.problems, []);
   assert.equal(r2.code, 0, r2.stderr);
   assert.equal(broker.requests.length, 2);
+  assert.equal(ks.requests.length, 2);
+  // And with no data folder of the test's at all: the client's own default, whatever the box holds there.
+  const r3 = await client(["review", "o/r", "10", SHA, "APPROVE"], { GP_SITREP_URL: broker.base, GP_KEY_SOCKET: ks.folder, GP_DATA: "" });
+  assert.equal(r3.code, 0, r3.stderr);
+  assert.equal(ks.requests.length, 3);
+});
+
+test("key file: with nothing named, the default key file in the data folder signs, end to end", async () => {
+  reset();
+  const r = await client(["review", "o/r", "11", SHA, "APPROVE"], { GP_SITREP_URL: broker.base, GP_DATA: dataWithKey("data-agent", agent.hex) });
+  assert.deepEqual(broker.problems, []);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(broker.requests.length, 1);
+  // Another key there (a box's own) is the one that signs, and the broker refuses it: nothing else stood in.
+  reset();
+  const other = await client(["review", "o/r", "12", SHA, "APPROVE"], { GP_SITREP_URL: broker.base, GP_DATA: BOX_DATA });
+  assert.equal(other.code, 1);
+  assert.match(other.stderr, /not the agent's key/);
 });
 
 test("key file: --socket naming a folder with no git.sock still signs with the key file, end to end", async () => {

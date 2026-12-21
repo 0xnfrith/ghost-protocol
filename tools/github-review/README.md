@@ -43,9 +43,14 @@ The checks cannot tell a reviewer's own commit from a builder's when they share 
 With `GP_SITREP_URL` set (the broker's address, `https://<host>[:port]`), `review` does not use a GitHub App key on this machine at all. It sends one request to the broker's `POST <GP_SITREP_URL>/github/review`, and the broker posts the review as the reviewer App of the repo's organisation (`section9-reviewer` or `0xnfrith-reviewer`). Unset, everything above is as it was. `fingerprint` and `app` always ask the key service's GitHub slot: they are about a key on this machine.
 
 - **The body** is exactly `{"repo","pr","head_sha","event","body"}`, checked here first with the key service's own checks, so a request of the wrong form is refused before anything is signed or sent. The broker posts `APPROVE` or `REQUEST_CHANGES` only: `COMMENT` is refused here (`refused: event: ...`). `--slot` is a usage error: The broker picks the App.
-- **The signature** is `Authorization: Nostr <base64 event>`, a NIP-98 event (kind 27235) with exactly the tags `u` (the exact address), `method` (`POST`), `payload` (the sha256 of the exact body) and a random `nonce`, signed by the agent's relay key:
-  - where the agent holds its own key file, from it (`GP_KEY_FILE`, else `/data/.gp/agent.key` when it is there), as `gp-github-token` signs its `/github/token` asks;
-  - on exe.dev, by the key service's `git.sock` (`--socket <folder>` when it holds a `git.sock`, else `GP_KEY_SOCKET`, else the one key service here with a `git.sock`). Its `review-broker` action signs for the broker's `POST /github/review` at the address set up in the key service's own settings (`GP_SITREP_URL` in its settings file) and for nothing else: another address, another method or another of the broker's endpoints is refused. The two addresses must be the same, or nothing is sent.
+- **The signature** is `Authorization: Nostr <base64 event>`, a NIP-98 event (kind 27235) with exactly the tags `u` (the exact address), `method` (`POST`), `payload` (the sha256 of the exact body) and a random `nonce`, signed by the agent's relay key. The first of these that is there signs, a signer named outright before one found by default:
+  1. the key service's `git.sock` in the `--socket <folder>` (a `--socket` folder with no `git.sock`, a GitHub slot's, names no signer);
+  2. the key file `GP_KEY_FILE` names;
+  3. the key service's `git.sock` in the `GP_KEY_SOCKET` folder;
+  4. the default key file, `<GP_DATA or /data>/.gp/agent.key`, when it can be read (a box where the agent holds its own key file);
+  5. the one key service on this machine with a `git.sock`.
+
+  A key file signs as `gp-github-token` signs its `/github/token` asks. A key service's `review-broker` action signs for the broker's `POST /github/review` at the address set up in the key service's own settings (`GP_SITREP_URL` in its settings file) and for nothing else: another address, another method or another of the broker's endpoints is refused. The two addresses must be the same, or nothing is sent.
 - **The answer**, never retried:
   - posted: `posted: APPROVE on <repo>#<pr> at <sha> (review <id>, as <app>)`, exit 0;
   - a refusal: `refused: <check>: <why>`, exit 1, as the key service's refusals read;

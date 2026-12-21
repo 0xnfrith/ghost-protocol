@@ -30,6 +30,16 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .github/check/node-version
+      # Run as an agent's box would: a key file of its own at the default path (/data/.gp/agent.key), another key than any
+      # test's, so a test that reads what the box holds is red here too and not only on a builder's box. On GitHub's runner
+      # only (a self-hosted runner's /data is left as it is), and never over a file that is there.
+      - name: a box's own key at the default path
+        if: vars.GP_CI_RUNS_ON == ''
+        working-directory: .
+        run: |
+          [ ! -e /data/.gp/agent.key ] || { echo "a key file is there already"; exit 1; }
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /data /data/.gp
+          (umask 077 && openssl rand -hex 32 >/data/.gp/agent.key)
       # The same command a builder runs (tools/check/check): npm ci --ignore-scripts (exact versions from package-lock.json), then npm test, in adapters/buzz.
       - name: adapter tests
         working-directory: .
