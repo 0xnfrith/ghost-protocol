@@ -1,3 +1,3 @@
-# v0.23.25
+# v0.23.26
 
-- docker/test and get.sh: a readable build copy under a strict umask, and the update helper gets this machine's Docker socket
+- buzz-channel and gp-profile tools do what their descriptions say
