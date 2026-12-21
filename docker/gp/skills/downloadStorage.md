@@ -1,6 +1,9 @@
 ---
 name: downloadStorage
 description: Your own storage, everything but putting a file in. Save a stored file back to your workspace, list your files, make a share link, turn a file's share links off, or delete a file.
+human: Works with the files in this agent's own storage: saves one back, lists them, shares or unshares a link, or deletes one for good.
+human_stamp: 855782ffaaf0953f
+server: gp-profile
 tool: downloadStorage
 fields: action, id, to, days, confirm
 actions: save, list, share, unshare, delete

@@ -221,21 +221,23 @@ test("list, share, unshare and delete are the service's, and each action takes i
   assert.equal(f.seen.length, n, "a refused input sends nothing");
 });
 
-test("the server lists the storage tools, their skills and its instructions only where the agent has storage", async () => {
+test("the server lists the storage tools, their skills and its instructions only where the agent has storage; profile_update's skill always", async () => {
   setUp({ storage: false });
   const off = await handlersFor();
-  assert.deepEqual([(await off.handlers["tools/list"]()).tools.map((t) => t.name), off.instructions, Object.keys(off.capabilities)], [["profile_update"], undefined, ["tools"]]);
-  assert.equal(off.handlers["resources/list"], undefined);
+  assert.deepEqual([(await off.handlers["tools/list"]()).tools.map((t) => t.name), off.instructions, Object.keys(off.capabilities)], [["profile_update"], sk.PROFILE_INSTRUCTIONS, ["tools", "resources", "prompts"]]);
+  assert.deepEqual((await off.handlers["resources/list"]()).resources.map((r) => r.uri), [sk.PROFILE_URI], "profile_update's skill alone");
+  assert.deepEqual((await off.handlers["prompts/list"]()).prompts.map((p) => p.name), ["profile_update"]);
+  await assert.rejects(off.handlers["resources/read"]({ uri: "skill://storage/uploadStorage" }), "no storage skill without storage");
   assert.deepEqual((await off.handlers["tools/call"]({ name: "uploadStorage", arguments: {} })).isError, true, "and does not run them");
   setUp({ storage: true });
   const on = await handlersFor({ runStorage: async (name, args) => ({ content: [{ type: "text", text: `ran ${name} ${JSON.stringify(args)}` }] }) });
   assert.deepEqual((await on.handlers["tools/list"]()).tools.map((t) => t.name), ["profile_update", "uploadStorage", "downloadStorage"]);
   assert.deepEqual(Object.keys(on.capabilities).sort(), ["prompts", "resources", "tools"]);
   assert.match(on.instructions, /read skill:\/\/storage\/uploadStorage before you call uploadStorage/);
-  assert.deepEqual((await on.handlers["resources/list"]()).resources.map((r) => [r.uri, r.mimeType]), [["skill://storage/uploadStorage", "text/markdown"], ["skill://storage/downloadStorage", "text/markdown"]]);
+  assert.deepEqual((await on.handlers["resources/list"]()).resources.map((r) => [r.uri, r.mimeType]), [[sk.PROFILE_URI, "text/markdown"], ["skill://storage/uploadStorage", "text/markdown"], ["skill://storage/downloadStorage", "text/markdown"]]);
   const read = await on.handlers["resources/read"]({ uri: "skill://storage/downloadStorage" });
   assert.equal(read.contents[0].text, readFileSync(fileURLToPath(new URL("../skills/downloadStorage.md", import.meta.url)), "utf8"), "the resource is the skill file");
-  assert.deepEqual((await on.handlers["prompts/list"]()).prompts.map((p) => p.name), ["uploadStorage", "downloadStorage"]);
+  assert.deepEqual((await on.handlers["prompts/list"]()).prompts.map((p) => p.name), ["profile_update", "uploadStorage", "downloadStorage"]);
   assert.equal((await on.handlers["prompts/get"]({ name: "uploadStorage" })).messages[0].content.text, sk.skills()[0].text, "the prompt is the same text");
   await assert.rejects(on.handlers["resources/read"]({ uri: "skill://storage/other" }));
   assert.equal((await on.handlers["tools/call"]({ name: "downloadStorage", arguments: { action: "list" } })).content[0].text, 'ran downloadStorage {"action":"list"}');
@@ -252,9 +254,10 @@ test("over stdio, as Claude Code starts it: gp profile mcp answers initialize wi
   try {
     assert.match(client.getInstructions() ?? "", /skill:\/\/storage\/downloadStorage/);
     assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ["profile_update", "uploadStorage", "downloadStorage"]);
-    assert.deepEqual((await client.listResources()).resources.map((r) => r.uri), ["skill://storage/uploadStorage", "skill://storage/downloadStorage"]);
+    assert.match(client.getInstructions() ?? "", /skill:\/\/gp-profile\/profile_update/);
+    assert.deepEqual((await client.listResources()).resources.map((r) => r.uri), ["skill://gp-profile/profile_update", "skill://storage/uploadStorage", "skill://storage/downloadStorage"]);
     assert.match((await client.readResource({ uri: "skill://storage/uploadStorage" })).contents[0].text, /^---\nname: uploadStorage/);
-    assert.deepEqual((await client.listPrompts()).prompts.map((p) => p.name), ["uploadStorage", "downloadStorage"]);
+    assert.deepEqual((await client.listPrompts()).prompts.map((p) => p.name), ["profile_update", "uploadStorage", "downloadStorage"]);
     const refused = await client.callTool({ name: "downloadStorage", arguments: { action: "nope" } });
     assert.deepEqual([refused.isError, refused.content[0].text], [true, "action is one of save, list, share, unshare, delete"]);
   } finally {

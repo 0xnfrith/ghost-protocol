@@ -27,7 +27,8 @@ set -euo pipefail
 #                  plugin; its tests read README.md and .claude-plugin/, copy the whole tracked tree into the repositories they
 #                  install from, and commit to that copy's VOCABULARY.md (keyservice.test.sh)
 #   adapter-tests  the Buzz adapter; its load-proof test also runs the load-proof hook, which sources hooks/lib/ and install/lib/,
-#                  against the fake relay, with a manifest fixture
+#                  against the fake relay, with a manifest fixture; and its Tools manifest test (test/tool-manifest.test.mjs) reads
+#                  gp-profile's tools and skills, so the image's gp/ (but not its tests) calls it too
 #   rollout-check-test  the rollout check and, because its tests run the hooks that keep the session id and the turn marker and write
 #                  the proof (and the manifests they read), those hooks
 #   backlog-test   the backlog (backlog/), and the plugin manifest, whose settings its tests hold against the settings reader
@@ -51,7 +52,7 @@ set -euo pipefail
 rows=(
   "install-test   .claude-plugin/ .gitignore .mcp.json README.md VOCABULARY.md adapters/ agents/ bin/ hooks/ install/ statusline/ tools/"
   "blackout-test  tools/blackout/"
-  "adapter-tests  adapters/buzz/ hooks/load-proof hooks/lib/ install/lib/ install/test/fixtures/manifests/good-v1.toml"
+  "adapter-tests  adapters/buzz/ hooks/load-proof hooks/lib/ install/lib/ install/test/fixtures/manifests/good-v1.toml docker/gp/ !docker/gp/test/"
   "rollout-check-test  tools/rollout-check/ hooks/session-id hooks/turn-state hooks/load-proof hooks/lib/ install/lib/ install/test/fixtures/manifests/"
   "backlog-test   backlog/ .claude-plugin/plugin.json"
   "tool-tests     tools/ docker/ .dockerignore LICENSE NOTICE persona/ AGENTS.md README.md docs/quick-start.md docs/hosted.md hooks/hooks.json adapters/buzz/hooks/hosted-guard adapters/buzz/hooks/hosted-guard.mjs adapters/buzz/hooks/destructive-deny.py adapters/buzz/src/github-review.mjs adapters/buzz/src/owner-guard.mjs install/keyservice/setup install/lib/instance.sh install/lib/keyservice.sh install/pins.env install/service/"

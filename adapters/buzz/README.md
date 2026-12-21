@@ -922,10 +922,32 @@ The launcher starts buzz-mcp from that path. It warns on stderr when the built c
 1. Pick the new `block/buzz-app` commit, a tagged release, and note its full 40-character id (the commit a tag points at, not the tag object).
 2. Change the `commit=` line in [`buzz-mcp.pin`](buzz-mcp.pin).
 3. Rebuild: `scripts/build-buzz-mcp.sh`. The changed pin makes it rebuild.
-4. Make the tool list again: `node scripts/list-buzz-mcp-tools.mjs --write`. It writes [`buzz-mcp.tools`](buzz-mcp.tools), the tools the new build offers. A tool that a hook names and the build lacks fails `test/buzz-tools.test.mjs`: Block renames tools between releases (`canvas` became `canvas_set`, `channels` became `channel_list`), and a hook on an old name never fires and never says so. A tool the build adds that deletes or takes something away belongs in `hooks/destructive-deny.py`, with its matcher in `hooks/hooks.json`.
+4. Make the tool list again: `node scripts/list-buzz-mcp-tools.mjs --write`, then the [Tools manifest](#skills-and-the-tools-manifest), which carries those names: `node scripts/tool-manifest.mjs --write`. It writes [`buzz-mcp.tools`](buzz-mcp.tools), the tools the new build offers. A tool that a hook names and the build lacks fails `test/buzz-tools.test.mjs`: Block renames tools between releases (`canvas` became `canvas_set`, `channels` became `channel_list`), and a hook on an old name never fires and never says so. A tool the build adds that deletes or takes something away belongs in `hooks/destructive-deny.py`, with its matcher in `hooks/hooks.json`.
 5. Compare the packages bundled in the build with the repository's `NOTICE` and `docs/provenance.md` (`tools/release/t/provenance.sh` holds the list): a package that is new needs its licence and copyright line there.
 6. Run the tests (`npm test` in this folder, with `GP_TEST_BUZZ_MCP` set to the build) and the [live check](#live-check).
 7. Open a pull request with the pin change and what you checked.
+
+## Skills and the Tools manifest
+
+Every tool of GHOST Protocol's own MCP servers has a skill, served by the server that has the tool:
+
+| Server | Its tools | Their skills | Served as |
+|---|---|---|---|
+| `buzz-channel` (this channel) | `task`, `task_list`, `task_open`, `task_update`, and, each when its feature is on, `senders`, `status`, `agent_status` ([`src/channel-tools.mjs`](src/channel-tools.mjs)) | [`skills/`](skills/) | the resource `skill://buzz-channel/<tool>` and the prompt `<tool>`, for the tools it lists now ([`src/channel-skills.mjs`](src/channel-skills.mjs)) |
+| `gp-profile` (the image's `gp profile mcp`) | `profile_update`, and, for an agent with storage, `uploadStorage` and `downloadStorage` | [`docker/gp/skills/`](../../docker/gp/skills/) | `skill://gp-profile/profile_update`, `skill://storage/<tool>`, and a prompt of each tool's name |
+
+Each skill file has three parts: `description`, the one line the agent's harness reads to decide when to load it; the body, the full text the agent follows; and `human`, one line in plain words for a person. Its frontmatter also names its `tool`, `server` and `fields` (the tool's input, in order), and `human_stamp`, the start of the body's sha256 when `human` was last confirmed. The first step of every skill is to check that it and its tool agree.
+
+[`tools-manifest.json`](tools-manifest.json) lists all of it, for a page that shows every tool: each server's tools, from the server's own list (all of them, whatever features are on, with `listed` saying when each is), each with its skill (name, `description`, `human`, file), its parameters, and its eval cases (each case's name, its input in one sentence, and each grader's type, id and fact; a tool with none is not evaluated yet), and the tool names of the vendor `buzz` server at the pinned build (from [`buzz-mcp.tools`](buzz-mcp.tools)). Eval cases are `claude plugin eval` cases under `skill-evals/<server>/<case>/`, matched to a tool by their `tool_used` graders.
+
+[`scripts/tool-manifest.mjs`](scripts/tool-manifest.mjs) makes it (`--write`), and [`test/tool-manifest.test.mjs`](test/tool-manifest.test.mjs) fails when:
+
+- the committed manifest is not what the generator prints;
+- a tool has no skill and is not on its server's `no_skill` list, or a skill has no one-line `human`, or names other fields than its tool's;
+- a skill's body changed since its `human` was confirmed. Read `human` against the new body, fix it if it is no longer true, then run `node scripts/tool-manifest.mjs --stamp <skill file>`, which also writes the manifest again;
+- a `no_skill` list grew, compared with the merge base's: it may only shrink.
+
+When you change a tool or its skill, the tool, the skill's body and its `human` line say the same thing.
 
 ## Live check
 

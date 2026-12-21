@@ -1,4 +1,4 @@
-// The skills of the two storage tools (storagetool.mjs), served by the same MCP server as the tools (profiletool.mjs serve), in the two ways an MCP server can give text:
+// The skills of the two storage tools (storagetool.mjs), and of profile_update (profiletool.mjs), served by the same MCP server as the tools (profiletool.mjs serve), in the two ways an MCP server can give text:
 //   - as resources, skill://storage/<tool> (text/markdown), which the agent reads itself (Claude Code's ReadMcpResource) before it calls the tool: the server's instructions and each tool's own
 //     description tell it to;
 //   - as prompts, <tool>, which the owner can run as a slash command (Claude Code shows them as /mcp__<server>__<tool>), and which give the same text.
@@ -27,17 +27,24 @@ export function skills() {
   return TOOLS.map((t) => ({ ...parseSkill(readFileSync(new URL(`${t.name}.md`, SKILL_DIR), "utf8")), uri: uriOf(t.name) }));
 }
 
+// profile_update's skill (skills/profile_update.md), which the server serves always, as it lists that tool always.
+export const PROFILE_URI = "skill://gp-profile/profile_update";
+export const profileSkill = () => ({ ...parseSkill(readFileSync(new URL("profile_update.md", SKILL_DIR), "utf8")), uri: PROFILE_URI });
+export const PROFILE_INSTRUCTIONS = `Your own Buzz profile: profile_update. Its skill is served by this server as a resource: read ${PROFILE_URI} before you call profile_update, and follow it; its first step is to check that the skill and the tool agree. Your owner can also run it as a prompt of the same name.`;
+
 /** The server's instructions, while the storage tools are listed. */
 export const INSTRUCTIONS =
   "Your own file storage: uploadStorage and downloadStorage. Each has a skill, served by this server as a resource: read skill://storage/uploadStorage before you call uploadStorage, and skill://storage/downloadStorage before you call downloadStorage, and follow it; its first step is to check that the skill and the tool agree. Your owner can also run each skill as a prompt of the same name.";
 
-export const listResources = () => skills().map((s) => ({ uri: s.uri, name: s.name, description: s.description, mimeType: "text/markdown" }));
-export function readResource(uri) {
-  const s = skills().find((x) => x.uri === uri);
+// The skills served: profile_update's always, and the storage tools' with storage on.
+const served = (storage) => [profileSkill(), ...(storage ? skills() : [])];
+export const listResources = (storage = true) => served(storage).map((s) => ({ uri: s.uri, name: s.name, description: s.description, mimeType: "text/markdown" }));
+export function readResource(uri, storage = true) {
+  const s = served(storage).find((x) => x.uri === uri);
   return s ? { contents: [{ uri: s.uri, mimeType: "text/markdown", text: s.text }] } : null;
 }
-export const listPrompts = () => skills().map((s) => ({ name: s.name, description: s.description }));
-export function getPrompt(name) {
-  const s = skills().find((x) => x.name === name);
+export const listPrompts = (storage = true) => served(storage).map((s) => ({ name: s.name, description: s.description }));
+export function getPrompt(name, storage = true) {
+  const s = served(storage).find((x) => x.name === name);
   return s ? { description: s.description, messages: [{ role: "user", content: { type: "text", text: s.text } }] } : null;
 }

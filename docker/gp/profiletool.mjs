@@ -33,7 +33,8 @@ export const TOOL = Object.freeze({
   description:
     "Update your own Buzz profile: its about text and its picture. Keeps every other field, except your name: that is your owner's to change (they say it to you, and gp name set does it), so each call sets name and display_name to the name your owner gave, putting back a name changed some other way. " +
     "The profile is public: about text that looks like a key or a token is refused, and nothing changes. " +
-    "picture_path is an image file (PNG, JPEG, WebP or GIF, at most 5 MiB) in /data/work or in one of your owner's shared folders under /host; any image there can be published, so pick only one meant to be public. The picture is uploaded to the community's media, where it stays: nothing here takes it down, and if the profile is then refused the answer gives the uploaded picture's address.",
+    "picture_path is an image file (PNG, JPEG, WebP or GIF, at most 5 MiB) in /data/work or in one of your owner's shared folders under /host; any image there can be published, so pick only one meant to be public. The picture is uploaded to the community's media, where it stays: nothing here takes it down, and if the profile is then refused the answer gives the uploaded picture's address. " +
+    "Read this tool's skill first (the resource skill://gp-profile/profile_update of this server).",
   inputSchema: {
     type: "object",
     properties: {
@@ -205,13 +206,13 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
 }
 
 /**
- * What the server answers, by its request's method: profile_update always, and the two storage tools with their skills (as resources and prompts, and the server's instructions) only for an agent
+ * What the server answers, by its request's method: profile_update and its skill always, and the two storage tools with their skills (as resources and prompts, and the server's instructions) only for an agent
  * whose order service gives it storage (storagetool.mjs hasStorage, read once at the server's start). Returns { capabilities, instructions, handlers }, for serve and for the tests.
  */
 export async function handlersFor({ storage, runStorage } = {}) {
   const on = storage ?? (await import("./storagetool.mjs")).hasStorage();
   const st = on ? await import("./storagetool.mjs") : null;
-  const sk = on ? await import("./storageskills.mjs") : null;
+  const sk = await import("./storageskills.mjs");
   const run = runStorage ?? st?.runTool;
   const handlers = {
     "tools/list": async () => ({ tools: [TOOL, ...(on ? st.TOOLS : [])] }),
@@ -227,21 +228,20 @@ export async function handlersFor({ storage, runStorage } = {}) {
       }
     },
   };
-  if (on) {
-    handlers["resources/list"] = async () => ({ resources: sk.listResources() });
-    handlers["resources/read"] = async (params) => {
-      const r = sk.readResource(params.uri);
-      if (!r) throw new Error(`no resource ${params.uri}`);
-      return r;
-    };
-    handlers["prompts/list"] = async () => ({ prompts: sk.listPrompts() });
-    handlers["prompts/get"] = async (params) => {
-      const p = sk.getPrompt(params.name);
-      if (!p) throw new Error(`no prompt ${params.name}`);
-      return p;
-    };
-  }
-  return { capabilities: on ? { tools: {}, resources: {}, prompts: {} } : { tools: {} }, instructions: on ? sk.INSTRUCTIONS : undefined, handlers };
+  // Every tool listed has its skill served: profile_update's always, the storage tools' with storage on.
+  handlers["resources/list"] = async () => ({ resources: sk.listResources(on) });
+  handlers["resources/read"] = async (params) => {
+    const r = sk.readResource(params.uri, on);
+    if (!r) throw new Error(`no resource ${params.uri}`);
+    return r;
+  };
+  handlers["prompts/list"] = async () => ({ prompts: sk.listPrompts(on) });
+  handlers["prompts/get"] = async (params) => {
+    const p = sk.getPrompt(params.name, on);
+    if (!p) throw new Error(`no prompt ${params.name}`);
+    return p;
+  };
+  return { capabilities: { tools: {}, resources: {}, prompts: {} }, instructions: on ? `${sk.PROFILE_INSTRUCTIONS} ${sk.INSTRUCTIONS}` : sk.PROFILE_INSTRUCTIONS, handlers };
 }
 
 /** The MCP server, over stdio. */
