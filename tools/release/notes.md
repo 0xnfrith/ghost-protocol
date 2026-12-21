@@ -1,3 +1,3 @@
-# v0.23.28
+# v0.23.29
 
-- gp-github-review: a signer named outright beats the default key file, and the tests never read the box's own key
+- buzz-channel: a delivery brings reactions, edits, deletions, files, names, mentions, the thread's shape, the unseen count, and canvas and note changes
