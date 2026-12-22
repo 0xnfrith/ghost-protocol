@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -141,6 +141,40 @@ test("get.sh starts the update helper with gp_helper_socket's socket, never a fi
   assert.equal(runs.length, 1, runs.join("\n"));
   assert.match(runs[0], /-v "\$\(gp_helper_socket\):\/var\/run\/docker\.sock"/);
   assert.doesNotMatch(text, /-v \/var\/run\/docker\.sock:/);
+});
+
+// A whole install with a stand-in docker that notes its arguments: an earlier helper is removed with the nameless volume Docker made for
+// it (-v), and the agent's own container without (a nameless volume there may hold the agent's key).
+function removals(command, args) {
+  const dir = mkdtempSync(join(tmpdir(), "get-rm-"));
+  made.push(dir);
+  const log = join(dir, "log");
+  const fake = `#!/bin/sh
+printf '%s\\n' "$*" >>'${log}'
+case "$*" in
+    *"gp slug"*) echo GP_SLUG=a ;;
+    *" init "*) echo GP_AGENT_PUBKEY=${"a".repeat(64)} ;;
+esac
+`;
+  writeFileSync(join(dir, "docker"), fake, { mode: 0o755 });
+  const r = spawnSync(command, args, {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir, GP_IMAGE: "r/ghost-protocol:1.0.0", GP_NO_PULL: "1", GP_GET_NO_TTY: "1" },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("rm "));
+}
+const REMOVALS = ["rm -f gp-a", "rm -f -v gp-a.updater"];
+
+for (const shell of shells) {
+  test(`get.sh (${shell}): an earlier helper is removed with its nameless volume, the agent's own container without`, () => {
+    assert.deepEqual(removals(shell, [GET_SH, "--name", "a", "--relay", "ws://127.0.0.1:9", "--owner", "b".repeat(64), "--updater", "yes"]), REMOVALS);
+  });
+}
+
+test("get.ps1 (pwsh): an earlier helper is removed with its nameless volume, the agent's own container without", { skip: !pwsh && "pwsh is not here" }, () => {
+  const args = ["-NoProfile", "-NonInteractive", "-File", GET_PS1, "-Name", "a", "-Relay", "ws://127.0.0.1:9", "-Owner", "b".repeat(64), "-Updater", "yes"];
+  assert.deepEqual(removals("pwsh", args), REMOVALS);
 });
 
 test("proof.sh, the folders proof for a Mac, runs here with no failure (its Docker, picker and install steps skipped)", () => {

@@ -11,7 +11,7 @@ process.env.GP_IMAGE_VERSION = "1.0.0";
 const { L } = await import("../layout.mjs");
 const { readJson, writeJson } = await import("../setup.mjs");
 const { update, finish } = await import("../update.mjs");
-const { Helper, parseRef, gpLines, recreateConfig } = await import("../updater.mjs");
+const { Helper, replaceHelper, parseRef, gpLines, recreateConfig } = await import("../updater.mjs");
 const { docker, demux } = await import("../dockerapi.mjs");
 mkdirSync(join(data, ".gp"), { recursive: true });
 test.after(() => rmSync(data, { recursive: true, force: true }));
@@ -146,7 +146,7 @@ function fakeDocker({ newWorks = true, pullFails = false, busyTimes = 0, image =
       if (pullFails) throw new Error("no such host");
     },
     async stop(n) { st.calls.push(`stop ${n}`); },
-    async remove(n) { st.calls.push(`rm ${n}`); st.running = false; },
+    async remove(n, o) { st.calls.push(`rm ${n}${o?.volumes ? " and its nameless volumes" : ""}`); st.running = false; },
     async create(n, cfg) { st.calls.push(`create ${n || "-"} ${cfg.Image}`); if (n === "gp-a") st.image = cfg.Image; return "id-" + st.calls.length; },
     async start(n) { st.calls.push(`start ${n}`); if (n === "gp-a") { st.running = true; st.version = st.image.split(":").pop(); } },
     async exec(n, cmd) {
@@ -205,6 +205,49 @@ test("the helper: a new version that fails its check is the way back; a pull tha
   const d3 = fakeDocker();
   d3.st.running = false;
   assert.equal(await helper(d3).step(), "waiting", "no agent container: it waits");
+});
+
+test("the helper's replacement removes the old helper with its nameless volume, and runs the same one on the new image", async () => {
+  const calls = [];
+  const bind = "/var/run/docker.sock:/var/run/docker.sock";
+  const old = {
+    Id: "old1",
+    Name: "/gp-a.updater",
+    Image: "sha:old",
+    Config: { Image: "r/ghost-protocol:1.0.0", Env: [], Cmd: ["updater", "--target", "gp-a"] },
+    HostConfig: { Binds: [bind], RestartPolicy: { Name: "unless-stopped" } },
+  };
+  const d = {
+    async inspect(n) { return n === "old1" ? old : { Id: "me1", Config: { Image: "r/ghost-protocol:1.1.0" } }; },
+    async imageInspect() { return { Config: { Env: [], Cmd: ["agent"] } }; },
+    async remove(n, o) { calls.push(["rm", n, o]); },
+    async create(n, cfg) { calls.push(["create", n, cfg.Image, cfg.Cmd, cfg.HostConfig.Binds]); return "new1"; },
+    async start(n) { calls.push(["start", n]); },
+  };
+  assert.equal(await replaceHelper("old1", { d, self: "me", log: () => {} }), 0);
+  assert.deepEqual(calls, [
+    ["rm", "old1", { volumes: true }],
+    ["create", "gp-a.updater", "r/ghost-protocol:1.1.0", ["updater", "--target", "gp-a"], [bind]],
+    ["start", "gp-a.updater"],
+  ]);
+});
+
+test("the Docker API client removes a container's nameless volumes only when asked", async () => {
+  const sock = join(data, "docker-rm.sock");
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.writeHead(204).end();
+  });
+  await new Promise((r) => srv.listen(sock, r));
+  try {
+    const d = docker(sock);
+    await d.remove("gp-a");
+    await d.remove("gp-a.updater", { volumes: true });
+  } finally {
+    srv.close();
+  }
+  assert.deepEqual(seen, ["DELETE /containers/gp-a?force=true", "DELETE /containers/gp-a.updater?force=true&v=true"]);
 });
 
 test("the Docker API client over a unix socket: inspect, a 404, exec's stream", async () => {

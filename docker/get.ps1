@@ -323,7 +323,8 @@ if (-not $Updater) {
     }
     else { $Updater = 'no' }
 }
-docker rm -f "gp-$slug.updater" *> $null
+# -v: with the nameless /data volume Docker made for the helper. Never for the agent's own container, whose nameless volume may hold its key.
+docker rm -f -v "gp-$slug.updater" *> $null
 if ($Updater -eq 'yes') {
     docker run -d --name "gp-$slug.updater" --restart unless-stopped -v /var/run/docker.sock:/var/run/docker.sock $Image updater --target "gp-$slug" | Out-Null
     if ($LASTEXITCODE -ne 0) { exit 1 }

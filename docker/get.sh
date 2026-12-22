@@ -306,7 +306,8 @@ if [ -z "$updater" ]; then
         updater=no
     fi
 fi
-docker rm -f "gp-$slug.updater" >/dev/null 2>&1 || true
+# -v: with the nameless /data volume Docker made for the helper. Never for the agent's own container, whose nameless volume may hold its key.
+docker rm -f -v "gp-$slug.updater" >/dev/null 2>&1 || true
 if [ "$updater" = yes ]; then
     docker run -d --name "gp-$slug.updater" --restart unless-stopped -v "$(gp_helper_socket):/var/run/docker.sock" "$IMAGE" updater --target "gp-$slug" >/dev/null
     echo "get.sh: the update helper runs in container gp-$slug.updater" >&2

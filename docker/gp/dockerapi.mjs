@@ -80,8 +80,14 @@ export const docker = (socket = SOCKET) => ({
   async stop(name, seconds = 30) {
     await call("POST", `/containers/${enc(name)}/stop?t=${seconds}`, { socket, timeoutMs: (seconds + 30) * 1000 }, [204, 304, 404]);
   },
-  async remove(name) {
-    await call("DELETE", `/containers/${enc(name)}?force=true`, { socket }, [204, 404]);
+  /**
+   * Removes the container. With volumes: true, Docker also removes the nameless
+   * volumes it made for it (never a named one). That is for the update helper
+   * alone, whose /data holds nothing: an agent run by hand with no -v has its
+   * key and memory in such a volume.
+   */
+  async remove(name, { volumes = false } = {}) {
+    await call("DELETE", `/containers/${enc(name)}?force=true${volumes ? "&v=true" : ""}`, { socket }, [204, 404]);
   },
   async create(name, config) {
     return json(await call("POST", `/containers/create${name ? `?name=${enc(name)}` : ""}`, { socket, body: config })).Id;

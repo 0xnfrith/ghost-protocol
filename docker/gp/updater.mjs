@@ -152,7 +152,7 @@ export class Helper {
     const name = c.Name.replace(/^\//, "");
     const cfg = recreateConfig(c, ref, oldImage);
     await this.d.stop(name, 30);
-    await this.d.remove(name);
+    await this.d.remove(name); // never its volumes: a nameless /data may hold this agent's key
     await this.d.create(name, cfg);
     await this.d.start(name);
     const until = Date.now() + this.checkMs;
@@ -193,7 +193,7 @@ export async function replaceHelper(oldId, { d = makeDocker(), self = hostname()
   const cfg = recreateConfig(old, me.Config.Image, oldImage);
   cfg.Cmd = old.Config.Cmd;
   const name = old.Name.replace(/^\//, "");
-  await d.remove(old.Id);
+  await d.remove(old.Id, { volumes: true }); // with the nameless /data Docker made for the helper
   await d.create(name, cfg);
   await d.start(name);
   log(`${name} runs ${me.Config.Image}`);

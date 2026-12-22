@@ -410,6 +410,15 @@ fi
 docker_sock="$(GP_GET_SOURCE=1 sh -c '. ./docker/get.sh && gp_helper_socket')"
 test_sock="${GP_TEST_DOCKER_SOCKET:-$docker_sock}"
 
+# data_volume <container>: the name of the volume at its /data. An update helper's is a nameless one, which Docker makes for the image's VOLUME.
+data_volume() { docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$1" 2>/dev/null; }
+volume_is_there() { [ -n "$1" ] && docker volume inspect "$1" >/dev/null 2>&1; }
+# (It is gone when Docker answers and does not list it, not when Docker fails to answer.)
+volume_is_gone() { local all; [ -n "$1" ] && all="$(docker volume ls -q)" && ! grep -qxF -- "$1" <<<"$all"; }
+# leave_note <container>, kept_files <container>: a note in its data volume, and the sums of that note and of the agent's key.
+leave_note() { docker exec -u node "$1" sh -c 'echo "a made-up note" >/data/work/note'; }
+kept_files() { docker exec "$1" sha256sum /data/.gp/agent.key /data/work/note; }
+
 # The install with no terminal: get.sh, with the image already here.
 name="Get Test $run_id"
 slug="$(docker run --rm "$IMAGE" gp slug "$name" | sed -n 's/^GP_SLUG=//p')"
@@ -430,9 +439,15 @@ check "get.sh gives the helper this Docker's socket ($docker_sock)" test "$(dock
 seen=0
 for _ in $(seq 1 30); do docker exec "gp-$slug" test -s /data/.gp/updater-seen 2>/dev/null && seen=1 && break; sleep 1; done
 check "and the helper reaches Docker: the agent has seen it" test "$seen" = 1
+leave_note "gp-$slug"
+kept="$(kept_files "gp-$slug")"
+helper_volume="$(data_volume "gp-$slug.updater")"
+check "the helper has a nameless volume at /data" volume_is_there "$helper_volume"
 out2="$(GP_IMAGE="$IMAGE" GP_NO_PULL=1 sh docker/get.sh --name "$name" --relay ws://127.0.0.1:9 --owner "$owner" 2>/dev/null)" || true
 check "get.sh again keeps the helper an earlier install chose" test "$(docker inspect -f '{{.State.Running}}' "gp-$slug.updater" 2>/dev/null)" = true
 check "get.sh still prints only the key" test "$out2" = "$out"
+check "get.sh again leaves no volume of the earlier helper behind" volume_is_gone "$helper_volume"
+check "and the agent has its named volume, its key and its note unchanged" test "$(data_volume "gp-$slug") $(kept_files "gp-$slug")" = "gp-$slug-data $kept"
 check "get.sh refuses a missing setting" sh -c "! GP_IMAGE='$IMAGE' GP_NO_PULL=1 sh docker/get.sh --name x >/dev/null 2>&1"
 for _ in $(seq 1 30); do docker exec "gp-$slug" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
 starts_right "gp-$slug" "get.sh"
@@ -580,6 +595,10 @@ pin="ghcr.io/0xnfrith/ghost-protocol:1.1.0@$(docker image inspect --format '{{.I
 offered="{\"available\": true, \"version\": \"1.1.0\", \"image\": \"$pin\", \"digest\": \"${pin##*@}\"}"
 docker exec "$a" gp update offer 1.1.0 --image "$pin" >/dev/null
 check "gp status shows the update on offer, pinned by digest" test "$(status_field update)" = "$offered"
+leave_note "$a"
+kept="$(kept_files "$a")"
+helper_volume="$(data_volume "$a.updater")"
+check "before the update the helper has a nameless volume at /data" volume_is_there "$helper_volume"
 out="$(docker exec "$a" gp update request 2>/dev/null)" || true
 check "gp update request: requested" grep -qx 'GP_UPDATE=requested' <<<"$out"
 out="$(docker exec "$a" gp update request 2>/dev/null)" || true
@@ -592,6 +611,8 @@ check "the agent keeps its restart policy" test "$(docker inspect --format '{{.H
 moved=0
 for _ in $(seq 1 60); do [ "$(docker inspect --format '{{.Config.Image}}' "$a.updater" 2>/dev/null)" = "$repo:1.1.0" ] && moved=1 && break; sleep 1; done
 check "the helper moves itself onto the agent's tag" test "$moved" = 1
+check "the update leaves no volume of the old helper behind" volume_is_gone "$helper_volume"
+check "and the agent has its named volume, its key and its note unchanged" test "$(data_volume "$a") $(kept_files "$a")" = "$v $kept"
 for _ in $(seq 1 30); do docker exec "$a" find /data/.gp/updater-seen -newermt '-5 seconds' 2>/dev/null | grep -q . && break; sleep 1; done
 out="$(docker exec "$a" gp update rollback 2>/dev/null)" || true
 check "gp update rollback: rollback-requested" grep -qx 'GP_UPDATE=rollback-requested' <<<"$out"
@@ -606,6 +627,28 @@ for _ in $(seq 1 150); do docker exec "$a" grep -q '"result": "failed"' /data/.g
 check "a version that fails its check: the handoff note says the update failed" test "$done_failed" = 1
 check "and the helper went back to 1.0.0" wait_for version '"1.0.0"' 30
 check "after the failed update gp status says update-failed" test "$(status_field state) $(status_field error.code)" = '"error" "update-failed"'
+
+# An agent run by hand with no -v: its /data is a nameless volume, which holds its key and memory. An update replaces the agent's
+# container, and must leave that volume and what is in it.
+n="$run_id-nameless"
+containers+=("$n" "$n.updater")
+docker create --name "$n" --restart unless-stopped "$repo:1.0.0" >/dev/null
+nameless="$(data_volume "$n")"
+volumes+=("$nameless")
+docker run --rm -v "$nameless:/data" "$repo:1.0.0" init --name "Nameless Test" --relay ws://127.0.0.1:9 --owner "$owner" >/dev/null
+docker start "$n" >/dev/null
+docker run -d --name "$n.updater" --restart unless-stopped -v "$test_sock:/var/run/docker.sock" "$repo:1.0.0" updater --target "$n" --poll 2 >/dev/null
+for _ in $(seq 1 30); do docker exec "$n" test -s /data/.gp/updater-seen 2>/dev/null && break; sleep 1; done
+leave_note "$n"
+kept="$(kept_files "$n")"
+docker exec "$n" gp update offer 1.1.0 >/dev/null
+docker exec "$n" gp update request >/dev/null 2>&1 || true
+swapped=0
+for _ in $(seq 1 90); do [ "$(docker inspect -f '{{.Config.Image}}' "$n" 2>/dev/null)" = "$repo:1.1.0" ] && swapped=1 && break; sleep 1; done
+check "an agent whose /data is a nameless volume: an update replaces its container" test "$swapped" = 1
+check "and does not delete that volume" volume_is_there "$nameless"
+check "which still holds the agent's key and its note, unchanged" test "$(docker run --rm -v "$nameless:/data" --entrypoint sha256sum "$IMAGE" /data/.gp/agent.key /data/work/note)" = "$kept"
+docker rm -fv "$n.updater" >/dev/null
 
 # A hosted container (docker/gp/hosted.mjs) whose order service does not answer: the entrypoint says why and goes to error, with no agent key made. It sleeps before it
 # exits, so a restart policy does not spin. And what gp hosted and gp allow say where no order service made the agent.
