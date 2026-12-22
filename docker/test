@@ -547,6 +547,15 @@ docker exec -u root "$b" sh -c 'rm -f /etc/claude-code/managed-settings.json && 
 check "the managed baseline: root puts the drop-in in place, with the auto-mode rules" docker exec "$b" jq -e '.autoMode.hard_deny[0] == "$defaults" and (.autoMode.soft_deny | length) > 1' /etc/claude-code/managed-settings.d/10-gp-baseline.json
 for _ in $(seq 1 30); do docker exec "$b" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
 rules_load "$b" "the managed baseline" "$(context_of "$b")"
+# The same box once its image locks the model and effort, with an owner's pick staged from before: the pick is not placed, and a new one is refused.
+docker exec -u node "$b" sh -c 'printf "{\"model\":\"claude-sonnet-5-5\"}\n" > /data/.gp/managed/90-client.json'
+docker exec -u root "$b" sh -c 'printf "%s\n" "{\"env\":{\"ANTHROPIC_MODEL\":\"claude-haiku-5-5\",\"CLAUDE_CODE_EFFORT_LEVEL\":\"high\"}}" > /etc/claude-code/managed-settings.d/30-image.json'
+mo="$(docker exec -u root "$b" env GP_ROOT=/opt/ghost-protocol node /opt/gp/gp.mjs managed install 2>/dev/null)" || true
+check "a box that locks the model: root places no owner's pick, and says so" sh -c "printf '%s\n' \"\$1\" | grep -qx GP_MANAGED_CLIENT=locked && ! docker exec '$b' test -e /etc/claude-code/managed-settings.d/90-client.json" - "$mo"
+mo="$(docker exec "$b" gp claude model 2>/dev/null)" || true
+check "a box that locks the model: gp claude model shows the locked model and effort" test "$mo" = "$(printf 'GP_INTERFACE=1\nGP_CLAUDE_MODEL=claude-haiku-5-5\nGP_CLAUDE_EFFORT=high\nGP_CLAUDE_MODEL_LOCKED=yes')"
+mo="$(docker exec "$b" gp claude model claude-sonnet-5-5 --effort low 2>/dev/null)" || true
+check "a box that locks the model: gp claude model refuses a pick" sh -c "printf '%s\n' \"\$1\" | grep -qx GP_ERROR=model-locked" - "$mo"
 docker rm -f "$b" >/dev/null
 
 # An older version's volume (GP_TEST_OLD_IMAGE=<an older release's image>,

@@ -32,7 +32,7 @@ import { currentFolders, foldersText } from "./folders.mjs";
 import { DEFAULT_PROFILE_SERVER, profileFromPlugin, profileServerName, retireProfileTool, setProfileTool } from "./mcpentry.mjs";
 import { OWNER_OPTION_NAMES, ownerOptions, readOwner } from "./owner.mjs";
 import { syncRules } from "./rules.mjs";
-import { checkClient, clientCandidatePath, dropCopies, flagged as managedBaseline, installedSha, managedDir, managedSetsModel, CLIENT, stage as stageBaseline, stageClient, waitInstalled } from "./managed.mjs";
+import { checkClient, clientCandidatePath, dropCopies, flagged as managedBaseline, installedSha, managedDir, managedLock, managedSetsModel, CLIENT, stage as stageBaseline, stageClient, waitInstalled } from "./managed.mjs";
 
 export { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 
@@ -456,9 +456,14 @@ export function setup(env = process.env) {
 /**
  * An owner who picked a model or effort with `gp claude model` before the box had a managed model has it in the user's settings, where it is no longer read. Once, while there is no
  * client candidate and the client drop-in holds no choice, that choice is staged as the client candidate for the root helper. The box may place an empty client drop-in ({}) before
- * setup runs, so that an owner with no choice has one too: that is no choice yet. Returns the stage ({ state, want }), or null when there was nothing to do.
+ * setup runs, so that an owner with no choice has one too: that is no choice yet. Returns the stage ({ state, want }), or null when there was nothing to do. A box that locks the model
+ * and effort (managedLock) takes no owner's pick, so none is staged there.
  */
 export function migrateOwnerChoice(env = process.env) {
+  if (managedLock(env)) {
+    if (ownerClient(readJson(L.claudeDefaults)) !== null) note("this box locks the model and effort: the owner's earlier pick is not staged");
+    return null;
+  }
   if (existsSync(clientCandidatePath())) return null;
   let have;
   try {

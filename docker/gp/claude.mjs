@@ -42,6 +42,11 @@
 //                      drop-in's candidate (managed.mjs) instead, and takes effect
 //                      once the root helper installs it. "default" stages an empty
 //                      drop-in, which leaves the managed settings' own model.
+//                      On a box whose managed settings lock both (managed.mjs,
+//                      managedLock) the choice is not the owner's: with no
+//                      argument it shows the locked values and
+//                      GP_CLAUDE_MODEL_LOCKED=yes, and any pick fails with
+//                      model-locked, writes nothing and restarts nothing.
 // After a new sign-in or model the agent's claude restarts to use it, and
 // resumes its conversation.
 import { spawn, execFile } from "node:child_process";
@@ -50,7 +55,7 @@ import { StringDecoder } from "node:string_decoder";
 import { GpError } from "./out.mjs";
 import { L, PLUGIN_ID } from "./layout.mjs";
 import { CLAUDE_DEFAULTS, dropEffort, effortOf, readJson, setEffort, writeFileAtomic, writeJson } from "./setup.mjs";
-import { CLIENT_EFFORTS, flagged as managedBaseline, managedModel, managedSetsModel, stageClient } from "./managed.mjs";
+import { CLIENT_EFFORTS, flagged as managedBaseline, managedLock, managedModel, managedSetsModel, stageClient } from "./managed.mjs";
 import { claudeActive } from "./status.mjs";
 import { firstLine, readStdin, restartAgent } from "./agentctl.mjs";
 
@@ -339,6 +344,17 @@ function managedPick(want, effort, out, { env, now }) {
   return 0;
 }
 
+/** gp claude model on a box that locks both: shows them and whose they are, and refuses every pick before anything is read, written or restarted. */
+function lockedModel(lock, picking, out) {
+  if (picking) throw new GpError("model-locked", "The model and effort of this agent are set by whoever runs this box, so its owner cannot change them here; nothing was changed.");
+  out.kv("CLAUDE_MODEL", lock.model);
+  // auto and unset both leave the effort to the model's own default.
+  out.kv("CLAUDE_EFFORT", ["auto", "unset"].includes(lock.effort) ? "default" : lock.effort);
+  out.kv("CLAUDE_MODEL_LOCKED", "yes");
+  out.log("the model and effort are set by whoever runs this box, and cannot be changed here");
+  return 0;
+}
+
 /** gp claude model [<model>] [--effort <level>]: shows, or picks, the model and effort. */
 export function model(argv, out, { restart = restartAgent, now = new Date(), env = process.env } = {}) {
   let want;
@@ -351,6 +367,8 @@ export function model(argv, out, { restart = restartAgent, now = new Date(), env
     } else if (want === undefined && !a.startsWith("-")) want = a;
     else throw new GpError("usage", "usage: gp claude model [<model>] [--effort <level>]", 2);
   }
+  const lock = managedLock(env);
+  if (lock) return lockedModel(lock, want !== undefined || effort !== undefined, out);
   if (want !== undefined && want !== "default" && !effortKey(want))
     throw new GpError("bad-model", `use a full model id such as claude-sonnet-5-5 or ${CLAUDE_DEFAULTS.model}, not ${want.slice(0, 100)} (an alias is not taken: Claude Code reads the effort under the full id)`);
   if (effort !== undefined && effort !== "default" && !EFFORTS.includes(effort)) throw new GpError("bad-effort", `the effort is one of ${EFFORTS.join(", ")}, or default`);

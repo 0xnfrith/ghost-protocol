@@ -9,7 +9,7 @@
 //
 //   gp managed show      what is installed, what is asked for, and whether they are the same
 //   gp managed install   the root helper's: checks the candidate the agent wrote (/data/.gp/managed/10-gp-baseline.json) and puts it in place, or leaves the file as it was;
-//                        the same for the client candidate (90-client.json) when there is one: GP_MANAGED_CLIENT=installed, refused or none
+//                        the same for the client candidate (90-client.json) when there is one: GP_MANAGED_CLIENT=installed, refused or none, or locked on a box that locks the model
 //
 // The agent (user `node`) cannot write /etc/claude-code, so a root helper does, and it believes nothing: the candidate is data the agent could have made anything of, so it is checked
 // against the one shape this file may have (checkBaseline: every key and value the agent's own setup writes, and no other), read with no link followed, a regular file of at most
@@ -20,6 +20,9 @@
 // the user's settings, so a pick written there (gp claude model) would never be read, and an effort in managed settings outranks one saved there. The
 // owner's pick therefore goes in a later drop-in, which wins by its name. The agent writes its candidate (/data/.gp/managed/90-client.json), and the same root helper checks it
 // (checkClient: the model, the effort and the per-model effort, and nothing else) and puts it in place. Either file failing leaves the other's install as it would have been.
+//
+// A box whose image locks the model and effort (managedLock: a drop-in's env sets ANTHROPIC_MODEL and CLAUDE_CODE_EFFORT_LEVEL) has no owner's pick: Claude Code reads both variables
+// before any setting, so a pick would never count. There the agent stages none, gp claude model refuses, and the root helper leaves a candidate unread and says GP_MANAGED_CLIENT=locked.
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -254,18 +257,22 @@ export function installedSha(env = process.env, name = NAME) {
   }
 }
 
+/** The names of the drop-ins Claude Code reads in a folder, in no order: [] when there is no folder. */
+function dropIns(dir) {
+  try {
+    return readdirSync(dir).filter((n) => n.endsWith(".json") && !n.startsWith("."));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The model and effort the managed drop-ins give, merged as Claude Code merges them: every *.json of the folder in name order, a later file's single value over an earlier one's, and
  * modelSettings key by key. `over` stands in for the client drop-in (a candidate not yet installed). A file that cannot be read or parsed is skipped. Returns { model, effortLevel, modelSettings }.
  */
 export function managedModel(env = process.env, { over } = {}) {
   const dir = managedDir(env);
-  let names = [];
-  try {
-    names = readdirSync(dir).filter((n) => n.endsWith(".json") && !n.startsWith("."));
-  } catch {
-    // no folder
-  }
+  const names = dropIns(dir);
   if (over !== undefined && !names.includes(CLIENT)) names.push(CLIENT);
   const got = { model: undefined, effortLevel: undefined, modelSettings: {} };
   for (const n of names.sort()) {
@@ -287,6 +294,28 @@ export function managedModel(env = process.env, { over } = {}) {
 
 /** Whether a managed drop-in sets the model: then a model in the user's settings is never read. */
 export const managedSetsModel = (env = process.env) => managedModel(env).model !== undefined;
+
+/**
+ * The model and effort this box is locked to, { model, effort }, or null when the choice is the owner's. Locked is: the `env` of the image's own drop-ins (every one but the two this
+ * module installs from what the agent asked for) sets both ANTHROPIC_MODEL and CLAUDE_CODE_EFFORT_LEVEL. Claude Code reads both before the settings an owner's pick is written to. One of
+ * them alone is no lock. Merged as Claude Code merges env: name by name, a later file's value over an earlier one's, and an empty value is the variable unset.
+ */
+export function managedLock(env = process.env) {
+  const dir = managedDir(env);
+  const got = {};
+  for (const n of dropIns(dir).sort()) {
+    if (n === NAME || n === CLIENT) continue;
+    let v;
+    try {
+      v = JSON.parse(readFileSync(join(dir, n), "utf8"));
+    } catch {
+      continue;
+    }
+    if (!isObject(v) || !isObject(v.env)) continue;
+    for (const k of ["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"]) if (typeof v.env[k] === "string") got[k] = v.env[k].trim();
+  }
+  return got.ANTHROPIC_MODEL && got.CLAUDE_CODE_EFFORT_LEVEL ? { model: got.ANTHROPIC_MODEL, effort: got.CLAUDE_CODE_EFFORT_LEVEL } : null;
+}
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -393,8 +422,9 @@ export function install({ env = process.env, afterCheck = () => {} } = {}) {
   return installOne({ env, afterCheck, path: candidatePath(), name: NAME, what: "candidate baseline", check: checkBaseline });
 }
 
-/** The root helper for the client drop-in: as install, for the client candidate and checkClient. */
+/** The root helper for the client drop-in: as install, for the client candidate and checkClient. "locked" on a box that locks the model: a candidate is not read, and nothing is written. */
 export function installClient({ env = process.env, afterCheck = () => {} } = {}) {
+  if (managedLock(env)) return "locked";
   return installOne({ env, afterCheck, path: clientCandidatePath(), name: CLIENT, what: "client candidate", check: checkClient });
 }
 
@@ -454,8 +484,9 @@ export async function managed(argv, out, { env = process.env } = {}) {
     else out.log(err.message);
   }
   try {
-    installClient({ env });
-    out.kv("MANAGED_CLIENT", "installed");
+    const locked = installClient({ env }) === "locked";
+    out.kv("MANAGED_CLIENT", locked ? "locked" : "installed");
+    if (locked) out.log("this box locks the model and effort: a client candidate is left unread, and none is put in place");
   } catch (err) {
     if (err?.code === "no-candidate") out.kv("MANAGED_CLIENT", "none");
     else {
