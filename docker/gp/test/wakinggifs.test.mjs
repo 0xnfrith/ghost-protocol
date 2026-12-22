@@ -145,6 +145,6 @@ test("the entrypoint runs it in the background, after the boot and the pulse, an
   const lines = entry.split("\n").filter((l) => !/^\s*#/.test(l));
   const at = lines.findIndex((l) => l.includes("gp hosted gifs"));
   assert.ok(at > lines.findIndex((l) => l.includes("gp hosted start")), "after the boot");
-  assert.match(lines[at], /^\s*\( gp hosted gifs .*\|\| true \) &$/, "a subshell in the background, whose failure is ignored");
+  assert.match(lines[at], /^\s*\( again gp hosted gifs .*\|\| true \) &$/, "a subshell in the background, whose failure is ignored, started again only when it is killed");
   assert.equal(lines.filter((l) => l.includes("gp hosted gifs")).length, 1);
 });

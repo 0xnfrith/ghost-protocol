@@ -157,10 +157,17 @@ base=$(version_at "$tip")
 [[ $base =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || refuse "the version on main ($base) is not x.y.z: set the next one by hand"
 major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
 level="patch"
+# The issues of what is released: each merged pull request's own `Fixes` or `Part of` lines, as its body has them now. They go in the bump's body
+# alone, so that whoever follows an issue sees its release: never in the commit, the notes or a file, which are published.
+issues=()
 for c in "${pending[@]}"; do
   labels=$(gh api "repos/$repo/commits/$c/pulls" --jq '.[].labels[].name') || refuse "cannot read the pull request of $c"
   if grep -qx 'release:major' <<<"$labels"; then level=major; fi
   if [ "$level" = patch ] && grep -qx 'release:minor' <<<"$labels"; then level=minor; fi
+  named=$(gh api "repos/$repo/commits/$c/pulls" --jq '.[].body // empty') || refuse "cannot read the pull request of $c"
+  while IFS= read -r i; do
+    [ -n "$i" ] && [[ " ${issues[*]} " != *" $i "* ]] && issues+=("$i")
+  done < <(tr -d '\r' <<<"$named" | grep -E '^(Fixes|Part of) [A-Z]{1,5}-[0-9]{1,6}(, ?[A-Z]{1,5}-[0-9]{1,6})*[[:space:]]*$' | grep -oE '[A-Z]{1,5}-[0-9]{1,6}' || true)
 done
 case $level in
   major) next="$((major + 1)).0.0" ;;
@@ -300,6 +307,10 @@ trap 'rm -f "$idx" "$body"' EXIT
   echo "## What changed"
   echo
   printf '%s\n' "${lines[@]}"
+  if [ "${#issues[@]}" -gt 0 ]; then
+    list=$(printf '%s, ' "${issues[@]}")
+    printf '\nPart of %s\n' "${list%, }"
+  fi
 } >"$body"
 if [ -n "$pr" ]; then
   state=$(gh pr view "$pr" --repo "$repo" --json state --jq .state) || refuse "cannot read pull request $pr"

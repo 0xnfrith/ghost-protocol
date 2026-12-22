@@ -14,7 +14,7 @@ name: merge-by-policy
 #     CODEOWNERS paths, and the tests summary check `all-tests` required, pinned to GitHub Actions (15368); and the repository allows auto-merge (or
 #     main has a merge queue). Without these the job switches nothing on: auto-merge stays on across a later push by someone with write access, and
 #     only the ruleset stops that push from merging. The pull_request rule's approval count picks one of two modes:
-#       - NO-APPROVAL MODE (main requires 0 approving reviews, the ruleset tools/ruleset/ruleset makes): the ruleset itself asks for no approval, and
+#       - NO-APPROVAL MODE (main requires 0 approving reviews, the ruleset tools/ruleset/ruleset makes by default): the ruleset itself asks for no approval, and
 #         this job still waits for one: the pull request merges on its required checks AND one
 #         approving review of THIS head from a login on MERGE_REVIEWER_LOGINS (the reviewer App), counted as below, so that no pull request merges
 #         before its review. Without that approval it is not armed, and a review of this head runs this job again. With the list unset or empty
@@ -26,7 +26,8 @@ name: merge-by-policy
 #         included, compared case-folded) is named in the summary ("merge gate files changed") and needs the same one approval, no more. To merge a
 #         change under .github/workflows/ the merge App needs the Workflows permission (write); without it GitHub refuses the merge and the pull request waits;
 #       - REVIEW MODE (main requires 1 or more): main must also require the most recent push to be approved by someone other than its pusher, and
-#         the approvals below are needed;
+#         the approvals below are needed (tools/ruleset/ruleset --approvals 1 makes both). A release bump needs its approval like any other: the merge App
+#         opens it, so the approval is the reviewer App's, given once `release-bump-only` and the other checks have passed;
 #   - the list of changed files is whole (it matches the pull request's changed_files and is under GitHub's 3,000 cap); every path, rename sources
 #     included, is plain printable ASCII and a regular file at the head and at the base (no symlink, no submodule, no mode-only change);
 #   - NO changed path matches a line of main's .github/CODEOWNERS (compared case-folded). Those wait for a code owner; the job does not lean on the

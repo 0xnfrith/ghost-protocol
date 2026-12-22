@@ -608,23 +608,24 @@ The good manners of any personal agent, on both ways of running it (on the owner
 
 [`tools/ruleset/ruleset`](tools/ruleset/ruleset) makes GitHub hold `main` to these rules, as one ruleset named "Protect main":
 
-- A change lands only through a pull request, merged by squash (the only merge method it allows). It needs no approval, except that a change to a path in CODEOWNERS needs the code owner's. A new push dismisses an earlier approval. GitHub's extra approval for a pull request that Copilot opens under its own identity stays on, as GitHub sets it by default; it adds an approval only where at least one is required, so here it adds none.
+- A change lands only through a pull request, merged by squash (the only merge method it allows). It needs no approval unless `--approvals <n>` asks for some, except that a change to a path in CODEOWNERS needs the code owner's. A new push dismisses an earlier approval. GitHub's extra approval for a pull request that Copilot opens under its own identity stays on, as GitHub sets it by default; it adds an approval only where at least one is required, so here it adds none.
 - Every check in `.github/required-checks` must pass, reported by GitHub Actions. A pull request need not be up to date with `main` first.
 - Nobody can force-push to `main` or delete it.
 - Nobody can bypass the ruleset, admins included.
 
 GitHub's auto-merge switch is not part of the ruleset; it is a repository setting. With it on, the merge job ([`merge-by-policy.yml`](.github/workflows/merge-by-policy.yml), its tests in [`.github/merge-by-policy/`](.github/merge-by-policy/)) switches auto-merge on for each pull request that qualifies, and GitHub merges it once the ruleset is satisfied. Nobody presses merge.
 
-- **With the ruleset as this script makes it** (no approval required), the ruleset asks for no approval, and the merge job still waits for one: a pull request qualifies once every required check has passed on its latest commit AND one approving review of that commit is from a login in `MERGE_REVIEWER_LOGINS` (the reviewer App; never the pull request's author), so that no pull request merges before its review. A push voids the approval and switches the job's auto-merge off; the new head waits for a new review. With `MERGE_REVIEWER_LOGINS` unset or empty, every pull request waits for a merge by hand.
+- **With the ruleset as this script makes it by default** (no approval required), the ruleset asks for no approval, and the merge job still waits for one: a pull request qualifies once every required check has passed on its latest commit AND one approving review of that commit is from a login in `MERGE_REVIEWER_LOGINS` (the reviewer App; never the pull request's author), so that no pull request merges before its review. A push voids the approval and switches the job's auto-merge off; the new head waits for a new review. With `MERGE_REVIEWER_LOGINS` unset or empty, every pull request waits for a merge by hand.
 - **What still stops it:** a title that starts with `HOLD:` or a `hold` label, a draft, a reviewer's latest review that requests changes, a change to a CODEOWNERS path or to a CODEOWNERS file, a merge conflict, and a ruleset that no longer requires `all-tests`, the code owner's review or the dismissal of stale approvals.
-- **If the ruleset requires approvals** (1 or more), the job needs that many approvals of the latest commit from the logins in `MERGE_REVIEWER_LOGINS` (instead of the one above), and the rule that the most recent push is approved by someone other than its pusher.
-- **"Require approval of the most recent reviewable push" must be off** for a pull request to merge with no approval. GitHub applies it even when the ruleset requires 0 approvals, so it still asks for one approval after every push. This script turns it off.
+- **If the ruleset requires approvals** (1 or more), the job needs that many approvals of the latest commit from the logins in `MERGE_REVIEWER_LOGINS` (instead of the one above), and the rule that the most recent push is approved by someone other than its pusher. `--approvals 1` sets both. A release bump is no exception: the merge App opens it, and its approval comes from a login in `MERGE_REVIEWER_LOGINS`, which gives it once [`tools/release/bump-only`](tools/release/bump-only) and the other checks have passed.
+- **"Require approval of the most recent reviewable push" must be off** for a pull request to merge with no approval. GitHub applies it even when the ruleset requires 0 approvals, so it still asks for one approval after every push. This script turns it off, except with `--approvals`.
 
 Run the script with the gh login of an admin of the repo; it refuses an integration or app token. Without `--apply` it changes nothing and prints the exact request:
 
 ```sh
 tools/ruleset/ruleset --repo <owner>/<repo>            # dry run
 tools/ruleset/ruleset --repo <owner>/<repo> --apply    # create it, or update it to match
+tools/ruleset/ruleset --repo <owner>/<repo> --approvals 1    # the same, with one approval required
 ```
 
 - **A second run sends nothing** when the ruleset already matches. Any other setting on it (another merge method, required reviewers, switched off, another branch, a setting GitHub adds later) counts as a difference, and `--apply` puts it back. The dry run and `--apply` name each setting that differs, with what this script sends and what GitHub has.

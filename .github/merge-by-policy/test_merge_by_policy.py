@@ -660,6 +660,23 @@ class NoApproval(Base):
         self.failed_closed(run_script(no_approval_world(), REVIEWER_LOGINS="reviewer-bot[bot], bad login"))
 
 
+class NoMergeAttemptWithoutAnApproval(Base):
+    """Whatever main's ruleset asks for (none, or one), nothing is switched on or merged before a listed reviewer's approval of this head; the release bump, which the merge App opens, included."""
+
+    def test_no_attempt_in_either_mode_until_the_reviewer_approves_the_head(self):
+        for n, last in ((0, False), (1, True)):
+            for author in ("author", OURS):
+                for reviews, armed in (((), False), ((review(OURS),), False), ((review(REVIEWER, commit=OTHER),), False), ((review(REVIEWER),), True)):
+                    with self.subTest(approvals=n, author=author, reviews=reviews):
+                        w = ok_world()
+                        w[RULES_Q] = {"out": rules(approvals=n, last_push=last)}
+                        w[PR_Q]["out"]["user"]["login"] = author
+                        w[REVIEWS_Q] = {"out": list(reviews)}
+                        r = run_script(w, REVIEWER_LOGINS=REVIEWER + "," + OURS)
+                        self.assertEqual(r.exit, 0, r.out)
+                        self.assertEqual(r.writes, ["app " + ENABLE] if armed else [], r.out)
+
+
 class Push(Base):
     """A push (synchronize) switches off this App's auto-merge before anything else is read or judged."""
 

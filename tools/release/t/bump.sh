@@ -57,7 +57,7 @@ done <<<"$entries"
 check_eq "CI is not on the list: a workflow change makes a release" "$(grep -cE '^\.github/(workflows/)?$|^\.github/\*|^\.github/workflows/\*' "$LIST")" "0"
 
 # 2. The step, run. A stand-in gh: every call is logged to $GH_LOG. `api repos/<r>/commits/<sha>/pulls` prints the labels in
-# $T/labels/<sha> (none when absent; $T/labels/fail makes it fail); `pr list` the open pull request's number; `pr view` its state;
+# $T/labels/<sha>, or, asked for the body, $T/bodies/<sha> (none when absent; $T/labels/fail makes it fail); `pr list` the open pull request's number; `pr view` its state;
 # `pr create` opens one (numbers from 100); `pr edit` changes its title and body. $GH_HOOK_<verb> (api, list) runs before that call
 # answers: how a test makes main or the branch move during a run.
 mkdir "$T/bin"
@@ -99,6 +99,7 @@ case "$1 $2" in
     if [ -n "${GH_HOOK_api:-}" ]; then eval "$GH_HOOK_api"; unset GH_HOOK_api; fi
     [ -f "$T/labels/fail" ] && exit 1
     sha=${2%/pulls}; sha=${sha##*/}
+    if [[ $* == *.body* ]]; then [ -f "$T/bodies/$sha" ] && cat "$T/bodies/$sha"; exit 0; fi
     [ -f "$T/labels/$sha" ] && cat "$T/labels/$sha"
     exit 0 ;;
   "pr list")
@@ -137,7 +138,7 @@ PJ_TEXT='{
 # world <version>: a bare origin with main at that version (its first commit, a release), the real no-bump list, a clone for the
 # merges ($T/d) and one for the job ($T/w).
 world() {
-  rm -rf "$T/origin.git" "$T/d" "$T/w" "$T/pr" "$T/labels" "$GH_LOG" "$T/public.git" "$T/pub"
+  rm -rf "$T/origin.git" "$T/d" "$T/w" "$T/pr" "$T/labels" "$T/bodies" "$GH_LOG" "$T/public.git" "$T/pub"
   mkdir -p "$T/labels"
   # The public repository, whose tags say what was released: one commit, no tag yet (tag_public adds them).
   git init -q -b main --bare "$T/public.git"
@@ -267,6 +268,7 @@ check_eq "open: GitHub made the commit (createCommitOnBranch, signed): its commi
 check_has "open: the commit was asked of GitHub's API, on main's tip" "api graphql --input -" "$(cat "$GH_LOG")"
 check_has "open: the body names the versions" "goes from 0.22.2 to 0.22.3: a patch release" "$(cat "$T/pr/body")"
 check_has "open: the body holds the notes" "- buzz: subthread-aware wakes" "$(cat "$T/pr/body")"
+check_not "open: no issue is named when the merges name none" "Part of" "$(cat "$T/pr/body")"
 check_not "open: the token is never printed" "$TOKEN" "$out"
 check_not "open: the token is in no gh command line" "$TOKEN" "$(cat "$GH_LOG")"
 
@@ -281,8 +283,15 @@ check_eq "update: the branch moved onto the new tip" "$(git -C "$T/origin.git" r
 check_eq "update: both merges in the notes" "$(at_branch tools/release/notes.md | tail -n +3 | tr '\n' '|')" \
   "- release: a green version change tags itself|- buzz: subthread-aware wakes|- hooks: a second change|"
 check_eq "update: the branch is not the first head" "$([ "$(branch_head)" != "$first" ] && echo moved)" "moved"
+# the issues of the merges it releases, each once, from their pull requests' own lines, in the body alone
+mkdir -p "$T/bodies"
+printf 'Origin: a report.\n\nFixes AB-12\r\n\nText that is Part of CD-9 is no line of its own.\n' >"$T/bodies/$a"
+printf 'Part of AB-12, AB-34\nFixes nothing\n' >"$T/bodies/$b"
 merge "docs: another page" docs/b.md >/dev/null
 bump apply
+check_eq "issues: the body's last line names them" "$(tail -n 1 "$T/pr/body")" "Part of AB-12, AB-34"
+check_not "issues: none is in the notes or the commit" "AB-" "$(at_branch tools/release/notes.md)$(git -C "$T/origin.git" log -1 --format=%B refs/heads/release/next)"
+rm -rf "$T/bodies"
 check_eq "a docs merge after: still pending, the pull request edited" "$(events)" "create edit 100 edit 100 "
 check_eq "a docs merge after: notes unchanged" "$(at_branch tools/release/notes.md | grep -c '^- ')" "3"
 

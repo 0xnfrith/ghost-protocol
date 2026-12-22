@@ -122,6 +122,10 @@ check "dry run: no NOTE when every check has reported" out_lacks '^NOTE'
 check "dry run: nothing was sent" [ "$(writes)" -eq 0 ]
 check "dry run: it says so" out_has '^Dry run: nothing was sent'
 DRY="$T/dry.json"; body_of >"$DRY"
+rs "${A[@]}" --approvals 1
+check "--approvals 1: one approval, of the most recent push too, and nothing else is different" \
+    sh -c "[ $RC -eq 0 ] && [ \"\$(sed -n \"/<<'JSON'\\$/,/^JSON\\$/p\" '$OUT' | sed '1d;\$d' | jq -cS .)\" = \"\$(jq -cS '(.rules[] | select(.type == \"pull_request\") | .parameters) |= (.required_approving_review_count = 1 | .require_last_push_approval = true)' '$DRY')\" ]"
+for n in x 10 -1 ''; do rs "${A[@]}" --approvals "$n"; check "usage: --approvals '$n': exit 2" rc_is 2; done
 
 # 3. The branch and the name.
 world
@@ -580,6 +584,8 @@ mutant "a check listed twice"       '/# guard:dupcheck$/d'
 mutant "a bypass actor"             's/^  bypass_actors: \[\],$/  bypass_actors: [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }],/'
 mutant "checks pinned to no app"    's/, integration_id: (\.\[0\] | tonumber)//'
 mutant "no code-owner review"       's/require_code_owner_review: true,/require_code_owner_review: false,/'
+mutant "approvals ignored"          's/required_approving_review_count: \$approvals,/required_approving_review_count: 0,/'
+mutant "the last push approved by its pusher" 's/require_last_push_approval: (\$approvals > 0),/require_last_push_approval: false,/'
 mutant "force-push allowed"         '/{ type: "non_fast_forward" },/d'
 mutant "strict checks"              's/strict_required_status_checks_policy: false,/strict_required_status_checks_policy: true,/'
 mutant "bypass actors not compared" 's/(\.bypass_actors | sort_by(\.actor_type, \.actor_id))/([])/'

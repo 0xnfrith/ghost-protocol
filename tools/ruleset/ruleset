@@ -3,14 +3,16 @@
 # required checks.
 #
 # Usage:
-#   tools/ruleset/ruleset --repo <owner>/<name> [--branch <branch>] [--checks <file>] [--name <name>]           dry run (the default)
-#   tools/ruleset/ruleset --repo <owner>/<name> [--branch <branch>] [--checks <file>] [--name <name>] --apply   create or update it
+#   tools/ruleset/ruleset --repo <owner>/<name> [--branch <branch>] [--checks <file>] [--name <name>] [--approvals <n>]           dry run (the default)
+#   tools/ruleset/ruleset --repo <owner>/<name> [--branch <branch>] [--checks <file>] [--name <name>] [--approvals <n>] --apply   create or update it
 #   ... [--allow-unreported]   go ahead although a listed check has not reported on <branch>
 #
 # The ruleset covers refs/heads/<branch> (default: the repo's default branch)
 # and is named <name> (default: "Protect <branch>"):
 #   - a change lands only through a pull request, merged by squash. It needs
-#     no approval, except that a change to a path in the repo's CODEOWNERS
+#     <n> approvals (--approvals, default 0). With 1 or more, the most recent
+#     push must also be approved by someone other than its pusher, which the
+#     merge job asks for before it relies on approvals. Also, a change to a path in the repo's CODEOWNERS
 #     file needs a code owner's; a new push dismisses an earlier approval.
 #     GitHub's extra approval for a pull request that Copilot opens under its
 #     own identity stays on, as GitHub sets it by default (it adds an approval
@@ -58,16 +60,17 @@ GP_DIR="$(CDPATH='' cd -- "$SELF_DIR/../.." && pwd -P)"
 usage_error() { echo "ruleset: $*" >&2; echo "Try: tools/ruleset/ruleset --help" >&2; exit 2; }
 fail() { echo "ruleset: $*" >&2; exit 1; }
 
-REPO="" BRANCH="" CHECKS="$GP_DIR/.github/required-checks" NAME="" APPLY=0 ALLOW_UNREPORTED=0
+REPO="" BRANCH="" CHECKS="$GP_DIR/.github/required-checks" NAME="" APPROVALS=0 APPLY=0 ALLOW_UNREPORTED=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --repo)    [ $# -ge 2 ] || usage_error "--repo needs a value"; REPO="$2"; shift 2 ;;
         --branch)  [ $# -ge 2 ] || usage_error "--branch needs a value"; BRANCH="$2"; shift 2 ;;
         --checks)  [ $# -ge 2 ] || usage_error "--checks needs a value"; CHECKS="$2"; shift 2 ;;
         --name)    [ $# -ge 2 ] || usage_error "--name needs a value"; NAME="$2"; shift 2 ;;
+        --approvals) [ $# -ge 2 ] || usage_error "--approvals needs a value"; APPROVALS="$2"; shift 2 ;;
         --apply)   APPLY=1; shift ;;
         --allow-unreported) ALLOW_UNREPORTED=1; shift ;;
-        -h|--help) sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)         usage_error "unknown option: $1" ;;
     esac
 done
@@ -90,6 +93,8 @@ bad_branch() {
 [ -n "$REPO" ] || usage_error "--repo <owner>/<name> is needed"
 if bad_repo "$REPO"; then usage_error "not an <owner>/<name>: $REPO"; fi
 if [ -n "$BRANCH" ] && bad_branch "$BRANCH"; then usage_error "not a branch name: $BRANCH"; fi
+
+case "$APPROVALS" in [0-9]) ;; *) usage_error "--approvals is a number from 0 to 9: $APPROVALS" ;; esac
 
 command -v jq >/dev/null 2>&1 || fail "jq is not installed (https://jqlang.org)"
 command -v gh >/dev/null 2>&1 || fail "gh is not installed (https://cli.github.com)"
@@ -127,7 +132,7 @@ if bad_branch "$BRANCH"; then fail "$REPO's default branch has a name this scrip
 ADMIN="$(jq -r 'if .permissions.admin == true then "yes" else "no" end' "$TMP/repo.json")"
 
 # --- the ruleset this run wants
-jq -n --arg name "$NAME" --arg ref "refs/heads/$BRANCH" --rawfile checks "$TMP/checks.tsv" '{
+jq -n --arg name "$NAME" --arg ref "refs/heads/$BRANCH" --argjson approvals "$APPROVALS" --rawfile checks "$TMP/checks.tsv" '{
   name: $name,
   target: "branch",
   enforcement: "active",
@@ -137,10 +142,10 @@ jq -n --arg name "$NAME" --arg ref "refs/heads/$BRANCH" --rawfile checks "$TMP/c
     { type: "deletion" },
     { type: "non_fast_forward" },
     { type: "pull_request", parameters: {
-        required_approving_review_count: 0,
+        required_approving_review_count: $approvals,
         require_code_owner_review: true,
         dismiss_stale_reviews_on_push: true,
-        require_last_push_approval: false,
+        require_last_push_approval: ($approvals > 0),
         required_review_thread_resolution: false,
         require_extra_approval_for_unattributed_changes: true,
         allowed_merge_methods: ["squash"] } },

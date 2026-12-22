@@ -32,6 +32,15 @@ PLUGIN=ghost-protocol@ghost-protocol
 
 log() { printf '%s gp-entrypoint[%s]: %s\n' "$(date -u +%FT%TZ)" "$VERSION" "$*"; }
 state() { mkdir -p "$GPDIR" && printf '%s %s\n' "$1" "$(date -u +%FT%TZ)" >"$GPDIR/agent-state.tmp" && mv "$GPDIR/agent-state.tmp" "$GPDIR/agent-state"; }
+# A helper that runs once and ends: killed by a signal (its exit is 128 or more, as when memory runs out), it is started again; any other end, good or bad, is its own.
+again() {
+    local rc
+    while :; do
+        rc=0; "$@" || rc=$?
+        [ "$rc" -ge 128 ] || return 0
+        sleep 5
+    done
+}
 
 if [ "$(id -u)" = 0 ] && [ "${1:-agent}" != updater ]; then
     exec setpriv --reuid=node --regid=node --init-groups -- "$0" "$@"
@@ -85,7 +94,7 @@ if [ "$hosted" = 1 ]; then
 fi
 # A hosted agent's waking gifs, put once on its own relay (gp hosted gifs): in the background, so neither their upload nor its failure holds up or stops the start.
 if [ "$hosted" = 1 ]; then
-    ( gp hosted gifs 2>/dev/null | sed -n 's/^GP_GIFS=/waking gifs: /p' >&2 || true ) &
+    ( again gp hosted gifs 2>/dev/null | sed -n 's/^GP_GIFS=/waking gifs: /p' >&2 || true ) &
 fi
 r=$(node /opt/gp/setup.mjs) || true
 if [ "$r" != ok ]; then
@@ -110,7 +119,7 @@ if [ "$bridged" = 1 ]; then
     export GP_BRIDGE_SOCKET
     sleep infinity &
 else
-    gp profile publish --retry 2>>"$GPDIR/profile.log" >/dev/null &
+    again gp profile publish --retry 2>>"$GPDIR/profile.log" >/dev/null &
 fi
 profile_pid=$!
 
@@ -177,7 +186,18 @@ if ! signed_in; then
         gp claude signin-buzz >/dev/null 2>>"$GPDIR/signin.log" &
         signin_pid=$!
     fi
-    until signed_in; do sleep 3; done
+    until signed_in; do
+        sleep 3
+        # The one that asks the owner, killed (its exit is a signal's), asks again; one that ended by itself has said all it has to say.
+        if [ -n "$signin_pid" ] && ! kill -0 "$signin_pid" 2>/dev/null; then
+            rc=0; wait "$signin_pid" || rc=$?
+            signin_pid=""
+            if [ "$rc" -ge 128 ]; then
+                gp claude signin-buzz >/dev/null 2>>"$GPDIR/signin.log" &
+                signin_pid=$!
+            fi
+        fi
+    done
     if [ -n "$signin_pid" ]; then
         # It says it is done and marks the code messages as delivered once the sign-in is there: give it a few seconds for that.
         for _ in $(seq 1 20); do kill -0 "$signin_pid" 2>/dev/null || break; sleep 1; done
@@ -187,7 +207,7 @@ fi
 
 # The release check and the agent's notes (docker/gp/watch.mjs): a newer
 # version to ask the operator about, and the confirm after an update.
-gp update watch 2>>"$GPDIR/update-watch.log" >/dev/null &
+( while :; do gp update watch 2>>"$GPDIR/update-watch.log" >/dev/null || true; sleep 5; done ) &
 watch_pid=$!
 
 # A hosted agent pulls its config again every few minutes (new senders, a new pack) and tells its order service how it is: error after a failed pull, online after a good one.
