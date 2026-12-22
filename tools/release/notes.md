@@ -1,3 +1,3 @@
-# v0.23.30
+# v0.23.31
 
-- install: Claude Code 2.1.354
+- general rules: rules files, auto-mode rules, the owner's settings, guards and skills, on both builds
