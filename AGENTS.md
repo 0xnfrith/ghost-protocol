@@ -77,5 +77,6 @@ Say so when you help someone, and do not promise more.
 
 ## Working in this repository
 
+- Before a pull request opens, run only the tests of what you changed: `tools/check/check changed`, on a clean commit. It names what it leaves to CI, and CI then runs everything. The full run (`tools/check/check` with no argument) is not asked for. For a fix after a red check or a review, run the tests that failed and `tools/check/check changed --since <the head before your fix>`, then push once.
 - Every file here is public. Write no private names, hosts, keys, relay addresses or tracker ids in files or commit messages.
 - A statement in the quick start, in `README.md` or in this file has a check in [`tools/release/t/quickstart.sh`](tools/release/t/quickstart.sh) when it can have one. Change the doc and its check together.

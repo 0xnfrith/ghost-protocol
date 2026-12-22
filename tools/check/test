@@ -22,7 +22,7 @@ chmod +x "$tmp/bin/node"
 # A made-up repository: the script, the pin, a tests-to-run.sh that calls the rows ROWS names, and an origin with main.
 repo="$tmp/repo"
 mkdir -p "$repo/tools/check" "$repo/.github/check" "$repo/backlog/test"
-cp "$here/tools/check/check" "$repo/tools/check/check"
+cp "$here/tools/check/check" "$here/tools/check/changed.sh" "$here/tools/check/covering-tests.mjs" "$repo/tools/check/"
 printf '22.24.0\n' >"$repo/.github/check/node-version"
 cat >"$repo/.github/tests-to-run.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -68,6 +68,45 @@ rm "$repo/backlog/x"
 if (cd "$repo" && env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" NODE_EXIT=1 ROWS="backlog-test" ./tools/check/check >"$tmp/out" 2>&1); then bad "a red row writes no record"; else
   [ ! -f "$tmp/home/.gp/checks/acme/widget/$(git -C "$repo" rev-parse HEAD)" ] && ok "a red row writes no record" || bad "a red row wrote a record"
 fi
+
+# `changed`: the tests of the change alone. node runs the real one for covering-tests.mjs and writes down every other call.
+if real="$(command -v node)"; then
+  cat >"$tmp/bin/node" <<EOF
+#!/bin/sh
+case "\$1" in --version) echo v22.24.0; exit 0 ;; tools/check/covering-tests.mjs) exec "$real" "\$@" ;; esac
+echo "node \$*" >>"$tmp/calls"
+exit "\${NODE_EXIT:-0}"
+EOF
+  printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/npm"; chmod +x "$tmp/bin/npm"
+  g() { git -C "$repo" -c user.name=t -c user.email=t@example.com "$@"; }
+  mkdir -p "$repo/adapters/buzz/src" "$repo/adapters/buzz/test" "$repo/install/test" "$repo/docs"
+  printf '#!/bin/sh\necho "install $*" >>"%s"\n' "$tmp/calls" >"$repo/install/test/run.sh"
+  echo 'export const a = 1;' >"$repo/adapters/buzz/src/a.mjs"
+  echo "import '../src/a.mjs';" >"$repo/adapters/buzz/test/a.test.mjs"
+  echo '// src/a.mjs, in a comment' >"$repo/adapters/buzz/test/b.test.mjs"
+  echo '. install/boot.sh' >"$repo/install/test/boot.test.sh"
+  echo ':' >"$repo/install/boot.sh"
+  g add -A; g commit -qm base; g push -q origin HEAD:main; g fetch -q origin
+  changed() { : >"$tmp/calls"; (cd "$repo" && env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" "$@" >"$tmp/out" 2>&1); }
+  rec() { echo "$tmp/home/.gp/checks/acme/widget/$(git -C "$repo" rev-parse HEAD)"; }
+
+  echo 'export const a = 2;' >"$repo/adapters/buzz/src/a.mjs"; echo x >"$repo/docs/x.md"; g add -A; g commit -qm change
+  if changed ./tools/check/check changed; then ok "changed is green"; else bad "changed: $(cat "$tmp/out")"; fi
+  if [ "$(cat "$tmp/calls")" = "$(printf 'install clean-tree pins\nnode --test test/a.test.mjs')" ]; then ok "only the test that covers the change runs, and the quick guards"; else bad "it ran: $(cat "$tmp/calls")"; fi
+  if grep -q '^left to CI: docs/x.md' "$tmp/out" && grep -qx 'left=docs/x.md' "$(rec).changed" && grep -q '^tests=adapters/buzz/test/a.test.mjs ' "$(rec).changed"; then ok "the record names what ran and what is left to CI"; else bad "the record: $(cat "$(rec).changed")"; fi
+  if [ ! -f "$(rec)" ]; then ok "the full run's record is not written"; else bad "the full run's record is written"; fi
+
+  since="$(git -C "$repo" rev-parse HEAD)"
+  echo ': fixed' >"$repo/install/boot.sh"; g commit -qam fix
+  if changed ./tools/check/check changed --since "$since" && [ "$(cat "$tmp/calls")" = "install boot clean-tree pins" ] && [ ! -f "$(rec).changed" ]; then ok "--since tests the fix alone and writes no record"; else bad "--since: $(cat "$tmp/calls" "$tmp/out")"; fi
+  if changed NODE_EXIT=1 ./tools/check/check changed; then bad "a red test writes no record"; else
+    [ ! -f "$(rec).changed" ] && ok "a red test writes no record" || bad "a red test wrote a record"
+  fi
+  if changed ./tools/check/check changed extra; then bad "another argument is refused"; else ok "another argument is refused"; fi
+else
+  echo "skip  changed: no node here"
+fi
+if grep -rq 'check/check changed' "$here/.github/workflows"; then bad "a workflow calls changed: CI runs everything"; else ok "no workflow calls changed"; fi
 
 # CI calls the script, and every setup-node reads the pin file
 for pair in "adapter-tests.yml:tools/check/check adapter-tests" "rollout-check-test.yml:tools/check/check rollout-check-test" "backlog-test.yml:tools/check/check backlog-test" "install-test.yml:/bin/bash tools/check/check install-test"; do

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # tools/check/check: this repository's tests, run on a builder's machine exactly as CI runs them, and the record that they passed at a commit.
 #
-#   tools/check/check                 what CI would run for this branch against origin/main (.github/tests-to-run.sh decides, as the `changes` job
+#   tools/check/check changed         only the tests of what this branch changes against origin/main, then the record a pull request is opened on (changed.sh)
+#   tools/check/check changed --since <commit>   the same for what the branch's own commits changed after <commit> (a fix); no record
+#   tools/check/check                 the full run, which nothing requires before a pull request: what CI would run for this branch against origin/main (.github/tests-to-run.sh decides, as the `changes` job
 #                                     does), every row it can run here, then the record
 #   tools/check/check <row> ...       one or more rows by name, as the test workflows call it (no record)
 #   tools/check/check toolchain       the pinned tools only: exit 2 when one is not the pinned version
@@ -14,9 +16,9 @@
 # macOS too, with Homebrew's ImageMagick and Tesseract), `evals` (a real agent signed in with CI's secret Claude token), and the secret scan of
 # `gates` (CI fetches its pinned gitleaks; this script runs the rest of `gates`).
 #
-# THE RECORD (the same in every repository of ours, so a pull request can be opened only from a commit that passed): on a green run with no row named,
+# THE RECORD (the same in every repository of ours, so a pull request can be opened only from a commit whose change was tested): on a green run with no row named,
 # ~/.gp/checks/<owner>/<repo>/<commit> and the log beside it, <commit>.log. key=value lines: repo, commit, tree, clean, result, started, ended, ran,
-# skipped (name:reason), toolchain, log_sha256. A worktree with changes is refused before anything runs: a record describes a commit.
+# skipped (name:reason), toolchain, log_sha256. `changed` writes <commit>.changed and its log, with two more lines, tests and left (to CI). A worktree with changes is refused before anything runs: a record describes a commit.
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -67,6 +69,17 @@ skip_reason() {
 needs_node() { case "$1" in adapter-tests | rollout-check-test | backlog-test | tool-tests) return 0 ;; *) return 1 ;; esac; }
 KNOWN="install-test blackout-test adapter-tests rollout-check-test backlog-test tool-tests evals gates"
 
+MODE=full SINCE=""
+if [ "${1:-}" = changed ]; then
+  MODE=changed
+  case "$#:${2:-}" in
+    1:) ;;
+    3:--since) SINCE="$(git rev-parse --verify --quiet "$3^{commit}")" || die "no commit $3" ;;
+    *) die "usage: tools/check/check changed [--since <commit>]" ;;
+  esac
+  set --
+fi
+
 case "${1:-}" in
   toolchain) pinned_node; echo; exit 0 ;;
   rows) for r in $KNOWN; do s="$(skip_reason "$r")"; echo "$r${s:+ (skipped here: $s)}"; done; exit 0 ;;
@@ -90,15 +103,56 @@ commit="$(git rev-parse HEAD)" || die "no HEAD"
 tree="$(git rev-parse 'HEAD^{tree}')"
 tc="$(pinned_node)" || exit 2
 git fetch -q origin main 2>/dev/null || true
-out="$(mktemp)"
-EVENT=pull_request BASE="$(git merge-base origin/main HEAD)" HEAD="$commit" GITHUB_OUTPUT="$out" GITHUB_STEP_SUMMARY=/dev/null bash .github/tests-to-run.sh >/dev/null || die "tests-to-run.sh failed"
-mapfile -t called < <(grep -E '^[a-z-]+=true$' "$out" | cut -d= -f1)
-rm -f "$out"
 dir="$HOME/.gp/checks/$REPO"
 mkdir -p "$dir"
 log="$dir/$commit.log"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ran=() skipped=() rc=0
+# write_record <file> [line ...]: the record of a green run, with the lines given before the log's hash; nothing when a part was red or the worktree changed.
+write_record() {
+  local file=$1 ended
+  shift
+  ended="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [ "$rc" -eq 0 ] || die "a row failed: no record is written" 1
+  [ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain)" ] || die "the worktree changed while the check ran: no record is written" 1
+  {
+    echo "repo=$REPO"
+    echo "commit=$commit"
+    echo "tree=$tree"
+    echo "clean=yes"
+    echo "result=green"
+    echo "started=$started"
+    echo "ended=$ended"
+    echo "ran=${ran[*]}"
+    echo "skipped=${skipped[*]}"
+    echo "toolchain=$tc"
+    [ $# -eq 0 ] || printf '%s\n' "$@"
+    echo "log_sha256=$(sha256sum "$log" | cut -d' ' -f1)"
+  } >"$file"
+  echo "check: green at ${commit:0:12}; record $file${skipped:+ (skipped: ${skipped[*]})}"
+}
+
+# The tests of the change alone, for a builder before a pull request opens (changed.sh). Its record is <commit>.changed; a run since a commit writes none.
+if [ "$MODE" = changed ]; then
+  # shellcheck source=changed.sh disable=SC1091
+  . tools/check/changed.sh
+  log="$dir/$commit.changed.log"
+  files=() tests=() left=()
+  : >"$log"
+  run_changed "$SINCE"
+  if [ -n "$SINCE" ]; then
+    [ "$rc" -eq 0 ] || die "a test failed" 1
+    echo "check: green for what this branch changed after ${SINCE:0:12} (no record: it is a part of the change)"
+    exit 0
+  fi
+  write_record "$dir/$commit.changed" "tests=${tests[*]}" "left=${left[*]}"
+  exit 0
+fi
+
+out="$(mktemp)"
+EVENT=pull_request BASE="$(git merge-base origin/main HEAD)" HEAD="$commit" GITHUB_OUTPUT="$out" GITHUB_STEP_SUMMARY=/dev/null bash .github/tests-to-run.sh >/dev/null || die "tests-to-run.sh failed"
+mapfile -t called < <(grep -E '^[a-z-]+=true$' "$out" | cut -d= -f1)
+rm -f "$out"
 : >"$log"
 for r in "${called[@]}"; do
   s="$(skip_reason "$r")"
@@ -106,20 +160,4 @@ for r in "${called[@]}"; do
   echo "== $r" | tee -a "$log"
   if run_row "$r" >>"$log" 2>&1; then ran+=("$r"); echo "PASS $r"; else rc=1; echo "FAIL $r (log: $log)"; fi
 done
-ended="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-[ "$rc" -eq 0 ] || die "a row failed: no record is written" 1
-[ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain)" ] || die "the worktree changed while the check ran: no record is written" 1
-{
-  echo "repo=$REPO"
-  echo "commit=$commit"
-  echo "tree=$tree"
-  echo "clean=yes"
-  echo "result=green"
-  echo "started=$started"
-  echo "ended=$ended"
-  echo "ran=${ran[*]}"
-  echo "skipped=${skipped[*]}"
-  echo "toolchain=$tc"
-  echo "log_sha256=$(sha256sum "$log" | cut -d' ' -f1)"
-} >"$dir/$commit"
-echo "check: green at ${commit:0:12}; record $dir/$commit${skipped:+ (skipped: ${skipped[*]})}"
+write_record "$dir/$commit"
