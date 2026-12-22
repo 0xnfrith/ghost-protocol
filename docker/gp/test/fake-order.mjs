@@ -46,6 +46,8 @@ export async function fakeOrder({ pack = null } = {}) {
     ...(s.zernioKey === undefined ? {} : { zernioKey: s.zernioKey }),
     ...(s.trendtrack === undefined ? {} : { trendtrack: s.trendtrack }),
     ...(s.storage === undefined ? {} : { storage: s.storage }),
+    ...(s.backup === undefined ? {} : { backup: s.backup }),
+    ...(s.restoreUrl ? { restore: { run: s.restore.run, url: s.restoreUrl } } : {}),
     ...(s.pack === null ? { pack: null } : { pack: { name: s.pack.name, sha256: s.pack.sha256, url: s.packUrl ?? `${s.origin}/v1/machine/pack?${s.pack.query}`, expiresAt: Date.now() + 300_000 } }),
   });
   // Whether the request carries the agent's own fresh, unused event for this URL and method (and this body).
@@ -104,6 +106,35 @@ export async function fakeOrder({ pack = null } = {}) {
       s.posted.push([req.url, body.toString("utf8")]);
       if (s.postRedirect) return send(302, "", { location: "/v1/machine/other" });
       return send(s.postStatus ?? 200, s.postAnswer ?? { ok: true, url: "https://media.test/signed" });
+    }
+    // The restore routes (restore.mjs): `restore` is { run, nonce } as the boot answer gave it; a recipient is taken once with that nonce, and kept in `restoreRecipient`.
+    if (req.method === "POST" && (req.url === "/v1/machine/restore-recipient" || req.url === "/v1/machine/restore-done")) {
+      if (!agentEvent(req, body)) return refused();
+      const b = JSON.parse(body.toString("utf8"));
+      if (!s.restore || b.run !== s.restore.run || b.nonce !== s.restore.nonce) return send(409, { ok: false, error: "conflict" });
+      if (req.url.endsWith("recipient")) {
+        if (s.restoreRecipient) return send(409, { ok: false, error: "conflict" });
+        s.restoreRecipient = b.recipient;
+      } else {
+        s.restoreDone = true;
+        s.restoreMarker = b.marker;
+      }
+      return send(200, { ok: true });
+    }
+    // The backup routes (gp backup run): `backupKey` is the answer of the key route (a test sets it), and each report is kept in `backupsDone`.
+    if (req.method === "POST" && req.url === "/v1/machine/backup-key") {
+      if (!agentEvent(req, body)) return refused();
+      if (body.toString("utf8") !== "{}") return send(400, { ok: false, error: "bad_request" });
+      return s.backupKey ? send(200, { ok: true, ...s.backupKey }) : send(409, { ok: false, error: "conflict" });
+    }
+    if (req.method === "POST" && req.url === "/v1/machine/backup-done") {
+      if (!agentEvent(req, body)) return refused();
+      // A test sets `backupDoneStatus` to have the report refused, or `backupDoneHang` to have it get no answer; each try is kept in `backupDoneTries`.
+      (s.backupDoneTries ??= []).push(JSON.parse(body.toString("utf8")));
+      if (s.backupDoneHang) return req.socket.destroy();
+      if (s.backupDoneStatus) return send(s.backupDoneStatus, { ok: false, error: "unavailable" });
+      (s.backupsDone ??= []).push(JSON.parse(body.toString("utf8")));
+      return send(200, { ok: true });
     }
     // The agent's stop route (the owner's Stop in Buzz): each call is kept in `stopAsks` with its body, and answers the next of `stopQueue` (true: there was a request), `stopStatus` and `stopAnswer` replace the answer.
     if (req.method === "POST" && req.url === "/v1/machine/stop") {

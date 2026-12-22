@@ -24,6 +24,10 @@
 //   .gp/waking-gifs.json   {relay, there}: the waking gifs found or put on the agent's relay (gp hosted gifs, wakinggifs.mjs)
 //   .gp/onboarding.json    the owner's onboarding questions as the order service's config gave them (gp onboarding, onboarding.mjs)
 //   .gp/onboarding-state.json  the onboarding that was begun: its questions, the owner's answers, and when it was done
+//   .gp/backup-running.json  {pid, at}: a backup under way (gp backup run), which keeps the pulse busy so that the box is not stopped in the middle of it
+//   .gp/restore.json       {run, nonce}: a restore of this agent onto this new box, from its boot answer (restore.mjs); gone when the run is done
+//   .gp/restore-identity   the box's one-time age identity for that run (0600; never printed), gone with it
+//   .gp/backup.json        {recipient}: the age public key backups are encrypted to, when the order service names one; none means no backups (hosted.mjs, backup.mjs)
 //   .gp/zernio-key         the key of the machine's own Zernio profile, when the order service gave one (0600; hosted.mjs, never printed)
 //   .gp/stop.json          {since, handled}: what gp stop watch has stopped for, so that a restart answers nothing twice (stop.mjs)
 //   .gp/signin.json        {since, handled}: what the owner's Claude sign-in over Buzz has handled (gp claude signin-buzz, signin.mjs)
@@ -79,6 +83,12 @@ export const L = {
   hosted: join(GPDIR, "hosted.json"),
   wakingGifs: join(GPDIR, "waking-gifs.json"),
   pack: join(GPDIR, "pack.json"),
+  backup: join(GPDIR, "backup.json"),
+  backupLock: join(GPDIR, "backup-running.json"),
+  // The last failed backup run, {at, count} (backuprun.mjs): the next run waits, longer after each failure, so a backup that keeps failing does not keep the box awake.
+  backupFailed: join(GPDIR, "backup-failed.json"),
+  restoreRun: join(GPDIR, "restore.json"),
+  restoreIdentity: join(GPDIR, "restore-identity"),
   pulse: join(GPDIR, "pulse.json"),
   signin: join(GPDIR, "signin.json"),
   stop: join(GPDIR, "stop.json"),

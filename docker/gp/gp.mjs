@@ -24,6 +24,7 @@
 //   gp brand status|name|create|wait|look|join|media|posted|sync|watch  the brand's Buzz git repository: made or joined with the owner's yes, and saved by itself (brand.mjs)
 //   gp owner show|set|unset|add|remove   what the owner decided about their agent: the decisions they keep, how they read, task roots, id patterns (owner.mjs)
 //   gp managed show|install        the managed baseline drop-in of a box with a root helper: what is installed, and the helper's check and install of the agent's candidate (managed.mjs)
+//   gp backup status|list|pack|unpack  the agent packed for a backup, encrypted on the machine to the order service's backup recipient, and a backup unpacked into a new folder (backup.mjs)
 //   gp bridge                      the Desktop bridge's container end, for an agent whose key Buzz Desktop holds: JSON lines on stdin and stdout (bridge.mjs)
 import { GpError, makeOut } from "./out.mjs";
 
@@ -52,6 +53,7 @@ const COMMANDS = {
   managed: async (argv, out) => (await import("./managed.mjs")).managed(argv, out),
   owner: async (argv, out) => (await import("./owner.mjs")).owner(argv, out),
   bridge: async (argv, out) => (await import("./bridge.mjs")).bridge(argv, out),
+  backup: async (argv, out) => (await import("./backup.mjs")).backup(argv, out),
 };
 
 export async function main(argv, out = makeOut()) {

@@ -360,6 +360,30 @@ test("the config's word on storage is kept in the hosted state: true is storage,
   await s.close();
 });
 
+test("the config's backup recipient is kept in .gp/backup.json, removed when the config names none, and a recipient that is not one is refused", async () => {
+  reset();
+  const { newIdentity, recipientOf } = await import("../age.mjs");
+  const id = newIdentity();
+  const s = await fakeOrder();
+  s.backup = { recipient: recipientOf(id) };
+  await boot(s);
+  assert.deepEqual(readJson(L.backup), { recipient: recipientOf(id) });
+  s.backup = null;
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.equal(existsSync(L.backup), false, "null is no backups");
+  s.backup = { recipient: recipientOf(id) };
+  assert.equal((await gp(["sync"])).code, 0);
+  for (const bad of [{ recipient: "age1nope" }, { recipient: id }, { recipient: 1 }, {}, "x", 1]) {
+    s.backup = bad;
+    assert.equal((await gp(["sync"])).error, "bad-config", JSON.stringify(bad));
+  }
+  assert.deepEqual(readJson(L.backup), { recipient: recipientOf(id) }, "a config that is refused changes nothing");
+  delete s.backup;
+  assert.equal((await gp(["sync"])).code, 0);
+  assert.equal(existsSync(L.backup), false, "no word on it is no backups");
+  await s.close();
+});
+
 test("Trend Tracker's tools are in Claude's file unless the config says the machine has none: then only the entry this image wrote is taken out", async () => {
   reset();
   delete process.env.GP_CHROME_MCP_JS;
