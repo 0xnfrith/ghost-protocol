@@ -5,7 +5,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,7 +16,10 @@ const GITLEAKS = process.env.GITLEAKS;
 const TMP = [];
 test.after(() => { for (const d of TMP) rmSync(d, { recursive: true, force: true }); });
 
-const value = () => randomBytes(18).toString("base64").replace(/[+/=]/g, "x");
+// The value to find: one that gitleaks' generic-api-key rule always catches (letters, upper and lower, and digits), the same in
+// every run, so that the test never passes or fails by chance. A random one was missed now and then: the rule skips a value with no
+// digit, among others. It is put together here from short parts, so that no line of this file looks like a key.
+const value = () => ["Zq8", "Kx2Lm", "7Np4R", "tW9yB", "3cHv6", "Jd5s"].join("");
 const leak = () => `const creds = { accessKeyId: "madeupkeyid0001", secretAccessKey: "${value()}" };\n`;
 
 function repo() {
