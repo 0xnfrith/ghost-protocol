@@ -31,6 +31,9 @@
 //   .gp/guard.json        {event}: the owner's newest signed `/allow`, which the hook that guards the Buzz tools checks on every call (gp guard, guard.mjs)
 //   .gp/guard-state.json  {since, handled}: what gp guard watch has handled, so that a restart answers nothing twice (guard.mjs)
 //   .gp/managed/          the managed baseline the agent asks for (10-gp-baseline.json), on a box that has one (gp managed, managed.mjs), and the owner's model and effort (90-client.json)
+//   .gp/rules.json        {files: {name: sha256}}: the rules files GHOST Protocol last wrote in ~/.claude/rules, each named ghost-protocol-*.md (rules.mjs)
+//   .gp/owner.json        what the owner decided about their agent: the decisions they keep, how they read, task roots, id patterns (gp owner, owner.mjs)
+//   .gp/owner-options.json  {names}: the plugin options setup last wrote from the owner's settings into the user's settings, so an unset one is taken back
 //   .gp/chrome-profile/   the agent's one shared Chrome's profile, which keeps the owner's sign-ins (gp chrome, chrome.mjs)
 //   .gp/chrome.lock       held by the start of that Chrome, so that two starts make one
 //   .gp/brand.json        the brand repository this machine uses: none, waiting to be added to one, being set up, or connected (gp brand, brand.mjs)
@@ -93,6 +96,12 @@ export const L = {
   onboarding: join(GPDIR, "onboarding.json"),
   onboardingState: join(GPDIR, "onboarding-state.json"),
   skills: join(DATA, ".claude", "skills"),
+  // Claude Code's user rules folder, which it loads in every session: GHOST Protocol's own rules files there are named ghost-protocol-*.md (rules.mjs).
+  rules: join(DATA, ".claude", "rules"),
+  rulesState: join(GPDIR, "rules.json"),
+  // What the owner decided about their agent, typed (owner.mjs, gp owner).
+  owner: join(GPDIR, "owner.json"),
+  ownerOptions: join(GPDIR, "owner-options.json"),
   home: join(ROOT, NAME),
   claudeMd: join(ROOT, NAME, "CLAUDE.md"),
   manifest: join(ROOT, NAME, ".ghost-protocol", "instance.toml"),

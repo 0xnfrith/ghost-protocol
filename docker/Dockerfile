@@ -54,6 +54,10 @@ COPY docker/folders/vectors.json /opt/folders/vectors.json
 RUN ln -s /opt/ghost-protocol/adapters/buzz/node_modules /opt/gp/node_modules \
     && chmod 755 /opt/gp/gp.mjs /opt/gp/gp && ln -s /opt/gp/gp /usr/local/bin/gp
 COPY docker/managed-settings.json /etc/claude-code/managed-settings.json
+# The auto-mode rules GHOST Protocol ships (settings/automode.json) go into the image's own managed settings, the free build's place for them: managed
+# settings merge with the owner's own, and the agent cannot edit them. A box with the managed baseline carries them there instead (docker/gp/managed.mjs).
+RUN GP_ROOT=/opt/ghost-protocol node --input-type=module -e 'const m = await import("/opt/gp/managed.mjs"); m.writeImageManaged("/etc/claude-code/managed-settings.json");' \
+    && chmod 644 /etc/claude-code/managed-settings.json
 COPY docker/entrypoint.sh /usr/local/bin/gp-entrypoint
 COPY docker/node-env.sh /usr/local/lib/gp/node-env.sh
 RUN chmod 755 /usr/local/bin/gp-entrypoint && chmod 644 /usr/local/lib/gp/node-env.sh && echo "${GP_IMAGE_VERSION}" > /etc/gp-image-version \

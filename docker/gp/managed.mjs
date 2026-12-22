@@ -26,6 +26,8 @@ import { join } from "node:path";
 import { GpError } from "./out.mjs";
 import { GPDIR, L, PLUGIN_ID, ROOT } from "./layout.mjs";
 import { writeFileAtomic } from "./files.mjs";
+import { GP_ROOT } from "./paths.mjs";
+import { OWNER_OPTION_NAMES, TASK_RULES } from "./owner.mjs";
 
 export const NAME = "10-gp-baseline.json";
 export const CLIENT = "90-client.json";
@@ -58,7 +60,69 @@ const OPTION_RULES = {
   unattended: (v) => v === "on",
   load_proof: (v) => v === "off",
   status_line: (v) => v === "on" || v === "off",
+  // The owner's task roots and their reactions (owner.mjs, gp owner): the same rules as the owner's settings.
+  ...Object.fromEntries(OWNER_OPTION_NAMES.map((n) => [n, TASK_RULES[n === "task_roots" ? "roots" : n.slice("task_".length)]])),
 };
+
+// AUTO MODE'S RULES. GHOST Protocol ships two lists of auto-mode rules, settings/automode.json: hard_deny (actions that are never allowed) and soft_deny (actions that
+// need the owner's word). Never allow: a list that lets the agent do more is not GHOST Protocol's to ship. Claude Code merges a list from every settings source, and a list that is
+// set replaces its own defaults unless it holds "$defaults", so each list that has rules goes out with "$defaults" first: Claude Code's own rules stay, and so do the owner's, in
+// their own settings. The free build carries them in the image's managed-settings.json (imageManaged, at the image's build); a box with the managed baseline in the baseline,
+// whose check takes exactly the image's lists and nothing else.
+export const AUTOMODE_LISTS = ["hard_deny", "soft_deny"];
+export const AUTOMODE_RULE_MAX = 2000;
+export const automodePath = () => join(GP_ROOT, "settings", "automode.json");
+
+/** The reasons the shipped auto-mode file's value is not one GHOST Protocol may ship: [] when it is. */
+export function checkShippedAutoMode(v) {
+  if (!isObject(v)) return ["not a JSON object"];
+  const bad = [];
+  for (const k of Object.keys(v)) if (!AUTOMODE_LISTS.includes(k)) bad.push(`key ${k} is not allowed: only ${AUTOMODE_LISTS.join(" and ")}`);
+  for (const k of AUTOMODE_LISTS) {
+    if (!(k in v)) continue;
+    const l = v[k];
+    if (!Array.isArray(l)) bad.push(`${k} must be a list`);
+    else {
+      if (l.some((r) => typeof r !== "string" || !r.trim() || r.length > AUTOMODE_RULE_MAX || /[\u0000-\u001f\u007f]/.test(r))) bad.push(`each rule of ${k} must be one line of 1 to ${AUTOMODE_RULE_MAX} characters`);
+      if (l.some((r) => typeof r === "string" && r.trim().startsWith("$"))) bad.push(`${k} may not hold a $ entry: "$defaults" is added`);
+      if (new Set(l).size !== l.length) bad.push(`${k} has the same rule twice`);
+    }
+  }
+  return bad;
+}
+
+/**
+ * The auto-mode rules this image ships, as settings carry them ({ hard_deny?: ["$defaults", ...], soft_deny?: [...] }), or null when both lists are empty. A shipped file that
+ * fails checkShippedAutoMode is a GpError: the image is wrong (a test holds the file), and nothing should carry it.
+ */
+export function shippedAutoMode(path = automodePath()) {
+  let v;
+  try {
+    v = JSON.parse(readFileSync(path, "utf8"));
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw new GpError("bad-automode", `${path} is not JSON`);
+  }
+  const bad = checkShippedAutoMode(v);
+  if (bad.length) throw new GpError("bad-automode", `${path} is refused: ${bad.join("; ")}`);
+  const out = {};
+  for (const k of AUTOMODE_LISTS) if (Array.isArray(v[k]) && v[k].length) out[k] = ["$defaults", ...v[k]];
+  return Object.keys(out).length ? out : null;
+}
+
+/** The image's own managed settings with the shipped auto-mode rules in them (the free build's place for them): `base` is docker/managed-settings.json's value. */
+export function imageManaged(base, am = shippedAutoMode()) {
+  const out = { ...base };
+  delete out.autoMode;
+  if (am) out.autoMode = am;
+  return out;
+}
+
+/** The image's build: rewrites the managed settings file with the shipped auto-mode rules (Dockerfile). */
+export function writeImageManaged(path, am = shippedAutoMode()) {
+  const base = JSON.parse(readFileSync(path, "utf8"));
+  writeFileAtomic(path, textOf(imageManaged(base, am)), 0o644);
+}
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const sameList = (a, b) => Array.isArray(a) && a.length === b.length && b.every((x) => a.includes(x)) && new Set(a).size === a.length;
@@ -69,7 +133,7 @@ const sameList = (a, b) => Array.isArray(a) && a.length === b.length && b.every(
  * `skillOverrides["auto-mode-setup"]` off (Claude Code offers to teach auto mode about the environment in a dialog of its own, which the key does not cover) and `switchModelsOnFlag` (a safeguard flag
  * switches the model with no question first, the other dialog it does not cover).
  */
-export function baseline(options) {
+export function baseline(options, { autoMode: am = shippedAutoMode() } = {}) {
   return {
     channelsEnabled: true,
     allowedChannelPlugins: CHANNEL_PLUGINS.map((p) => ({ ...p })),
@@ -81,14 +145,17 @@ export function baseline(options) {
     },
     skillOverrides: { "auto-mode-setup": "off" },
     switchModelsOnFlag: true,
+    ...(am ? { autoMode: am } : {}),
   };
 }
 
 /** The reasons a value is not a baseline this module would put in place: [] when it is one. Never says what a value was. */
-export function checkBaseline(v) {
+export function checkBaseline(v, { autoMode: am = shippedAutoMode() } = {}) {
   const bad = [];
   if (!isObject(v)) return ["not a JSON object"];
-  for (const k of Object.keys(v)) if (!["channelsEnabled", "allowedChannelPlugins", "pluginConfigs", "permissions", "skillOverrides", "switchModelsOnFlag"].includes(k)) bad.push(`key ${k} is not allowed`);
+  for (const k of Object.keys(v)) if (!["channelsEnabled", "allowedChannelPlugins", "pluginConfigs", "permissions", "skillOverrides", "switchModelsOnFlag", "autoMode"].includes(k)) bad.push(`key ${k} is not allowed`);
+  // Auto mode's rules: exactly the image's own lists, or none when it ships none. The agent wrote the candidate, so a rule of its own (an allow, above all) never goes in.
+  if (am === null ? "autoMode" in v : JSON.stringify(v.autoMode) !== JSON.stringify(am)) bad.push(am === null ? "autoMode is not allowed: this image ships no auto-mode rules" : "autoMode is not the image's own auto-mode rules");
   if (JSON.stringify(v.skillOverrides) !== JSON.stringify({ "auto-mode-setup": "off" })) bad.push("skillOverrides must switch the auto-mode-setup skill off, and nothing else");
   if (v.switchModelsOnFlag !== true) bad.push("switchModelsOnFlag must be true");
   if (v.channelsEnabled !== true) bad.push("channelsEnabled must be true");

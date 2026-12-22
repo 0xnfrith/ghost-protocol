@@ -361,6 +361,22 @@
       "description": "The glossary the glossary warn reads, a path to a JSON file (its format is in hooks/README.md, Glossary warn). Empty (the default): glossary.json in Claude Code's own folder (CLAUDE_CONFIG_DIR, else ~/.claude).",
       "default": ""
     },
+    "guards": {
+      "type": "string",
+      "title": "Guards",
+      "description": "on (the default): GHOST Protocol's guards refuse a Buzz message that holds a secret or a card number, a Buzz link wrapped in markdown or cut short, an id of yours (gp owner add ids <prefix>) with no plain name, a message to someone else that does not start with your agent's marker, or an approval ask out of its shape, and a command that prints the environment; each refusal says what to write instead. off: none of them.",
+      "options": [
+        "on",
+        "off"
+      ],
+      "default": "on"
+    },
+    "guards_off": {
+      "type": "string",
+      "title": "Guards switched off",
+      "description": "A comma list of the guards to switch off one by one: secrets, environment, buzz-links, bare-ids, on-behalf, approval-ask. Empty (the default): all of them are on.",
+      "default": ""
+    },
     "load_proof": {
       "type": "string",
       "title": "Load proof",

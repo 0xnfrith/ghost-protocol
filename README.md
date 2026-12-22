@@ -563,9 +563,10 @@ The plugin ships these Claude Code hooks. [`hooks/README.md`](hooks/README.md) e
 - **Load proof:** at a start of the instance's own `claude`, the sha256 and first line of its class file and its team repo's `AGENTS.md` go to a `proof.json` in its state folder, and one line to a Buzz channel, so the operator can tell which rules an agent started with (see the [hooks README](hooks/README.md#load-proof)).
 - **Session id and turn state:** for the start script, in the instance's own session only (see [Fresh starts](#fresh-starts)).
 - **Work ledger:** the list of what a turn left running (Claude Code's own `background_tasks` of a Stop, a SubagentStop; unknown at a StopFailure), for the pulse's busy answer, in the instance's own session only (see the [hooks README](hooks/README.md#work-ledger)). A resumed session is told which of that work a stop cut off (`hooks/resume-recover`, once).
+- **Guards:** a Buzz message that holds a secret or a card number, a Buzz link wrapped in markdown or cut short, an id of the owner's systems with no plain name, a message to someone else not marked as the agent's, or an approval ask out of its shape, and a command that prints the environment, are refused, each with what to write instead (see the [hooks README](hooks/README.md#guards)). Each guard has its own switch.
 - **Unattended mode's permission hook** (Buzz adapter): off unless [unattended mode](#unattended-mode) is on.
 
-The first eight are on by default, each switched off by its own plugin setting. The session-id, turn-state and work-ledger hooks have no switch: they act only in the `claude` the start script launched. The permission hook follows `unattended`.
+The first nine are on by default, each switched off by its own plugin setting. The session-id, turn-state and work-ledger hooks have no switch: they act only in the `claude` the start script launched. The permission hook follows `unattended`.
 
 ## Status line
 
@@ -576,6 +577,16 @@ The first eight are on by default, each switched off by its own plugin setting. 
 [`adapters/buzz/`](adapters/buzz/) connects the agent to a [Buzz](https://github.com/block/buzz) relay. It is a Claude Code channel: when someone mentions the agent in one of its Buzz rooms (a list you choose, or every room it is in), or writes to it in a direct message, the message is pushed into the running Claude Code session. Replies go out through Block's buzz-mcp server. It reconnects after drops, catches up on what it missed, and never delivers a message twice.
 
 Channels are a Claude Code research preview, so the adapter runs only in an interactive session started with `--channels`, on a machine whose Claude Code managed settings allow the channel. Setup, configuration, security notes and limits are in [`adapters/buzz/README.md`](adapters/buzz/README.md).
+
+## General rules
+
+The good manners of any personal agent, on both ways of running it (on the owner's computer and hosted), live in places of their own rather than in the system prompt, which has a cap ([`docker/gp/prompt.mjs`](docker/gp/prompt.mjs), `PROMPT_MAX`):
+
+- **Rules files,** [`rules/`](rules/README.md): each start copies them to `~/.claude/rules/` as `ghost-protocol-<name>.md`, which Claude Code loads in every session. An update replaces them; the owner's own rules there, under any other name, and the owner's core memory are never touched.
+- **Auto-mode rules,** [`settings/automode.json`](settings/automode.json): actions that are never allowed (`hard_deny`) and actions that need the owner's word (`soft_deny`). The image's managed settings carry them, or, on a box with the managed baseline, the baseline does, always after Claude Code's own (`$defaults`). An owner's own auto-mode rules in their settings keep working beside them.
+- **The owner's settings,** `gp owner` ([`docker/gp/owner.mjs`](docker/gp/owner.mjs)): one typed file, `/data/.gp/owner.json`, for what the owner decided about their agent: the decisions they keep for themselves, how they read (on a phone, colours they cannot tell apart), task roots and their reactions, the id prefixes of their own systems and the guards' markers. The agent reads it as a rules file, `ghost-protocol-owner.md`; task roots reach the plugin's options at the next start.
+- **Guards,** [`hooks/guards`](hooks/README.md#guards), above.
+- **Skills,** [`skills/`](skills/README.md): the skills of the agent's own way of working, which every agent has with the plugin.
 
 ## Agents
 

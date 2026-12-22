@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# guards: a Claude Code PreToolUse hook on Bash and on the Buzz tools that post text (send, reply_in_subthread, edit, and the channel's
+# task_open). It holds the general manners of a personal agent that a check can see, for every owner alike, and refuses a call that breaks
+# one, saying what is wrong and what to write instead. The guards, each by its name:
+#   secrets        a message that holds a secret (a key, a token, a private key, a password-manager reference) or a card number
+#   environment    a shell command that prints the environment, or the value of a setting that looks like a secret
+#   buzz-links     a Buzz link wrapped in markdown, or whose id is cut short
+#   bare-ids       an id of the owner's own systems (their prefixes: gp owner add ids <prefix>) with no plain name beside it
+#   on-behalf      a message to someone other than the owner that does not start with the agent's marker
+#   approval-ask   an ask for the owner's approval ("Approval needed: ...") that is out of its short, fixed shape
+# The plugin option guards (on by default) switches them all off; guards_off is a comma list of the names to switch off one by one.
+#
+# A guard that cannot decide lets the call through, but for secrets and environment, which refuse. The reason never quotes what it read,
+# and the log names the guard and the tool only. Logic: guards.mjs next to this file, and one module per guard in lib/guards/. Node 18
+# or later. Tests: adapters/buzz/test/guards.test.mjs.
+set -u
+HOOKS_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || exit 0
+# shellcheck source=lib/hook.sh
+. "$HOOKS_DIR/lib/hook.sh" || exit 0
+hook_on guards || exit 0
+command -v node >/dev/null 2>&1 || exit 0
+[ -r "$HOOKS_DIR/guards.mjs" ] || exit 0
+GUARDS_OFF="$(hook_option guards_off)" GUARDS_STATE="$(hook_state_dir)" node "$HOOKS_DIR/guards.mjs"
+exit 0
