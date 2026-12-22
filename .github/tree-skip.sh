@@ -15,8 +15,8 @@
 #   - the first of them whose `evals / evals` job ran and passed recorded the tree its jobs ran on, in the annotation `tested tree` of its
 #     `Which tests apply` job (written by tests.yml: `tree=<tree> commit=<commit>`), and that tree is the pushed commit's, all 40
 #     hexadecimal characters of it. An older run, one with no such annotation, or a different tree never counts;
-#   - that run's `evals / evals` job evaluated: it has no annotation titled "Evals not run" (a job that passed because the daily cap was
-#     reached and GP_EVAL_CAP_SKIP was on, evals/ci/run, ran no eval, so it has no verdict to lend).
+#   - that run's `evals / evals` job evaluated: it has no annotation titled "Evals not run" (a job that passed because the daily cap, or
+#     Anthropic's usage limit, was reached and GP_EVAL_CAP_SKIP was on, evals/ci/run, did not run its evals, so it has no verdict to lend).
 # Anything else, and any read that fails, leaves the evals to run as before: the script never fails the job, and says why it did not skip.
 #
 # Reads from the environment: GITHUB_REPOSITORY, EVENT, REF (github.ref), SHA (the pushed commit), TREE (its tree), GH_TOKEN (actions:
@@ -124,13 +124,13 @@ while [ "$n" -lt "$count" ]; do
   if [ "$tested" != "$TREE" ]; then
     no "the last run that evaluated (run $id, pull request #$number) tested tree ${tested:0:12}, and this push's tree is ${TREE:0:12}: a different tree never borrows"
   fi
-  # Its evals job passed, but did it evaluate? One that passed with no eval (the daily cap with GP_EVAL_CAP_SKIP on, evals/ci/run) says
+  # Its evals job passed, but did it evaluate? One that passed with evals not run (the daily cap or Anthropic's usage limit, with GP_EVAL_CAP_SKIP on, evals/ci/run) says
   # so in a warning titled "Evals not run": that is no verdict to borrow.
   api notes "the annotations of run $id's evals job" "repos/$REPO/check-runs/$evals_job/annotations?per_page=100"
   skipped=$(jq -r 'if type != "array" then "error" else [.[] | select(.title == "Evals not run")] | length end' <<<"$notes" 2>/dev/null) \
     || no "the annotations of run $id's evals job were not readable"
   [[ $skipped =~ ^[0-9]+$ ]] || no "the annotations of run $id's evals job were not a list"
-  [ "$skipped" -eq 0 ] || no "the evals job of run $id (pull request #$number) passed without an eval (Evals not run: the daily cap), so there is no verdict to borrow"
+  [ "$skipped" -eq 0 ] || no "the evals job of run $id (pull request #$number) passed without an eval (Evals not run: the daily cap or the usage limit), so there is no verdict to borrow"
   url=$(jq -r '.html_url // empty' <<<"$run")
   borrowed="run $id${url:+ ($url)}, pull request #$number at ${head:0:12}, tree ${TREE:0:12}"
   say true "$borrowed" "The evals are not called: this push's tree ${TREE} is the tree that the evals of run $id${url:+ ($url)} passed on, at pull request #$number's head ${head}, in a finished, green run; no run since was red or unfinished."
