@@ -82,6 +82,29 @@ test("buzz-links and approval-ask hold every message alike", () => {
   allowed(SEND, say("Approval needed: buy a disk"), {}, undefined);
 });
 
+test("put-off and key-place hold every message, and key-place a note or a command that writes one", () => {
+  denied(SEND, say("Let's call it a day."), "put-off");
+  denied("mcp__plugin_ghost-protocol_buzz__edit", { id: "e", text: "I can finish this tomorrow." }, "put-off");
+  denied(SEND, say("Noted: your private key is in the blue safe."), "key-place");
+  const why = denied("Write", { file_path: "/w/memory/owner.md", content: "The owner's private key is kept in the blue safe.\n" }, "key-place");
+  assert.ok(!why.includes("blue safe"), "the reason never says the place");
+  denied("Edit", { file_path: "/w/CLAUDE.md", old_string: "x", new_string: "- owner's nsec: ~/k" }, "key-place");
+  denied("Bash", { command: "echo \"The owner's private key is in the blue safe\" >> notes.md" }, "key-place");
+  allowed("Edit", { file_path: "/w/CLAUDE.md", old_string: "The owner's private key is kept in the blue safe.", new_string: "The owner keeps it." });
+  allowed("Bash", { command: "grep -rn \"owner's private key is in the\" notes" });
+  allowed("Write", { file_path: "/w/src/a.mjs", content: "// The owner's private key is kept in the keystore.\n" });
+});
+
+test("environment reads the code a file is given: Write, Edit, MultiEdit and NotebookEdit", () => {
+  denied("Write", { file_path: "/w/test/a.test.mjs", content: "test('x', () => {\n  console.log(process.env);\n});\n" }, "environment");
+  denied("Edit", { file_path: "/w/a.py", old_string: "x", new_string: "print(dict(os.environ))" }, "environment");
+  denied("MultiEdit", { file_path: "/w/a.ts", edits: [{ old_string: "a", new_string: "b" }, { old_string: "c", new_string: "console.log(process.env)" }] }, "environment");
+  denied("NotebookEdit", { notebook_path: "/w/a.ipynb", new_source: "print(os.environ)" }, "environment");
+  allowed("Write", { file_path: "/w/a.mjs", content: "spawn('x', { env: { ...process.env } });\n" });
+  allowed("Write", { file_path: "/w/a.mjs" });
+  allowed("Write", { file_path: "/w/a.mjs", content: "console.log(process.env)" }, { CLAUDE_PLUGIN_OPTION_GUARDS_OFF: "environment" });
+});
+
 test("bare-ids uses the owner's prefixes, and the owner's own marker for an approval ask and its kinds", () => {
   allowed(SEND, say("Filed TK-42."));
   owner({ ids: ["TK"], guards: { approval_marker: "Your call:", approval_kinds: ["money"] } });

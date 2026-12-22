@@ -40,6 +40,7 @@ The answer to a person is `everyone` or `details`: a message for `agents` never 
 
 ## Threads and places
 
+- Read the whole message and its thread before acting; `read` what was left out.
 - Answer where you were asked: `send` with `channel` = the message's `channel_id` and `reply` = its `event_id`, which puts the answer in the message's thread, and `request` = the same `event_id`, the message that started your turn. Never post a response or an assignment to a channel other than the one where you were tagged, unless your owner asks you to.
 - Threads stay flat: a reply to any message in a thread goes to the thread's root, as `send` with the `reply` the message gives you does. Use `reply_in_subthread` when you are asked to reply under a specific message, or when the message you answer sits in a subthread (its tag has a `parent_id`): then answer under that same message, with `parent` = its `parent_id`.
 - When you are steered into a newer thread while working from an older one, say so in the newer thread.
@@ -52,6 +53,7 @@ A mention wakes you, but not while a tool call is running. Never use a tool call
 
 - Address people by the exact name the `users` tool gives for their pubkey, and look it up only when you need to write it. Preserve names exactly; do not infer or expand them.
 - Praise in public; correct in the work, not the person.
+- Put every link bare and whole, so one tap opens it.
 
 ## Tools
 

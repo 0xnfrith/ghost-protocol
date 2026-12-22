@@ -2,8 +2,9 @@
 // whose reason names each guard that refused, what is wrong and what to write instead, and never the text it read.
 //
 // What each guard reads (hooks/lib/guards/, one pure function each):
-//   environment   Bash's command
-//   secrets, buzz-links, bare-ids, on-behalf, approval-ask
+//   environment   Bash's command, and the code a Write, an Edit or a NotebookEdit puts in a JavaScript, TypeScript or Python file
+//   key-place     every Buzz text below; what a Write or an Edit puts in a file of prose (PROSE); a Bash command that writes to a file
+//   secrets, buzz-links, bare-ids, on-behalf, approval-ask, put-off
 //                 the text of a Buzz send or reply_in_subthread (and the file its path names), of an edit, and the title and detail of
 //                 the channel's task_open
 // The owner's settings (GP_OWNER_FILE, else ~/.gp/owner.json; docker/gp/owner.mjs) give the id prefixes, the markers, the approval
@@ -18,18 +19,23 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { secretGuard } from "./lib/guards/secrets.mjs";
-import { environmentGuard } from "./lib/guards/environment.mjs";
+import { environmentGuard, writtenCodeGuard } from "./lib/guards/environment.mjs";
 import { buzzLinkGuard } from "./lib/guards/buzz-links.mjs";
 import { bareIdGuard } from "./lib/guards/bare-ids.mjs";
 import { onBehalfGuard } from "./lib/guards/on-behalf.mjs";
 import { approvalAskGuard } from "./lib/guards/approval-ask.mjs";
+import { putOffGuard } from "./lib/guards/put-off.mjs";
+import { keyPlaceGuard } from "./lib/guards/key-place.mjs";
 
-export const NAMES = ["secrets", "environment", "buzz-links", "bare-ids", "on-behalf", "approval-ask"];
+export const NAMES = ["secrets", "environment", "buzz-links", "bare-ids", "on-behalf", "approval-ask", "put-off", "key-place"];
 const STRICT = new Set(["secrets", "environment"]);
 const MAX_INPUT = 4 * 1024 * 1024;
 const MAX_FILE = 1024 * 1024;
 const BUZZ_TEXT = /^mcp__.*buzz__(send|reply_in_subthread|edit)$/;
 const TASK_OPEN = /^mcp__.*buzz-channel__task_open$/;
+const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
+const PROSE = /(?:\.(?:md|mdx|markdown|txt|rst|org|adoc)|(?:^|\/)[^./]+)$/i;
+const TO_A_FILE = /(?<![0-9&])>{1,2}(?![&(])|\btee\b/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -110,6 +116,12 @@ function textsOf(tool, input) {
   return out;
 }
 
+/** What a Write, an Edit, a MultiEdit or a NotebookEdit puts in its file: { path, texts }. What an edit takes out is not read. */
+function writtenOf(input) {
+  const edits = Array.isArray(input.edits) ? input.edits.filter(isObject).map((e) => e.new_string) : [];
+  return { path: String(input.file_path ?? input.notebook_path ?? ""), texts: [input.content, input.new_string, input.new_source, ...edits].filter((t) => typeof t === "string") };
+}
+
 /** Runs one guard; a guard that throws refuses for secrets and environment, and passes for the rest. */
 function run(name, fn) {
   try {
@@ -133,6 +145,11 @@ export function decide(data, { env = process.env, off = new Set() } = {}) {
   };
   if (tool === "Bash") {
     check("environment", () => environmentGuard(input.command, opts.environment));
+    if (typeof input.command === "string" && TO_A_FILE.test(input.command)) check("key-place", () => keyPlaceGuard(input.command));
+  } else if (WRITES.test(tool)) {
+    const { path, texts } = writtenOf(input);
+    for (const t of texts) check("environment", () => writtenCodeGuard(t, path));
+    if (PROSE.test(path)) for (const t of texts) check("key-place", () => keyPlaceGuard(t));
   } else if (BUZZ_TEXT.test(tool) || TASK_OPEN.test(tool)) {
     const texts = textsOf(tool, input);
     for (const t of texts) check("secrets", () => (t === null ? { ok: false, reason: "The file this message sends can't be read, so it can't be checked for secrets. Send a file this agent can read, or put the text in the message." } : secretGuard(t, opts.secrets)));
@@ -144,6 +161,8 @@ export function decide(data, { env = process.env, off = new Set() } = {}) {
       for (const t of plain) check("on-behalf", () => onBehalfGuard({ text: t, toSomeoneElse: someoneElse }, opts.onBehalf));
     }
     for (const t of plain) check("approval-ask", () => approvalAskGuard(t, opts.approval));
+    for (const t of plain) check("put-off", () => putOffGuard(t));
+    for (const t of plain) check("key-place", () => keyPlaceGuard(t, { yours: true }));
   } else return null;
   if (!verdicts.length) return null;
   const seen = new Set();

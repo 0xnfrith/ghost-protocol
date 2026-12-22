@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# guards: a Claude Code PreToolUse hook on Bash and on the Buzz tools that post text (send, reply_in_subthread, edit, and the channel's
+# guards: a Claude Code PreToolUse hook on Bash, on Write, Edit, MultiEdit and NotebookEdit, and on the Buzz tools that post text (send, reply_in_subthread, edit, and the channel's
 # task_open). It holds the general manners of a personal agent that a check can see, for every owner alike, and refuses a call that breaks
 # one, saying what is wrong and what to write instead. The guards, each by its name:
 #   secrets        a message that holds a secret (a key, a token, a private key, a password-manager reference) or a card number
-#   environment    a shell command that prints the environment, or the value of a setting that looks like a secret
+#   environment    a shell command that prints the environment, or the value of a setting that looks like a secret;
+#                  and code, in a file being written, that prints the whole environment
 #   buzz-links     a Buzz link wrapped in markdown, or whose id is cut short
 #   bare-ids       an id of the owner's own systems (their prefixes: gp owner add ids <prefix>) with no plain name beside it
 #   on-behalf      a message to someone other than the owner that does not start with the agent's marker
 #   approval-ask   an ask for the owner's approval ("Approval needed: ...") that is out of its short, fixed shape
+#   put-off        a message that says it is late, suggests stopping, or puts work off to tomorrow
+#   key-place      a message, a note or a file that says where the owner's own private key is kept
 # The plugin option guards (on by default) switches them all off; guards_off is a comma list of the names to switch off one by one.
 #
 # A guard that cannot decide lets the call through, but for secrets and environment, which refuse. The reason never quotes what it read,

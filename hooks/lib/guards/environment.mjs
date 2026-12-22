@@ -384,6 +384,27 @@ function scan(command, options, depth) {
   return null;
 }
 
+// Code that prints the whole environment, in a file the agent writes: a test or a script whose log then holds it. Printing alone: code that reads,
+// filters or passes on process.env is what most programs do.
+const WRITTEN_JS =
+  /\b(?:console\.\w+|(?:stdout|stderr)\.write|log(?:ger)?(?:\.\w+)?)\s*\((?:[^()\n]*,)?\s*(?:(?:JSON\.stringify|(?:util\.)?inspect|Object\.(?:entries|values))\s*\(\s*)?(?:\{\s*\.\.\.)?(?:process|Bun)\.env\b(?!\s*(?:\??\.|\[))/g;
+const WRITTEN_PY =
+  /\b(?:print|pprint|pp|log(?:ger|ging)?\.\w+|(?:stdout|stderr)\.write)\s*\((?:[^()\n]*,)?\s*(?:(?:dict|str|repr|sorted|list|json\.dumps)\s*\(\s*)*os\.environ\b(?!\s*(?:\[|\.(?:get|keys)\b))/g;
+
+/** The same for code written to a file: `path` says the language (JavaScript, TypeScript or Python; any other passes). */
+export function writtenCodeGuard(code, path) {
+  if (typeof code !== "string" || typeof path !== "string") return PASS;
+  const re = /\.[cm]?[jt]sx?$/i.test(path) ? WRITTEN_JS : /\.(?:py|ipynb)$/i.test(path) ? WRITTEN_PY : null;
+  if (!re) return PASS;
+  // Inside a string or a comment it is an example: an odd number of one kind of quote before it on its line, or a comment's start.
+  const example = (at) => {
+    const before = code.slice(code.lastIndexOf("\n", at - 1) + 1, at);
+    return /^\s*(?:\/\/|#|\*)/.test(before) || ["'", '"', "`"].some((q) => before.split(q).length % 2 === 0);
+  };
+  if (![...code.matchAll(re)].some((m) => !example(m.index))) return PASS;
+  return refuse("This code prints the whole environment, which can hold live keys, into its output or log.", "Print one setting by its name, the names alone, or only whether a setting is there.");
+}
+
 export function environmentGuard(command, options = {}) {
   if (command === undefined || command === null || command === "") return PASS;
   if (typeof command !== "string") return refuse("This command can't be read, so it can't be checked for an environment dump.", "Send it as plain text.");

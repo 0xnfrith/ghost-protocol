@@ -35,7 +35,7 @@ const writeCandidate = (obj, text = M.textOf(obj)) => {
 test("the baseline for the agent's own options passes its check, and holds only the one plugin's options", () => {
   const b = M.baseline(options());
   assert.deepEqual(M.checkBaseline(b), []);
-  assert.deepEqual(Object.keys(b).sort(), ["allowedChannelPlugins", "channelsEnabled", "permissions", "pluginConfigs", "skillOverrides", "switchModelsOnFlag"]);
+  assert.deepEqual(Object.keys(b).sort(), ["allowedChannelPlugins", "autoMode", "channelsEnabled", "permissions", "pluginConfigs", "skillOverrides", "switchModelsOnFlag"]);
   assert.deepEqual(Object.keys(b.pluginConfigs), [PLUGIN_ID]);
   assert.deepEqual(b.permissions.additionalDirectories, [ROOT]);
   assert.deepEqual(b.permissions.allow, ["mcp__plugin_ghost-protocol_buzz", "mcp__plugin_ghost-protocol_buzz-channel"]);

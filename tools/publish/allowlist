@@ -24,6 +24,9 @@ docs/
 hooks/
 install/
 persona/
+rules/
+settings/
+skills/
 statusline/
 tools/
 !tools/staging-image/

@@ -72,6 +72,25 @@ context_of() {
     docker exec -u node -w /data/work/agent -e CLAUDE_CODE_OAUTH_TOKEN=not-a-real-token "$1" timeout 90 \
         claude -p /context --strict-mcp-config --settings '{"enabledPlugins":{"ghost-protocol@ghost-protocol":false}}' 2>/dev/null
 }
+# rules_load <container> <how it was made> <its /context>: the general rules are in force for claude itself (rules/README.md): every rules file of the
+# image is one it loads, auto mode has each rule the image ships beside Claude Code's own, and the plugin brings the three skills.
+rules_load() {
+    local f n=0 missing="" auto
+    for f in rules/*.md; do
+        f="$(basename "$f")"
+        [ "$f" != README.md ] || continue
+        n=$((n + 1))
+        grep -qF "/data/.claude/rules/ghost-protocol-$f |" <<<"$3" || missing="$missing $f"
+    done
+    check "$2: claude's /context: it loads the $n rules files${missing:+ (missing:$missing)}" test -z "$missing" -a "$n" -gt 0
+    auto="$(docker exec -u node -w /data/work/agent "$1" claude auto-mode config 2>/dev/null)" || true
+    # shellcheck disable=SC2016 # jq's own variables
+    check "$2: claude's auto mode has the image's rules beside its own" jq -e --slurpfile ours settings/automode.json \
+        '. as $c | all("hard_deny", "soft_deny"; . as $k | ($ours[0][$k] - $c[$k] == []) and ($c[$k] | length) > ($ours[0][$k] | length))' <<<"$auto"
+    for f in skills/*/; do
+        check "$2: the plugin has the skill $(basename "$f")" docker exec "$1" test -r "/opt/ghost-protocol/${f}SKILL.md"
+    done
+}
 # starts_right <container> <how it was made>
 starts_right() {
     local ctx
@@ -81,6 +100,7 @@ starts_right() {
     ctx="$(context_of "$1")" || true
     check "$2: claude's /context: the model is claude-opus-5-5" grep -q 'Model:\*\* claude-opus-5-5' <<<"$ctx"
     check "$2: claude's /context: it loads the home's CLAUDE.md" grep -q '| Project | /data/work/agent/CLAUDE.md |' <<<"$ctx"
+    rules_load "$1" "$2" "$ctx"
 }
 
 # Shell scripts first: they need no image.
@@ -513,6 +533,21 @@ docker exec "$d" gp stop restart >/dev/null 2>&1 || true
 # shellcheck disable=SC2016 # expands in the container
 check "the next start with a note due gives claude one first prompt that says so" sh -c "for _ in \$(seq 1 60); do docker exec '$d' sh -c 'test \"\$(grep -c . /data/.gp/start-prompt.once)\" = 1 && grep -q \"a note for you is with this message\" /data/.gp/start-prompt.once && pgrep -f \"a note for you is with this message\" >/dev/null' && exit 0; sleep 1; done; exit 1"
 docker rm -f "$d" >/dev/null
+
+# A box with the managed baseline (a hosted agent's way): the same rules, with auto mode's in the drop-in that root puts in place. The image's own managed
+# settings are taken away first, so that only the drop-in can be where the auto-mode rules come from.
+volume box
+b="$run_id-box"
+containers+=("$b")
+run_in "$v" init --name "Box Test" --relay ws://127.0.0.1:9 --owner "$owner" >/dev/null
+docker run -d --name "$b" -e GP_MANAGED_BASELINE=1 -e GP_MANAGED_WAIT_S=20 -v "$v:/data" "$IMAGE" >/dev/null
+for _ in $(seq 1 30); do docker exec "$b" test -s /data/.gp/managed/10-gp-baseline.json 2>/dev/null && break; sleep 1; done
+docker exec -u root "$b" sh -c 'rm -f /etc/claude-code/managed-settings.json && exec env GP_ROOT=/opt/ghost-protocol node /opt/gp/gp.mjs managed install' >/dev/null 2>&1 || true
+# shellcheck disable=SC2016 # $defaults is the word itself
+check "the managed baseline: root puts the drop-in in place, with the auto-mode rules" docker exec "$b" jq -e '.autoMode.hard_deny[0] == "$defaults" and (.autoMode.soft_deny | length) > 1' /etc/claude-code/managed-settings.d/10-gp-baseline.json
+for _ in $(seq 1 30); do docker exec "$b" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
+rules_load "$b" "the managed baseline" "$(context_of "$b")"
+docker rm -f "$b" >/dev/null
 
 # An older version's volume (GP_TEST_OLD_IMAGE=<an older release's image>,
 # when one is given): made and started by that image, then started by this

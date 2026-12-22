@@ -96,6 +96,51 @@ test("rules: the image's own rules/ folder holds only rules files a session can 
   for (const [n, text] of Object.entries(shipped)) assert.ok(!/\{\{|\}\}/.test(text), `${n} has a placeholder, which nothing fills`);
 });
 
+test("rules: the README's table has all 33 rules, each in a place that holds it, and no rule, auto-mode rule or skill is shipped outside it", async () => {
+  const dir = R.shippedDir();
+  const table = readFileSync(join(dir, "README.md"), "utf8").split("\n").filter((l) => /^\| \d+ \|/.test(l)).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
+  assert.deepEqual(table.map(([n]) => Number(n)), Array.from({ length: 33 }, (_, i) => i + 1));
+  const { NAMES } = await import(join(GP_ROOT, "hooks", "guards.mjs"));
+  const auto = JSON.parse(readFileSync(M.automodePath(), "utf8"));
+  const autoNames = [...auto.hard_deny, ...auto.soft_deny].map((r) => r.match(/^([^:[]+?)(?: \[[^\]]+\])?:/)[1]);
+  const seen = new Set();
+  for (const [n, , where] of table) {
+    let places = 0;
+    for (const [, file, words] of where.matchAll(/\[[^\]]+\]\(([^)]+)\)(?: "([^"]+)")?/g)) {
+      const p = join(dir, file);
+      assert.ok(existsSync(p), `rule ${n}: ${file} is not there`);
+      if (file.endsWith("automode.json")) assert.ok(autoNames.includes(words), `rule ${n}: auto mode has no rule "${words}"`);
+      else if (!file.startsWith("../")) assert.ok(readFileSync(p, "utf8").includes(`\n- **${words}** `), `rule ${n}: ${file} has no rule that opens "${words}"`);
+      seen.add(words ? `${file} ${words}` : file);
+      places += 1;
+    }
+    for (const [, g] of where.matchAll(/guard `([^`]+)`/g)) assert.ok(NAMES.includes(g), `rule ${n}: no guard ${g}`), (places += 1);
+    for (const [, k] of where.matchAll(/the owner's settings \(`([^`]+)`\)/g)) assert.notEqual(O.ownerRules(k === "keeps" ? { keeps: ["a decision"] } : { reading: { phone: true } }), "", `rule ${n}: ${k}`), (places += 1);
+    assert.ok(places > 0, `rule ${n} has no place`);
+  }
+  for (const [n, text] of Object.entries(R.shippedRules())) for (const [, words] of text.matchAll(/^- \*\*([^*]+)\*\*/gm)) assert.ok(seen.has(`${n} ${words}`), `${n}: "${words}" is in no row`);
+  for (const a of autoNames) assert.ok(seen.has(`../settings/automode.json ${a}`), `auto mode's "${a}" is in no row`);
+  for (const s of readdirSync(join(GP_ROOT, "skills")).filter((x) => x !== "README.md")) assert.ok(seen.has(`../skills/${s}/SKILL.md`), `the skill ${s} is in no row`);
+});
+
+test("rules: the shipped text says the owner (never your owner), each skill has its name and a description, and the rules files stay short", () => {
+  const texts = { ...R.shippedRules() };
+  const skills = join(GP_ROOT, "skills");
+  for (const s of readdirSync(skills).filter((x) => x !== "README.md")) {
+    const text = readFileSync(join(skills, s, "SKILL.md"), "utf8");
+    assert.match(text, new RegExp(`^---\\nname: ${s}\\ndescription: \\S.{40,1000}\\n---\\n`), `${s}: its front matter`);
+    texts[s] = text;
+  }
+  for (const [n, t] of Object.entries(texts)) assert.ok(!/\byour owner\b/i.test(t), `${n} says "the owner", never "your owner"`);
+  const all = Object.values(R.shippedRules()).join("");
+  assert.ok(Buffer.byteLength(all) <= 9000, `${Buffer.byteLength(all)} bytes of rules files, which every session carries`);
+});
+
+test("rules: the public copy ships what the image ships: the rules files, the auto-mode rules and the skills", { skip: !existsSync(join(GP_ROOT, "tools", "publish", "allowlist")) && "no publish list here" }, () => {
+  const listed = readFileSync(join(GP_ROOT, "tools", "publish", "allowlist"), "utf8").split("\n");
+  for (const d of ["rules/", "settings/", "skills/"]) assert.ok(listed.includes(d), `${d} is not published, so a release built from the public copy would have none`);
+});
+
 // ---- the owner's settings
 
 test("owner: the settings' check takes the typed shape and refuses each wrong value, never saying the value", () => {
@@ -217,7 +262,9 @@ test("auto mode, free build: the image's managed settings carry the shipped rule
   assert.equal(base.channelsEnabled, true);
   const am = { soft_deny: ["$defaults", "Ask before you pay for anything."] };
   assert.deepEqual(M.imageManaged(base, am), { ...base, autoMode: am });
-  assert.deepEqual(M.imageManaged(base, null), base);
+  // The image's own file has the shipped rules in it already, so what is left without any is the file less those.
+  const { autoMode: _shipped, ...bare } = base;
+  assert.deepEqual(M.imageManaged(base, null), bare);
   const dir = mkdtempSync(join(tmpdir(), "gp-am-"));
   const f = join(dir, "managed-settings.json");
   writeFileSync(f, JSON.stringify(base));

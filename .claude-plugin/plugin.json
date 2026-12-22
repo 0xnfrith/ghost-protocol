@@ -364,7 +364,7 @@
     "guards": {
       "type": "string",
       "title": "Guards",
-      "description": "on (the default): GHOST Protocol's guards refuse a Buzz message that holds a secret or a card number, a Buzz link wrapped in markdown or cut short, an id of yours (gp owner add ids <prefix>) with no plain name, a message to someone else that does not start with your agent's marker, or an approval ask out of its shape, and a command that prints the environment; each refusal says what to write instead. off: none of them.",
+      "description": "on (the default): GHOST Protocol's guards refuse a Buzz message that holds a secret or a card number, a Buzz link wrapped in markdown or cut short, an id of yours (gp owner add ids <prefix>) with no plain name, a message to someone else that does not start with your agent's marker, an approval ask out of its shape, a message that says it is late or puts work off, or a message or note that says where your private key is kept, and a command, or code in a file, that prints the environment; each refusal says what to write instead. off: none of them.",
       "options": [
         "on",
         "off"
@@ -374,7 +374,7 @@
     "guards_off": {
       "type": "string",
       "title": "Guards switched off",
-      "description": "A comma list of the guards to switch off one by one: secrets, environment, buzz-links, bare-ids, on-behalf, approval-ask. Empty (the default): all of them are on.",
+      "description": "A comma list of the guards to switch off one by one: secrets, environment, buzz-links, bare-ids, on-behalf, approval-ask, put-off, key-place. Empty (the default): all of them are on.",
       "default": ""
     },
     "load_proof": {

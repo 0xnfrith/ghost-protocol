@@ -1,12 +1,14 @@
-// The six guards' own tests (hooks/lib/guards/), each a pure function: input in, verdict out. Every value is made up. Key-shaped strings,
+// The guards' own tests (hooks/lib/guards/), each a pure function: input in, verdict out. Every value is made up. Key-shaped strings,
 // card numbers and wrapped links are put together at run time, so no secret scanner, and no guard like these, trips over this file.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { approvalAskGuard } from "../../../hooks/lib/guards/approval-ask.mjs";
 import { bareIdGuard, bareIds } from "../../../hooks/lib/guards/bare-ids.mjs";
 import { buzzLinkGuard } from "../../../hooks/lib/guards/buzz-links.mjs";
-import { environmentGuard } from "../../../hooks/lib/guards/environment.mjs";
+import { environmentGuard, writtenCodeGuard } from "../../../hooks/lib/guards/environment.mjs";
+import { keyPlaceGuard } from "../../../hooks/lib/guards/key-place.mjs";
 import { onBehalfGuard } from "../../../hooks/lib/guards/on-behalf.mjs";
+import { putOffGuard } from "../../../hooks/lib/guards/put-off.mjs";
 import { hasCardNumber, secretGuard } from "../../../hooks/lib/guards/secrets.mjs";
 
 // The few matchers these tests use.
@@ -241,10 +243,96 @@ describe("approvalAskGuard", () => {
   });
 });
 
+describe("writtenCodeGuard", () => {
+  const js = (code) => writtenCodeGuard(code, "test/a.test.mjs");
+  const py = (code) => writtenCodeGuard(code, "/w/a.py");
+  test("code that prints the whole environment is refused in a JavaScript, TypeScript or Python file", () => {
+    expect(wrong(["console.log(process.env)", "x();\nconsole.error('env', process.env);", "console.log(JSON.stringify(process.env, null, 2))", "logger.debug({ ...process.env })", "process.stdout.write(JSON.stringify(process.env))", "log(Bun.env)"], js, false)).toEqual([]);
+    expect(wrong(["print(os.environ)", "print(dict(os.environ))", "logging.info(os.environ)", "print(json.dumps(dict(os.environ)))", "print('x', os.environ)"], py, false)).toEqual([]);
+    expect(writtenCodeGuard("console.log(process.env)", "a.ts").ok).toBe(false);
+  });
+  test("one setting, the names, code that only uses the environment, an example in a string or a comment, and another kind of file pass", () => {
+    expect(wrong(["console.log(process.env.HOME)", "console.log(process.env['HOME'])", "console.log(Object.keys(process.env))", "spawn(x, { env: { ...process.env } })", "const e = Object.entries(process.env)", "const bad = 'console.log(process.env)';", "// console.log(process.env)"], js, true)).toEqual([]);
+    expect(wrong(["print(os.environ['HOME'])", "print(os.environ.get('HOME'))", "subprocess.run(x, env=dict(os.environ))", "# print(os.environ)"], py, true)).toEqual([]);
+    expect(writtenCodeGuard("console.log(process.env)", "notes.md").ok).toBe(true);
+  });
+});
+
+describe("putOffGuard", () => {
+  test("late, stopping and tomorrow are refused, however they are said", () => {
+    const said = [
+      "It's getting late, so I'll keep this short.", "It is late. Two items are left.", "Let's call it a day.", "Get some rest, the build is green.", "This is a good place to stop.",
+      "We can stop here for now.", "Shall we wrap up for tonight?", "I can pick this up tomorrow.", "Let's continue with the invoice page tomorrow.", "I'll finish the last two in the morning.",
+      "Done with the first.\nWant me to do the rest tomorrow?", "You could look at it another day.", "It’s already late.", "Then I'll go on from there. It can wait until morning.", "The rest can wait till tomorrow.",
+    ];
+    expect(wrong(said, putOffGuard, false)).toEqual([]);
+  });
+  test("a fact about a day, a late thing and a day the owner picked pass, as do quotes and code", () => {
+    const fine = [
+      "The parcel comes tomorrow.", "The invoice is late: it was due on the 3rd.", "It's late for the discount, which ended on Friday.", "The backup runs in the morning.", "The shop closes at 6; tomorrow it opens at 9.",
+      "I will send it tomorrow at 9, as you asked.", "I'll start the job tomorrow, the day you picked.", "> Let's call it a day.", "```\nlet's continue tomorrow\n```", "Is Tuesday or tomorrow better for the call?",
+      "I stopped the old server.", "The rest of the list is done.", "",
+    ];
+    expect(wrong(fine, putOffGuard, true)).toEqual([]);
+  });
+  test("a day that is not when the work would be done passes", () => {
+    const fine = [
+      "I will finish the slides for tomorrow's meeting now.", "Do you want me to look at tomorrow's calendar?", "I can fix that reminder so it fires tomorrow at 9.", "I'll do it now, not tomorrow.",
+      "I'll finish the slides for the meeting tomorrow.", "I can start on tomorrow morning’s agenda.", "I'll finish this before tomorrow.", "I can do it today instead of tomorrow.", "I'll start the daily summary at 7:30 tomorrow.",
+      "I can fix the alarm that rings in the morning.", "Want me to look at your meetings tomorrow?", "I'll do the check-in now and it goes out tomorrow.", "I'll start a daily summary from tomorrow.",
+    ];
+    expect(wrong(fine, putOffGuard, true)).toEqual([]);
+  });
+  test("work moved to another day is still refused beside such a day", () => {
+    const said = [
+      "I'll finish that tomorrow.", "I'll fix that bug tomorrow.", "I'll do the first two today and the rest tomorrow.", "I can do the rest for you tomorrow.", "I'll stop now and finish it tomorrow.",
+      "I'll look into it tomorrow.", "I'll finish tomorrow's slides tomorrow.", "I can handle it tomorrow morning.",
+    ];
+    expect(wrong(said, putOffGuard, false)).toEqual([]);
+  });
+  test("a stop that asks for the owner's yes and a thing left for the owner pass; a stop that asks nothing does not", () => {
+    const fine = [
+      "I will stop here: I need your yes before I delete the files.", "I'll leave it here for you: the file is attached.", "I'll pause here until you confirm.", "I'll stop here. I need your yes before I delete the files.",
+      "This needs your approval. I'll pause here.", "You can leave it there, nothing reads it.",
+    ];
+    expect(wrong(fine, putOffGuard, true)).toEqual([]);
+    const said = ["I'll stop here.", "I'll leave it there.", "I'll leave it for now.", "We could leave it here for today.", "I'll stop here for the day. The build is green."];
+    expect(wrong(said, putOffGuard, false)).toEqual([]);
+  });
+  test("a day the owner picked excuses its own sentence alone", () => {
+    expect(putOffGuard("I'll send it tomorrow, as you asked. Let's call it a day.").ok).toBe(false);
+  });
+});
+
+describe("keyPlaceGuard", () => {
+  const file = (t) => keyPlaceGuard(t);
+  const message = (t) => keyPlaceGuard(t, { yours: true });
+  test("where the owner's own private key is kept is refused, in a file and in a message", () => {
+    const said = [
+      "The owner's private key is kept in the blue safe.", "- owner's nsec: ~/keys/me.txt", "The owner’s own private key is in the desk drawer.", "My owner's secret key lives on the old laptop.", "Robin's seed phrase is written down in the red notebook.",
+      "Keep the owner's private key in the safe.", "The owner's Nostr private key is stored safely under the stairs.", "Owner's recovery phrase -> in the bank box", "The owner's private key (Buzz): `/home/robin/k`",
+      "Robin's own Buzz private key is on the paper in the blue tin.", "Owner's Buzz private key: paper in the blue tin", "# Robin's Buzz private key\n\n- **Location:** the blue tin", "Where the owner's private key is: the paper in the tin",
+    ];
+    expect(wrong(said, file, false)).toEqual([]);
+    expect(wrong([...said, "Noted: your private key is in the blue safe.", "Your nsec is kept at the bank."], message, false)).toEqual([]);
+  });
+  test("a key that is not the owner's, one with no place, and one said not to be kept there pass", () => {
+    const fine = [
+      "The agent's private key is kept in its data volume.", "The app's private key is stored in the vault.", "Docker's private key is stored in the folder.", "The owner keeps their private key themselves.", "The owner's private key is theirs alone.",
+      "Never write down where the owner's private key is kept.", "The owner's private key is not kept on this machine.", "Never store the owner's private key in a note.", "The owner's public key is in the profile.", "The owner's private key is needed for this step.",
+      "Robin's private key question: answered in the thread.", "The owner's private key\n\nNever ask for it.",
+    ];
+    expect(wrong(fine, file, true)).toEqual([]);
+    expect(wrong([...fine, "Sign it with your private key, please.", "Your private key never leaves your phone."], message, true)).toEqual([]);
+    expect(file("Your private key is stored in the folder you chose.").ok).toBe(true); // a guide, for any reader
+  });
+});
+
 test("every refusal is two short sentences: what is wrong, and what to do", () => {
   const all = [
     secretGuard("sk-" + "ant-" + BODY), environmentGuard("env"), environmentGuard("printenv API_KEY"), buzzLinkGuard("[x]" + "(buzz:" + "//a)"),
     bareIdGuard("ABC-1", { prefixes: ["ABC"] }), onBehalfGuard({ text: "hi", toSomeoneElse: true }), approvalAskGuard("Approval needed: x\ny"),
+    writtenCodeGuard("console.log(process.env)", "a.js"), putOffGuard("Let's call it a day."), keyPlaceGuard("The owner's private key is kept in the safe."),
   ];
   for (const v of all) expect(reason(v)).toMatch(/^[A-Z].+\. [A-Z][^\n]+\.$/);
 });
