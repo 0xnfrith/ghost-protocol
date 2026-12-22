@@ -543,10 +543,14 @@ check "workflows: release.yml takes a release event of the type released alone" 
 # The secret scan reads its settings only from .github/: its own config, no
 # ignore file elsewhere, no inline allow.
 GATES="$SRC/.github/workflows/gates.yml"
-check "secret scan: the config is .github/gitleaks.toml" grep -q -- '--config \.github/gitleaks\.toml' "$GATES"
-check "secret scan: the ignore file is looked for in .github only" grep -q -- '--gitleaks-ignore-path \.github' "$GATES"
-check "secret scan: inline gitleaks:allow comments do not count" grep -q -- '--ignore-gitleaks-allow' "$GATES"
-check "secret scan: a .gitleaksignore at the root is removed first" grep -q 'rm -f \.gitleaksignore' "$GATES"
+SCAN="$SRC/.github/secret-scan.sh"
+check "secret scan: gates.yml runs the scan's script, after its test" grep -q 'bash \.github/secret-scan\.sh' "$GATES"
+check "secret scan: gates.yml runs the scan's own test first" grep -q 'node --test \.github/secret-scan\.test\.mjs' "$GATES"
+check "secret scan: the config is .github/gitleaks.toml" grep -q -- '--config \.github/gitleaks\.toml' "$SCAN"
+check "secret scan: the ignore file is looked for in .github only" grep -q -- '--gitleaks-ignore-path \.github' "$SCAN"
+check "secret scan: inline gitleaks:allow comments do not count" grep -q -- '--ignore-gitleaks-allow' "$SCAN"
+check "secret scan: a .gitleaksignore at the root is removed first" grep -q 'rm -f \.gitleaksignore' "$SCAN"
+check "secret scan: it reads the history of the commit it checks by its full sha, ended by --, and no other branch" grep -q -- '--log-opts="--full-history $sha --"' "$SCAN"
 check "secret scan: the config is gitleaks' default rules" grep -qx 'useDefault = true' "$SRC/.github/gitleaks.toml"
 check "secret scan: the config allows nothing" sh -c "! grep -qiE 'allowlist|^ *(paths|regexes|stopwords|commits) *=' '$SRC/.github/gitleaks.toml'"
 

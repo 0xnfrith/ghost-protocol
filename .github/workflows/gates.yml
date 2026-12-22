@@ -54,21 +54,26 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
           echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" gitleaks
-      # The scan takes its settings only from .github/: its config (gitleaks'
-      # default rules, nothing allowed), and an ignore file only if one is ever
-      # put in .github/. A change to those settings merges on the required
-      # checks and agent review like any other change, since CODEOWNERS lists
-      # only itself. A pull request cannot silence the scan from anywhere else:
-      #   - gitleaks always reads a .gitleaksignore at the folder it scans,
-      #     whatever --gitleaks-ignore-path says, so that file is removed from
-      #     the checkout first (the history it scans is untouched);
-      #   - a .gitleaks.toml anywhere is not read, since --config names one;
-      #   - inline gitleaks:allow comments are ignored.
+      # The scan is .github/secret-scan.sh, which says how in its header: every
+      # commit of the history of the commit it checks, named by its full sha
+      # with the revisions ended by --, so that no path of a pull request (one
+      # named HEAD) stands in for it, and no other branch the checkout fetched.
+      # Its settings come only from .github/ (the config, an ignore file only if
+      # one is ever put there; a root .gitleaksignore is removed first; inline
+      # gitleaks:allow comments are ignored). A scan that read no commit, said
+      # no count or logged an error fails. A change to those settings merges on
+      # the required checks and agent review like any other change, since
+      # CODEOWNERS lists only itself. Its test runs first, with this gitleaks.
+      # The scan's test is a node test; this job's runner has no node of its own.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .github/check/node-version
+      - name: the scan's own test, with the pinned gitleaks
+        env:
+          GITLEAKS: ${{ runner.temp }}/gitleaks
+        run: node --test .github/secret-scan.test.mjs
       - name: scan every commit for keys, tokens and passwords
-        run: |
-          rm -f .gitleaksignore
-          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 \
-            --config .github/gitleaks.toml --gitleaks-ignore-path .github --ignore-gitleaks-allow .
+        run: bash .github/secret-scan.sh "$RUNNER_TEMP/gitleaks" .
 
   # A release bump changes the version and the notes alone (tools/release/bump-only): a pull request from release/next that changes
   # anything else is red here, and all-tests with it, so the check is required. Every other pull request, push and merge group passes
