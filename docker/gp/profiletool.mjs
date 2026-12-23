@@ -23,6 +23,7 @@ import { GpError } from "./out.mjs";
 import { L, ROOT } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
+import { agentSigner, hasAgent } from "./signer.mjs";
 import { hostMounts } from "./folders.mjs";
 import { KIND_PROFILE, ownerTag } from "./profile.mjs";
 
@@ -102,15 +103,15 @@ export function imageType(b) {
   return null;
 }
 
-/** The agent's key, relay and tag; throws GpError("bridged") when the key is not in the volume. */
+/** The agent's signer, relay and tag; throws GpError("bridged") when the key is not in the volume. */
 export async function identity() {
   const cfg = readJson(L.config);
   if (!cfg.relay_url) throw new GpError("profile-failed", "the agent is not set up yet");
-  if (cfg.bridge === true || !existsSync(L.key)) throw new GpError("bridged", BRIDGED);
-  const { parseSecretKey, publicKeyOf, relaySocketUrl, relayHttpUrl } = await import(adapter("src/config.mjs"));
-  const secret = parseSecretKey(readFileSync(L.key, "utf8").trim());
+  if (cfg.bridge === true || !hasAgent()) throw new GpError("bridged", BRIDGED);
+  const { relaySocketUrl, relayHttpUrl } = await import(adapter("src/config.mjs"));
+  const signer = await agentSigner();
   const tagText = existsSync(L.tag) ? readFileSync(L.tag, "utf8").trim() : "";
-  return { cfg, secret, pubkey: publicKeyOf(secret), base: relayHttpUrl(relaySocketUrl(cfg.relay_url)).replace(/\/$/, ""), tag: ownerTag(tagText), tagText: ownerTag(tagText) ? tagText : "" };
+  return { cfg, signer, pubkey: signer.pubkey, base: relayHttpUrl(relaySocketUrl(cfg.relay_url)).replace(/\/$/, ""), tag: ownerTag(tagText), tagText: ownerTag(tagText) ? tagText : "" };
 }
 
 /** One HTTP call to the relay, signed (NIP-98), with the owner's tag. Returns the parsed JSON. */
@@ -118,7 +119,7 @@ async function call(id, path, body, fetchImpl) {
   const { nip98 } = await import(adapter("src/nip98.mjs"));
   const res = await fetchImpl(`${id.base}${path}`, {
     method: "POST",
-    headers: { authorization: nip98(id.secret, id.base, "POST", `${id.base}${path}`, body), "content-type": "application/json", ...(id.tagText ? { "x-auth-tag": id.tagText } : {}) },
+    headers: { authorization: await nip98(id.signer, id.base, "POST", `${id.base}${path}`, body), "content-type": "application/json", ...(id.tagText ? { "x-auth-tag": id.tagText } : {}) },
     body,
     redirect: "error",
   });
@@ -143,11 +144,10 @@ export async function currentContent(id, fetchImpl = fetch) {
 
 /** Uploads the picture to the community's media (Blossom BUD-02, signed by the agent); returns its address. */
 async function upload(id, picture, fetchImpl) {
-  const { finalizeEvent } = await import("nostr-tools/pure");
   const { createHash } = await import("node:crypto");
   const hash = createHash("sha256").update(picture.bytes).digest("hex");
   const now = Math.floor(Date.now() / 1000);
-  const auth = finalizeEvent({ kind: 24242, created_at: now, content: "Upload file", tags: [["t", "upload"], ["x", hash], ["expiration", String(now + 60)], ["server", new URL(id.base).host]] }, id.secret);
+  const auth = await id.signer.sign({ kind: 24242, created_at: now, content: "Upload file", tags: [["t", "upload"], ["x", hash], ["expiration", String(now + 60)], ["server", new URL(id.base).host]] });
   const res = await fetchImpl(`${id.base}/upload`, {
     method: "PUT",
     headers: { authorization: `Nostr ${Buffer.from(JSON.stringify(auth)).toString("base64url")}`, "content-type": picture.type, "x-sha-256": hash, ...(id.tagText ? { "x-auth-tag": id.tagText } : {}) },
@@ -185,9 +185,8 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
       else content.about = input.about;
     }
     if (picture) content.picture = await upload(id, picture, fetchImpl);
-    const { finalizeEvent } = await import("nostr-tools/pure");
     const created_at = Math.max(Math.floor(now / 1000), (last.created_at ?? 0) + 1, seen + 1);
-    const event = finalizeEvent({ kind: KIND_PROFILE, created_at, tags: id.tag ? [id.tag] : [], content: JSON.stringify(content) }, id.secret);
+    const event = await id.signer.sign({ kind: KIND_PROFILE, created_at, tags: id.tag ? [id.tag] : [], content: JSON.stringify(content) });
     // The picture is uploaded by now: a profile that does not go out says where it is, so it is never lost from sight.
     const uploaded = picture ? ` (the picture was uploaded, and stays at ${content.picture}; no profile points at it)` : "";
     let reply;
@@ -201,7 +200,7 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
     writeJson(L.profile, { ...last, pubkey: id.pubkey, name: id.cfg.name, relay_url: id.cfg.relay_url, proof: id.tag ? id.tag[3] : null, event_id: event.id, created_at, content, at: new Date(now).toISOString() });
     return content;
   } finally {
-    id.secret.fill(0);
+    id.signer.close();
   }
 }
 

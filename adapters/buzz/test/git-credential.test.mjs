@@ -13,17 +13,19 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { verifyEvent } from "nostr-tools/pure";
 import { answer, relayGitOrigin, repoRoot, signIn } from "../src/git-auth.mjs";
+import { keySigner } from "../src/signer.mjs";
 import { ADAPTER, identity } from "./helpers.mjs";
 
 const HELPER = join(ADAPTER, "src", "git-credential.mjs");
 const agent = identity();
+const signer = await keySigner(agent.secret);
 const owner = identity();
 const TAG = ["auth", owner.pubkey, "", "d".repeat(128)];
 const dir = mkdtempSync(join(tmpdir(), "gp-git-credential-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const origin = relayGitOrigin("wss://Relay.Example.com");
-const state = { secret: agent.secret, pubkey: agent.pubkey, authTag: TAG, origin };
+const state = { signer, authTag: TAG, origin };
 
 test("the relay's git origin: https for wss and https, http for ws and http, the host as git names it", () => {
   assert.deepEqual(relayGitOrigin("wss://relay.example.com"), { scheme: "https", host: "relay.example.com" });
@@ -53,16 +55,16 @@ test("the repository root: the relay's suffixes stripped, one repository only", 
   }
 });
 
-test("the sign-in: kind 27235, the repository root in u, GET, the owner's tag, signed by the key", () => {
-  const event = JSON.parse(Buffer.from(signIn(agent.secret, "https://relay.example.com/git/x/y", TAG), "base64").toString("utf8"));
+test("the sign-in: kind 27235, the repository root in u, GET, the owner's tag, signed by the key", async () => {
+  const event = JSON.parse(Buffer.from(await signIn(signer, "https://relay.example.com/git/x/y", TAG), "base64").toString("utf8"));
   assert.ok(verifyEvent(event));
   assert.equal(event.kind, 27235);
   assert.equal(event.pubkey, agent.pubkey);
   assert.deepEqual(event.tags, [["u", "https://relay.example.com/git/x/y"], ["method", "GET"], TAG]);
-  const bare = JSON.parse(Buffer.from(signIn(agent.secret, "https://relay.example.com/git/x/y", undefined), "base64").toString("utf8"));
+  const bare = JSON.parse(Buffer.from(await signIn(signer, "https://relay.example.com/git/x/y", undefined), "base64").toString("utf8"));
   assert.deepEqual(bare.tags, [["u", "https://relay.example.com/git/x/y"], ["method", "GET"]]);
-  assert.deepEqual(answer(state, { op: "ping" }), { ok: true, pubkey: agent.pubkey });
-  assert.equal(answer(state, { op: "nope" }).ok, false);
+  assert.deepEqual(await answer(state, { op: "ping" }), { ok: true, pubkey: agent.pubkey });
+  assert.equal((await answer(state, { op: "nope" })).ok, false);
 });
 
 /** A stand-in git.sock: each connection gets git-auth.mjs's answer() to its line. Records the requests. */
@@ -71,13 +73,13 @@ async function standInSocket(label) {
   const requests = [];
   const server = createServer((conn) => {
     let text = "";
-    conn.on("data", (chunk) => {
+    conn.on("data", async (chunk) => {
       text += chunk;
       const nl = text.indexOf("\n");
       if (nl < 0) return;
       const request = JSON.parse(text.slice(0, nl));
       requests.push(request);
-      const { owner: _o, repo: _r, ...body } = answer(state, request);
+      const { owner: _o, repo: _r, ...body } = await answer(state, request);
       conn.end(`${JSON.stringify(body)}\n`);
     });
   });
@@ -170,11 +172,11 @@ test("real git: a fetch from a relay that challenges with Nostr sends the key se
   const sockPath = join(dir, "real.sock");
   const sock = createServer((conn) => {
     let text = "";
-    conn.on("data", (chunk) => {
+    conn.on("data", async (chunk) => {
       text += chunk;
       const nl = text.indexOf("\n");
       if (nl < 0) return;
-      const { owner: _o, repo: _r, ...body } = answer(hostState, JSON.parse(text.slice(0, nl)));
+      const { owner: _o, repo: _r, ...body } = await answer(hostState, JSON.parse(text.slice(0, nl)));
       conn.end(`${JSON.stringify(body)}\n`);
     });
   });

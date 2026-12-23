@@ -66,8 +66,8 @@ function parse(argv) {
 /**
  * The owner's message `id`, as the relay has it: null unless it is signed, is a chat message, and is the owner's. `Client` is the adapter's relay client.
  */
-async function messageOf({ id, owner, url, secret, authTag, Client }) {
-  const client = await new Client({ url, secret, authTag, timeoutMs: 30_000 }).open();
+async function messageOf({ id, owner, url, signer, authTag, Client }) {
+  const client = await new Client({ url, signer, authTag, timeoutMs: 30_000 }).open();
   try {
     const found = await client.query([{ ids: [id], limit: 1 }]);
     const m = found.find((e) => e?.id === id);
@@ -84,20 +84,21 @@ const values = (m, tag) => m.tags.filter((t) => Array.isArray(t) && t[0] === tag
  * Whether the owner's message is meant for this agent: it mentions the agent (a `p` tag of its key), or it is in the owner's direct message with the agent (the channel buzz-mcp's `dm` tool names). The
  * owner's words in a room that is about something else, or to another agent, do not count: a name found in one of them is not a request to this agent.
  */
-async function addressed(m, { agent, owner, relay, secret, authTag }, openDm) {
+async function addressed(m, { agent, owner, relay, authTag }, openDm) {
   if (values(m, "p").includes(agent)) return true;
-  return values(m, "h").includes(await openDm({ owner, secret, relay, authTag }));
+  return values(m, "h").includes(await openDm({ owner, relay, authTag }));
 }
 
 /** Step 1: the order service keeps the name. Returns nothing when it did, and the refusal's reason when it did not. */
 async function keep({ name, fetchImpl }) {
-  const { booted, agentSecret, nip98, request } = await import("./hosted.mjs");
+  const { booted, nip98, request } = await import("./hosted.mjs");
+  const { agentSigner } = await import("./signer.mjs");
   const h = booted();
   if (!h) return null; // an agent no order service started: its volume's config is the one place its name is
   const body = JSON.stringify({ name });
   let res;
   try {
-    res = await request(h.order_url, "POST", "/v1/machine/name", { body, authorization: await nip98(agentSecret(), h.order_url, "POST", "/v1/machine/name", body), fetchImpl });
+    res = await request(h.order_url, "POST", "/v1/machine/name", { body, authorization: await nip98(await agentSigner(), h.order_url, "POST", "/v1/machine/name", body), fetchImpl });
   } catch (err) {
     if (err instanceof GpError) return "unavailable";
     throw err;
@@ -125,7 +126,7 @@ export async function name(argv, out, deps = {}) {
   if (Array.isArray(used) && used.includes(asked.said)) refuse(out, "used", "that message has changed the name already");
   let m;
   try {
-    m = await messageOf({ id: asked.said, owner: s.owner, url: s.relay, secret: s.secret, authTag: s.authTag, Client });
+    m = await messageOf({ id: asked.said, owner: s.owner, url: s.relay, signer: s.signer, authTag: s.authTag, Client });
   } catch {
     refuse(out, "unavailable", "the relay did not answer");
   }

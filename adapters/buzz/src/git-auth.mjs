@@ -36,11 +36,12 @@
 // (its /github/token among them). Without the setting, it refuses.
 //
 // launch.mjs serve has set BUZZ_PRIVATE_KEY from inside this process (and
-// BUZZ_AUTH_TAG, when there is one); it is read once here and deleted.
+// BUZZ_AUTH_TAG, when there is one); the signer reads it once here and
+// deletes it.
 import { randomBytes } from "node:crypto";
-import { finalizeEvent } from "nostr-tools/pure";
-import { ConfigError, parseAuthTag, parseSecretKey, publicKeyOf, setting } from "./config.mjs";
+import { ConfigError, parseAuthTag, setting } from "./config.mjs";
 import { brokerReviewUrl } from "./review-broker.mjs";
+import { signerFromEnv } from "./signer.mjs";
 
 export const KIND_HTTP_AUTH = 27235;
 export const REQUEST_MAX = 4096;
@@ -94,48 +95,56 @@ export function repoRoot(origin, request) {
   return { owner, repo, url: `${origin.scheme}://${origin.host}/git/${owner}/${repo}` };
 }
 
-/** The base64 NIP-98 event for the broker's review endpoint: exactly the tags u, method POST, payload and a random nonce. */
-export function brokerSign(secret, url, payload, now = Date.now()) {
+/** A promise of the base64 NIP-98 event for the broker's review endpoint: exactly the tags u, method POST, payload and a random nonce. */
+export async function brokerSign(signer, url, payload, now = Date.now()) {
   const tags = [
     ["u", url],
     ["method", "POST"],
     ["payload", payload],
     ["nonce", randomBytes(16).toString("hex")],
   ];
-  const event = finalizeEvent({ kind: KIND_HTTP_AUTH, created_at: Math.floor(now / 1000), content: "", tags }, secret);
+  const event = await signer.sign({ kind: KIND_HTTP_AUTH, created_at: Math.floor(now / 1000), content: "", tags });
   return Buffer.from(JSON.stringify(event), "utf8").toString("base64");
 }
 
 /** The answer to a review-broker request: an event for the pinned address, or a fixed refusal. */
-function brokerAnswer(state, request) {
+async function brokerAnswer(state, request) {
   if (!state.broker) return { ok: false, error: "this key service signs for no review broker: its settings have no GP_SITREP_URL" };
   const keys = Object.keys(request).sort().join(",");
   if (keys !== "method,op,payload,url") return { ok: false, error: "a review-broker request has exactly the fields op, method, url and payload" };
   if (request.method !== "POST") return { ok: false, error: "only POST to the broker's review endpoint" };
   if (request.url !== state.broker) return { ok: false, error: "only the broker's review endpoint, at the address this key service was set up with" };
   if (typeof request.payload !== "string" || !HEX64.test(request.payload)) return { ok: false, error: "payload must be the body's sha256, 64 lowercase hex" };
-  return { ok: true, event: brokerSign(state.secret, state.broker, request.payload) };
+  return { ok: true, event: await brokerSign(state.signer, state.broker, request.payload) };
 }
 
-/** The base64 sign-in for `url`: kind 27235, `u` and `method` tags, the owner's tag when set. */
-export function signIn(secret, url, authTag, now = Date.now()) {
+/** A promise of the base64 sign-in for `url`: kind 27235, `u` and `method` tags, the owner's tag when set. */
+export async function signIn(signer, url, authTag, now = Date.now()) {
   const tags = [
     ["u", url],
     ["method", "GET"],
   ];
   if (authTag) tags.push(authTag);
-  const event = finalizeEvent({ kind: KIND_HTTP_AUTH, created_at: Math.floor(now / 1000), content: "", tags }, secret);
+  const event = await signer.sign({ kind: KIND_HTTP_AUTH, created_at: Math.floor(now / 1000), content: "", tags });
   return Buffer.from(JSON.stringify(event), "utf8").toString("base64");
 }
 
-/** One answer to one parsed request (or a fixed refusal). Never throws. */
-export function answer(state, request) {
-  if (request?.op === "ping") return { ok: true, pubkey: state.pubkey };
+/** A promise of one answer to one parsed request (or a fixed refusal). Never rejects. */
+export async function answer(state, request) {
+  try {
+    return await answerTo(state, request);
+  } catch {
+    return { ok: false, error: "could not sign" };
+  }
+}
+
+async function answerTo(state, request) {
+  if (request?.op === "ping") return { ok: true, pubkey: state.signer.pubkey };
   if (request?.op === "review-broker" && typeof request === "object" && !Array.isArray(request)) return brokerAnswer(state, request);
   if (request?.op !== "sign") return { ok: false, error: "op must be sign, review-broker or ping" };
   const root = repoRoot(state.origin, request);
   if (root.error) return { ok: false, error: root.error };
-  return { ok: true, credential: signIn(state.secret, root.url, state.authTag), owner: root.owner, repo: root.repo };
+  return { ok: true, credential: await signIn(state.signer, root.url, state.authTag), owner: root.owner, repo: root.repo };
 }
 
 /** Reads one line (at most REQUEST_MAX bytes) from `input`: the text, or null. */
@@ -177,13 +186,10 @@ async function main() {
     });
   let state;
   try {
-    const secret = parseSecretKey(process.env.BUZZ_PRIVATE_KEY);
-    delete process.env.BUZZ_PRIVATE_KEY;
-    const pubkey = publicKeyOf(secret);
+    const signer = await signerFromEnv();
     state = {
-      secret,
-      pubkey,
-      authTag: parseAuthTag(process.env, pubkey),
+      signer,
+      authTag: parseAuthTag(process.env, signer.pubkey),
       origin: relayGitOrigin(setting(process.env, "BUZZ_RELAY_URL")),
       broker: null,
     };
@@ -199,7 +205,6 @@ async function main() {
       say(typeof err?.message === "string" && err.message.startsWith("GP_SITREP_URL") ? err.message : "GP_SITREP_URL could not be read");
     }
   } catch (err) {
-    delete process.env.BUZZ_PRIVATE_KEY;
     const message = err instanceof ConfigError ? err.message : "could not read the private key";
     say(message);
     await reply({ ok: false, error: message });
@@ -212,7 +217,7 @@ async function main() {
   } catch {
     request = null;
   }
-  const result = request === null ? { ok: false, error: "the request must be one line of JSON, at most 4096 bytes" } : answer(state, request);
+  const result = request === null ? { ok: false, error: "the request must be one line of JSON, at most 4096 bytes" } : await answer(state, request);
   if (result.ok && result.credential) say(`signed a git sign-in for ${result.owner}/${result.repo}`);
   else if (result.ok && result.event) say("signed a review broker request");
   else if (result.ok) say("answered a ping");

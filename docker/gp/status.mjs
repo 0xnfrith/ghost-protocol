@@ -33,12 +33,13 @@
 // also sets error, {code: "relay-refused"}, whose message says what the relay
 // needs (owner attestations on, and the owner a relay member): the login will
 // not get in by waiting until then.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { INTERFACE, GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { bridged, readJson, writeJson } from "./setup.mjs";
 import { adapter } from "./paths.mjs";
+import { agentSigner, hasAgent } from "./signer.mjs";
 import { finish, updateState, FAILED_SHOWN_MS } from "./update.mjs";
 import { updateField } from "./releases.mjs";
 
@@ -117,22 +118,22 @@ async function relayProbe(cfg, now) {
   const tagText = read(L.tag);
   // Kept for a minute for the same relay and the same tag: a new tag is tried at once.
   if (cached && cached.url === cfg.relay_url && cached.tag === tagText && now - cached.at < 60000) return { relay: cached.relay, refusal: cached.refusal ?? null };
-  const { parseSecretKey, relaySocketUrl } = await import(adapter("src/config.mjs"));
+  const { relaySocketUrl } = await import(adapter("src/config.mjs"));
   const { relayCheck } = await import("./relaycheck.mjs");
   let relay = "unreachable";
   let refusal = null;
   try {
-    const secret = parseSecretKey(read(L.key));
+    const signer = await agentSigner();
     let tag;
     try {
       tag = tagText ? JSON.parse(tagText) : undefined;
     } catch {
       tag = undefined;
     }
-    const r = await relayCheck({ url: relaySocketUrl(cfg.relay_url), secret, tag, timeoutMs: 5000 });
+    const r = await relayCheck({ url: relaySocketUrl(cfg.relay_url), signer, tag, timeoutMs: 5000 });
     relay = r.relay;
     if (relay === "refused-at-handshake") refusal = { status: r.status, wwwAuthenticate: r.wwwAuthenticate ?? "" };
-    secret.fill(0);
+    signer.close();
   } catch {
     relay = "unreachable";
   }
@@ -179,9 +180,8 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
   let agentPubkey = null;
   const isBridged = bridged(cfg);
   try {
-    const { parseSecretKey, publicKeyOf } = await import(adapter("src/config.mjs"));
     // A Desktop bridge agent's key is Desktop's: init kept only its public key.
-    agentPubkey = isBridged ? cfg.agent : existsSync(L.key) ? publicKeyOf(parseSecretKey(read(L.key))) : null;
+    agentPubkey = isBridged ? cfg.agent : hasAgent() ? (await agentSigner()).pubkey : null;
   } catch {
     agentPubkey = null;
   }

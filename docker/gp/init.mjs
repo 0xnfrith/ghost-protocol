@@ -16,10 +16,10 @@
 //
 //   gp slug <name>   prints GP_SLUG, the name's slug (lower-case letters,
 //                    digits and -), for the container and volume names
-import { existsSync, readFileSync } from "node:fs";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
-import { readJson, writeJson, writeFileAtomic, slugOf } from "./setup.mjs";
+import { readJson, writeJson, slugOf } from "./setup.mjs";
+import { agentSigner, hasAgent, makeAgent } from "./signer.mjs";
 import { imageVersion } from "./status.mjs";
 import { adapter } from "./paths.mjs";
 
@@ -43,7 +43,7 @@ export async function init(argv, out) {
   }
   out.header();
   const name = checkName(o.name);
-  const { parseSecretKey, parsePublicKey, publicKeyOf, relaySocketUrl } = await import(adapter("src/config.mjs"));
+  const { parsePublicKey, relaySocketUrl } = await import(adapter("src/config.mjs"));
   if (!o.relay) throw fail("--relay is required");
   try {
     relaySocketUrl(o.relay);
@@ -64,22 +64,14 @@ export async function init(argv, out) {
     } catch {
       throw fail("--agent must be the agent's public key: 64 hex characters or npub1");
     }
-    if (existsSync(L.key)) throw fail("this volume holds an agent key already: an agent whose key Buzz Desktop holds needs a volume of its own");
+    if (hasAgent()) throw fail("this volume holds an agent key already: an agent whose key Buzz Desktop holds needs a volume of its own");
     bridged = { bridge: true, agent: pubkey };
   } else if (readJson(L.config).bridge === true) {
     throw fail("this volume is a Desktop bridge agent's: its key is Buzz Desktop's, so give --agent");
   }
   if (o.agent === undefined) {
     try {
-      if (existsSync(L.key)) {
-        pubkey = publicKeyOf(parseSecretKey(readFileSync(L.key, "utf8")));
-      } else {
-        const { generateSecretKey } = await import("nostr-tools/pure");
-        const sk = generateSecretKey();
-        writeFileAtomic(L.key, Buffer.from(sk).toString("hex") + "\n", 0o600);
-        pubkey = publicKeyOf(sk);
-        sk.fill(0);
-      }
+      pubkey = hasAgent() ? (await agentSigner()).pubkey : await makeAgent();
     } catch {
       throw fail("could not read or make the agent's key in the data volume (is /data a volume?)");
     }

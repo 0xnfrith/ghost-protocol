@@ -160,10 +160,10 @@ function defaultStateDir(env) {
 }
 
 /**
- * Reads the channel's settings. `secret` is the already-parsed private key;
+ * Reads the channel's settings. `signer` is the agent's signer (its public key is read);
  * it is used only to derive the default watched public key.
  */
-export function loadConfig(env, secret) {
+export function loadConfig(env, signer) {
   const relay = setting(env, "BUZZ_RELAY_URL");
   if (!relay) throw new ConfigError("BUZZ_RELAY_URL is required");
 
@@ -201,7 +201,7 @@ export function loadConfig(env, secret) {
   }
   const hosted = Boolean(setting(env, "GP_GUARD_FILE")) || Boolean(hostedOwnerSetting);
 
-  const ownPubkey = publicKeyOf(secret);
+  const ownPubkey = signer.pubkey;
   const watchSetting = setting(env, "BUZZ_WATCH_PUBKEY");
   const watchPubkey = watchSetting ? parsePublicKey(watchSetting, "BUZZ_WATCH_PUBKEY") : ownPubkey;
 

@@ -11,7 +11,7 @@
 //
 // Every request is bounded by the client's deadline. Errors are fixed words or
 // the relay's own reason (cut to 200 characters), never the key or a message.
-import { finalizeEvent } from "nostr-tools/pure";
+import { inOrder } from "./signer.mjs";
 import { describeRefusal, RelaySocket } from "./socket.mjs";
 
 const KIND_AUTH = 22242;
@@ -27,13 +27,18 @@ export class RelayClient {
   /**
    * @param {object} o
    * @param {string} o.url the relay's websocket URL
-   * @param {Uint8Array} o.secret the key: it signs the login and the events
+   * @param {object} o.signer the agent's signer (src/signer.mjs): it signs the login and the events
    * @param {string[]} [o.authTag] the owner's NIP-OA `auth` tag
    * @param {number} [o.timeoutMs] the deadline for everything this client does
    */
-  constructor({ url, secret, authTag, timeoutMs = 30_000, WebSocketImpl = null }) {
+  constructor({ url, signer, authTag, timeoutMs = 30_000, WebSocketImpl = null }) {
     this.url = url;
-    this.secret = secret;
+    this.signer = signer;
+    // Two events published in a row go out in that order, however long each signature takes.
+    this.signAndSend = inOrder(signer, async (event) => {
+      await this.request("publish", event);
+      return event;
+    });
     this.authTag = Array.isArray(authTag) ? [...authTag] : null;
     this.timeoutMs = timeoutMs;
     this.WebSocket = WebSocketImpl;
@@ -50,7 +55,7 @@ export class RelayClient {
   async open() {
     this.deadline = Date.now() + this.timeoutMs;
     // The relay socket signs the upgrade too, for a relay that gates it with Nostr HTTP auth.
-    const ws = this.WebSocket ? new this.WebSocket(this.url) : new RelaySocket(this.url, { secret: this.secret });
+    const ws = this.WebSocket ? new this.WebSocket(this.url) : new RelaySocket(this.url, { signer: this.signer });
     this.ws = ws;
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new RelayError(`no answer from the relay within ${this.timeoutMs} ms`)), this.left());
@@ -134,9 +139,10 @@ export class RelayClient {
     }
   }
 
-  login(challenge) {
-    const auth = finalizeEvent(
-      {
+  async login(challenge) {
+    let auth;
+    try {
+      auth = await this.signer.sign({
         kind: KIND_AUTH,
         created_at: Math.floor(Date.now() / 1000),
         content: "",
@@ -146,9 +152,11 @@ export class RelayClient {
           // At most one `auth` tag: NIP-OA reads two or more as none.
           ...(this.authTag ? [[...this.authTag]] : []),
         ],
-      },
-      this.secret,
-    );
+      });
+    } catch {
+      this.fail(new RelayError("could not sign the login"));
+      return;
+    }
     this.authId = auth.id;
     this.send(["AUTH", auth]);
   }
@@ -226,11 +234,9 @@ export class RelayClient {
     return this.request("query", filters);
   }
 
-  /** Signs `template` with the client's key and publishes it; resolves with the event once the relay took it. */
-  async publish(template) {
-    const event = finalizeEvent(template, this.secret);
-    await this.request("publish", event);
-    return event;
+  /** Signs `template` with the client's signer and publishes it, after the ones given before it; resolves with the event once the relay took it. */
+  publish(template) {
+    return this.signAndSend(template);
   }
 }
 

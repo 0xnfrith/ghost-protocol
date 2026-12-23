@@ -17,10 +17,12 @@ import { after, before, test } from "node:test";
 import { verifyEvent } from "nostr-tools/pure";
 import { answer, relayGitOrigin, brokerSign } from "../src/git-auth.mjs";
 import { chooseSigner, defaultKeyFileOf, keyServiceFolder, brokerReviewUrl } from "../src/review-broker.mjs";
+import { keySigner } from "../src/signer.mjs";
 import { ADAPTER, identity } from "./helpers.mjs";
 
 const CLIENT = join(ADAPTER, "..", "..", "tools", "github-review", "gp-github-review");
 const agent = identity();
+const signer = await keySigner(agent.secret);
 const dir = mkdtempSync(join(tmpdir(), "gp-review-broker-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 const KEY_FILE = join(dir, "agent.key");
@@ -125,17 +127,17 @@ function reset(reply = null) {
 async function keyService(label, pinned) {
   const folder = join(dir, label);
   mkdirSync(folder);
-  const state = { secret: agent.secret, pubkey: agent.pubkey, authTag: undefined, origin: relayGitOrigin("wss://relay.example.com"), broker: pinned };
+  const state = { signer, authTag: undefined, origin: relayGitOrigin("wss://relay.example.com"), broker: pinned };
   const requests = [];
   const srv = createServer((conn) => {
     let text = "";
-    conn.on("data", (chunk) => {
+    conn.on("data", async (chunk) => {
       text += chunk;
       const nl = text.indexOf("\n");
       if (nl < 0) return;
       const request = JSON.parse(text.slice(0, nl));
       requests.push(request);
-      const { owner: _o, repo: _r, ...body } = answer(state, request);
+      const { owner: _o, repo: _r, ...body } = await answer(state, request);
       conn.end(`${JSON.stringify(body)}\n`);
     });
   });
@@ -179,12 +181,12 @@ test("The broker's address: https (http to loopback only), trailing slashes off,
 // ---------------------------------------------------------------- the key service's signing action
 
 const PINNED = "https://broker.example.com/github/review";
-const pinnedState = () => ({ secret: agent.secret, pubkey: agent.pubkey, authTag: ["auth", "x"], origin: relayGitOrigin("wss://relay.example.com"), broker: PINNED });
+const pinnedState = () => ({ signer, authTag: ["auth", "x"], origin: relayGitOrigin("wss://relay.example.com"), broker: PINNED });
 const PAYLOAD = "b".repeat(64);
 const ask = (fields) => answer(pinnedState(), { op: "review-broker", method: "POST", url: PINNED, payload: PAYLOAD, ...fields });
 
-test("the key service signs the broker's review endpoint: exactly u, method POST, payload and a nonce, at the pinned address, no owner tag", () => {
-  const a = ask({});
+test("the key service signs the broker's review endpoint: exactly u, method POST, payload and a nonce, at the pinned address, no owner tag", async () => {
+  const a = await ask({});
   assert.equal(a.ok, true);
   const ev = JSON.parse(Buffer.from(a.event, "base64").toString("utf8"));
   assert.ok(verifyEvent(ev));
@@ -194,14 +196,14 @@ test("the key service signs the broker's review endpoint: exactly u, method POST
   assert.deepEqual(ev.tags.slice(0, 3), [["u", PINNED], ["method", "POST"], ["payload", PAYLOAD]]);
   assert.equal(ev.tags[3][0], "nonce");
   assert.match(ev.tags[3][1], /^[0-9a-f]{32}$/);
-  assert.notEqual(JSON.parse(Buffer.from(ask({}).event, "base64").toString("utf8")).tags[3][1], ev.tags[3][1], "a new nonce each time");
+  assert.notEqual(JSON.parse(Buffer.from((await ask({})).event, "base64").toString("utf8")).tags[3][1], ev.tags[3][1], "a new nonce each time");
   assert.ok(Math.abs(ev.created_at - Date.now() / 1000) < 5);
   // The git sign-in and the ping are as they were.
-  assert.equal(answer(pinnedState(), { op: "ping" }).pubkey, agent.pubkey);
-  assert.equal(answer(pinnedState(), { op: "sign", protocol: "https", host: "relay.example.com", path: `git/${agent.pubkey}/hive` }).ok, true);
+  assert.equal((await answer(pinnedState(), { op: "ping" })).pubkey, agent.pubkey);
+  assert.equal((await answer(pinnedState(), { op: "sign", protocol: "https", host: "relay.example.com", path: `git/${agent.pubkey}/hive` })).ok, true);
 });
 
-test("the key service refuses any other address than the pinned one", () => {
+test("the key service refuses any other address than the pinned one", async () => {
   for (const url of [
     "https://other.example.com/github/review",
     "https://broker.example.com/github/token",
@@ -216,45 +218,45 @@ test("the key service refuses any other address than the pinned one", () => {
     undefined,
     42,
   ]) {
-    const a = ask({ url });
+    const a = await ask({ url });
     assert.equal(a.ok, false, String(url));
     assert.equal(a.event, undefined);
     if (typeof url === "string") assert.match(a.error, /only the broker's review endpoint/, url);
   }
 });
 
-test("the key service refuses any other method", () => {
+test("the key service refuses any other method", async () => {
   for (const method of ["GET", "post", "PUT", "DELETE", "", undefined]) {
-    const a = ask({ method });
+    const a = await ask({ method });
     assert.equal(a.ok, false, String(method));
     assert.equal(a.event, undefined);
     assert.match(a.error, /only POST/);
   }
 });
 
-test("the key service refuses a payload that is not a sha256 in lower-case hex, and any other field", () => {
+test("the key service refuses a payload that is not a sha256 in lower-case hex, and any other field", async () => {
   for (const payload of ["B".repeat(64), "b".repeat(63), "b".repeat(65), "", 7, undefined]) {
-    const a = ask({ payload });
+    const a = await ask({ payload });
     assert.equal(a.ok, false, String(payload));
     assert.match(a.error, /payload must be/);
   }
   for (const extra of [{ tags: [["x"]] }, { created_at: 1 }, { kind: 1 }, { body: "{}" }]) {
-    const a = ask(extra);
+    const a = await ask(extra);
     assert.equal(a.ok, false, JSON.stringify(extra));
     assert.match(a.error, /exactly the fields/);
   }
-  const noPayload = answer(pinnedState(), { op: "review-broker", method: "POST", url: PINNED });
+  const noPayload = await answer(pinnedState(), { op: "review-broker", method: "POST", url: PINNED });
   assert.equal(noPayload.ok, false);
 });
 
-test("a key service with no broker address signs nothing for the broker", () => {
-  const a = answer({ ...pinnedState(), broker: null }, { op: "review-broker", method: "POST", url: PINNED, payload: PAYLOAD });
+test("a key service with no broker address signs nothing for the broker", async () => {
+  const a = await answer({ ...pinnedState(), broker: null }, { op: "review-broker", method: "POST", url: PINNED, payload: PAYLOAD });
   assert.equal(a.ok, false);
   assert.match(a.error, /signs for no review broker/);
 });
 
-test("brokerSign builds the four tags and nothing else", () => {
-  const ev = JSON.parse(Buffer.from(brokerSign(agent.secret, PINNED, PAYLOAD), "base64").toString("utf8"));
+test("brokerSign builds the four tags and nothing else", async () => {
+  const ev = JSON.parse(Buffer.from(await brokerSign(signer, PINNED, PAYLOAD), "base64").toString("utf8"));
   assert.deepEqual(ev.tags.map((t) => t[0]), ["u", "method", "payload", "nonce"]);
 });
 
@@ -443,7 +445,7 @@ test("an event signed for another address than GP_SITREP_URL is never sent", asy
   const folder = join(dir, "ks-liar");
   mkdirSync(folder);
   const srv = createServer((conn) => {
-    conn.on("data", () => conn.end(`${JSON.stringify({ ok: true, event: brokerSign(agent.secret, "https://elsewhere.example.com/github/review", PAYLOAD) })}\n`));
+    conn.on("data", async () => conn.end(`${JSON.stringify({ ok: true, event: await brokerSign(signer, "https://elsewhere.example.com/github/review", PAYLOAD) })}\n`));
   });
   await new Promise((done) => srv.listen(join(folder, "git.sock"), done));
   after(() => srv.close());

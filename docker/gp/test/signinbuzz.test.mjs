@@ -17,6 +17,7 @@ const { writeJson, writeFileAtomic } = await import("../files.mjs");
 // Where the checkout is is the image's business (paths.mjs: GP_ROOT, /opt/ghost-protocol), and a test run elsewhere sets GP_ROOT.
 const { adapter } = await import("../paths.mjs");
 const { State, stateFileFor } = await import(adapter("src/state.mjs"));
+const SIGNER = { pubkey: "ab".repeat(32) }; // these tests sign nothing
 test.after(() => rmSync(data, { recursive: true, force: true }));
 
 const OWNER = "a1".repeat(32);
@@ -285,7 +286,7 @@ test("the tools send a kind 9 message to the DM, mentioning the owner, and read 
   const seen = { opened: [], published: [], queried: [], closed: 0 };
   class Fake {
     constructor(o) {
-      seen.opened.push({ url: o.url, tag: o.authTag, secretLength: o.secret.length });
+      seen.opened.push({ url: o.url, tag: o.authTag, signer: o.signer });
     }
     async open() {
       return this;
@@ -306,7 +307,7 @@ test("the tools send a kind 9 message to the DM, mentioning the owner, and read 
   const ownerKey = generateSecretKey();
   const owner = getPublicKey(ownerKey);
   const signed = plain(finalizeEvent({ kind: 9, created_at: 1_800_000_100, content: "a message", tags: [["h", DM]] }, ownerKey));
-  const tools = buzzTools({ url: "wss://relay.test", secret: new Uint8Array(32).fill(3), authTag: tag, owner, dm: async (who) => (assert.equal(who, owner), DM), Client: Fake });
+  const tools = buzzTools({ url: "wss://relay.test", signer: SIGNER, authTag: tag, owner, dm: async (who) => (assert.equal(who, owner), DM), Client: Fake });
   assert.equal(await tools.channel(owner), DM);
   await tools.post(DM, "the link");
   assert.deepEqual(await tools.since(DM, 1_800_000_000), [signed]);
@@ -353,7 +354,7 @@ test("only a message that is signed by the owner, of kind 9, in the DM is the ow
         return events;
       }
     }
-    return buzzTools({ url: "wss://relay.test", secret: new Uint8Array(32).fill(3), authTag: null, owner, dm: async () => DM, Client: Fake }).since(DM, 1);
+    return buzzTools({ url: "wss://relay.test", signer: SIGNER, authTag: null, owner, dm: async () => DM, Client: Fake }).since(DM, 1);
   };
   assert.deepEqual(await ask([good]), [good], "a good signed event of the owner's, in the DM, passes");
   for (const [what, event] of Object.entries(refused)) assert.deepEqual(await ask([event]), [], what);
@@ -412,7 +413,7 @@ test("signinBuzz makes the channel's cursor, waits, marks the code messages and 
   h.at(10_000, () => h.say(goodCode(1)));
   const so = [];
   const out = { header: () => so.push("GP_INTERFACE=1"), kv: (k, v) => so.push(`GP_${k}=${v}`), log() {} };
-  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", secret: Buffer.from(agentKey, "hex"), agent: "ab".repeat(32), authTag: null });
+  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", signer: SIGNER, agent: "ab".repeat(32), authTag: null });
   const file = stateFileFor(L.buzz, "wss://relay.test", "ab".repeat(32));
   const before = existsSync(file);
   const tools = { ...h.tools, channel: async (who) => (assert.equal(existsSync(file), true, "the channel's cursor is made before the first post"), h.tools.channel(who)) };
@@ -444,7 +445,7 @@ test("the wait and the channel's cursor start an hour before the box booted, so 
   const asked = [];
   const tools = { ...h.tools, since: async (channel, seconds) => (asked.push(seconds), h.tools.since(channel, seconds)) };
   const out = { header() {}, kv() {}, log() {} };
-  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", secret: Buffer.from(agentKey, "hex"), agent, authTag: null });
+  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", signer: SIGNER, agent, authTag: null });
   rmSync(L.signin, { force: true });
   try {
     await signinBuzz(out, { settings, tools, startLogin: h.startLogin, signedIn: () => h.signed, timing: { now: () => h.t, sleep: h.sleep } });

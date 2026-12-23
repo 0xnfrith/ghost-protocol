@@ -16,6 +16,7 @@ process.env.GP_DATA = data;
 const checkout = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 if (existsSync(join(checkout, "install", "pins.env"))) process.env.GP_ROOT = checkout;
 const { L } = await import("../layout.mjs");
+const { keySigner } = await import("../signer.mjs");
 const { readJson } = await import("../files.mjs");
 const { GIF_DIR, GIF_PINS, gifPins, uploadWakingGifs } = await import("../wakinggifs.mjs");
 const GIFS = gifPins();
@@ -28,7 +29,7 @@ const secret = generateSecretKey();
 const PK = getPublicKey(secret);
 const BASE = "https://relay.invalid";
 const TAG = JSON.stringify(["auth", "ab".repeat(32), "", "cd".repeat(64)]);
-const identity = async () => ({ base: BASE, secret, pubkey: PK, tagText: TAG });
+const identity = async () => ({ base: BASE, signer: await keySigner(secret), pubkey: PK, tagText: TAG });
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const fresh = () => rmSync(L.wakingGifs, { force: true });
 

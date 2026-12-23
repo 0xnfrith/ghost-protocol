@@ -76,9 +76,9 @@ export async function watch({ tools, owner, channel, file = L.guard, store, now 
 }
 
 /** The tools `watch` uses, over the adapter's relay client. */
-export function guardTools({ url, secret, authTag, channel, Client }) {
+export function guardTools({ url, signer, authTag, channel, Client }) {
   const use = async (fn) => {
-    const client = await new Client({ url, secret, authTag, timeoutMs: 30_000 }).open();
+    const client = await new Client({ url, signer, authTag, timeoutMs: 30_000 }).open();
     try {
       return await fn(client);
     } finally {
@@ -116,9 +116,9 @@ export async function guard(argv, out, deps = {}) {
   const { RelayClient } = await import(adapter("src/client.mjs"));
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-guard: ${line}\n`);
   // The owner's direct message, opened by buzz-mcp's own `dm` tool, as the sign-in does. A failure ends the command, and the entrypoint starts it again.
-  const channel = await (deps.openDm ?? openDm)({ owner: s.owner, secret: s.secret, relay: s.relay, authTag: s.authTag });
+  const channel = await (deps.openDm ?? openDm)({ owner: s.owner, relay: s.relay, authTag: s.authTag });
   await watch({
-    tools: deps.tools ?? guardTools({ url: s.relay, secret: s.secret, authTag: s.authTag, channel, Client: RelayClient }),
+    tools: deps.tools ?? guardTools({ url: s.relay, signer: s.signer, authTag: s.authTag, channel, Client: RelayClient }),
     owner: s.owner,
     channel,
     store: { load: () => readJson(L.guardState), save: (v) => writeJson(L.guardState, v) },

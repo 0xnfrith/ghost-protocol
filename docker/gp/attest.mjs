@@ -22,6 +22,7 @@ import { GpError } from "./out.mjs";
 import { selfTest, signAuthTag, conditionsOk } from "./nipoa.mjs";
 import { relayCheck } from "./relaycheck.mjs";
 import { adapter } from "./paths.mjs";
+import { keySigner } from "./signer.mjs";
 
 const UNITS = { s: 1, m: 60, h: 3600, d: 86400 };
 
@@ -109,7 +110,7 @@ export async function attest(argv, out, { stdin = 0, now = () => Date.now() } = 
       secret.fill(0);
       throw new GpError("bad-relay-url", "the relay address must start with https://, http://, wss:// or ws://");
     }
-    const r = await relayCheck({ url, secret });
+    const r = await relayCheck({ url, signer: await keySigner(secret) });
     out.kv("RELAY_OWNER", r.relay);
     if (r.relay === "refused-not-member") out.log("the relay refused the owner's login: the owner is not a relay member there, so the relay will refuse this tag too");
     if (r.relay === "refused-at-handshake") out.log(`the relay refused the connection before any login (${r.detail})`);

@@ -2,7 +2,7 @@
 //
 // Only the community's own media is fetched: a URL under the relay's own `/media/` (Blossom, BUD-01),
 // named by the file's sha256, the way Block's buzz-mcp fetches it (media_get). The request carries a
-// Blossom authorization (kind 24242, `t get`, valid for a minute) signed with the channel's key and, when
+// Blossom authorization (kind 24242, `t get`, valid for a minute) signed by the channel's signer and, when
 // the agent logs in through its owner, the owner's NIP-OA tag (`x-auth-tag`), so a relay that serves media
 // only to members serves the agent too. Redirects are refused, so the signature goes nowhere else. The file
 // must match its sha256 and be no larger than the cap; a file is written under a temporary name and renamed
@@ -11,7 +11,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { finalizeEvent } from "nostr-tools/pure";
 
 /** The largest attachment fetched by default, in bytes. */
 export const MEDIA_MAX_BYTES = 25 * 1024 * 1024;
@@ -28,7 +27,7 @@ export class MediaError extends Error {}
  * MediaError that says why when the file is not the community's own, is larger than `maxBytes` (said by its
  * tag or found while reading), does not match its sha256, or cannot be fetched.
  */
-export async function fetchMedia(file, { relayHttpUrl, secret, authTag, dir, maxBytes = MEDIA_MAX_BYTES, dirMaxBytes = MEDIA_DIR_MAX_BYTES, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now() / 1000) }) {
+export async function fetchMedia(file, { relayHttpUrl, signer, authTag, dir, maxBytes = MEDIA_MAX_BYTES, dirMaxBytes = MEDIA_DIR_MAX_BYTES, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now() / 1000) }) {
   const base = relayHttpUrl.replace(/\/+$/, "");
   const prefix = `${base}/media/`;
   if (!file.url.startsWith(prefix)) throw new MediaError("not this community's media; not fetched");
@@ -38,12 +37,10 @@ export async function fetchMedia(file, { relayHttpUrl, secret, authTag, dir, max
   if (file.size !== undefined && file.size > maxBytes) throw new MediaError(`larger than ${maxBytes} bytes; not fetched`);
   const path = join(dir, name);
   if (existsSync(path)) return { path, size: statSync(path).size, type: file.type };
-  const auth = finalizeEvent(
-    { kind: 24242, created_at: now(), content: "Get media", tags: [["t", "get"], ["expiration", String(now() + 60)], ["server", new URL(base).host]] },
-    secret,
-  );
   let response;
   try {
+    const at = now();
+    const auth = await signer.sign({ kind: 24242, created_at: at, content: "Get media", tags: [["t", "get"], ["expiration", String(at + 60)], ["server", new URL(base).host]] });
     response = await fetchImpl(`${prefix}${name}`, {
       headers: {
         authorization: `Nostr ${Buffer.from(JSON.stringify(auth)).toString("base64url")}`,

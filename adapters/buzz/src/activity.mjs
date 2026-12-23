@@ -24,7 +24,6 @@
 // dots at once; the turn marker, a second or so later, starts the turn. If no
 // turn follows within graceMs the dots stop. Nothing here takes a message's text.
 import { randomUUID } from "node:crypto";
-import { getConversationKey, encrypt } from "nostr-tools/nip44";
 import { realClock } from "./instance.mjs";
 
 export const KIND_TYPING = 20002;
@@ -48,22 +47,23 @@ export function typingTemplate({ channel, root, parent, at }) {
   return { kind: KIND_TYPING, created_at: at, tags, content: "" };
 }
 
-/** The 24200 event for one frame: its JSON encrypted from the agent to the owner (NIP-44 v2). */
-export function observerTemplate({ secret, agent, owner, frame, at }) {
-  const content = encrypt(JSON.stringify(frame), getConversationKey(secret, owner));
+/** A promise of the 24200 event for one frame: its JSON encrypted by the agent's signer to the owner (NIP-44 v2). */
+export async function observerTemplate({ signer, agent, owner, frame, at }) {
+  const content = await signer.encrypt(owner, JSON.stringify(frame));
   return { kind: KIND_OBSERVER, created_at: at, tags: [["p", owner], ["agent", agent], ["frame", "telemetry"]], content };
 }
 
 /**
- * Activity: the dots and the telemetry. `send` takes an event template, signs
- * it and publishes it (true when the relay took it); `owner` is the agent's
+ * Activity: the dots and the telemetry. `send` takes an event template, or the
+ * promise of one (a frame that is being encrypted), signs it and publishes it
+ * after the ones it was given before (true when the relay took it); `owner` is the agent's
  * owner's hex key, or null for no telemetry; typing and telemetry are switched
  * on one by one. `own` says whether this is the instance's own session.
  */
 export class Activity {
   constructor({
     send,
-    secret,
+    signer,
     agent,
     owner = null,
     typing = true,
@@ -77,7 +77,7 @@ export class Activity {
     turnMaxMs = TURN_MAX_MS,
     ids = randomUUID,
   }) {
-    Object.assign(this, { sendTemplate: send, secret, agent, owner, typing, telemetry, own, log, clock, typingMs, livenessMs, graceMs, turnMaxMs, ids });
+    Object.assign(this, { sendTemplate: send, signer, agent, owner, typing, telemetry, own, log, clock, typingMs, livenessMs, graceMs, turnMaxMs, ids });
     this.live = false;
     this.stopped = false;
     this.pending = []; // deliveries no turn has taken yet: { channel, event, root }
@@ -221,13 +221,9 @@ export class Activity {
       startedAt: new Date(this.turn.startedAt).toISOString(),
       payload,
     };
-    let template;
-    try {
-      template = observerTemplate({ secret: this.secret, agent: this.agent, owner: this.owner, frame, at: Math.floor(now / 1000) });
-    } catch {
-      this.log("activity: could not encrypt a telemetry frame");
-      return;
-    }
+    // The frame's place among the events is taken now; what it says is encrypted while it waits there.
+    const template = observerTemplate({ signer: this.signer, agent: this.agent, owner: this.owner, frame, at: Math.floor(now / 1000) });
+    template.catch(() => this.log("activity: could not encrypt a telemetry frame"));
     this.publish(template);
   }
 

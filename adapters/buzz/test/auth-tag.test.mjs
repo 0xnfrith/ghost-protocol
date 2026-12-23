@@ -22,11 +22,13 @@ import { verifyEvent } from "nostr-tools/pure";
 import { bytesToHex } from "nostr-tools/utils";
 import { ConfigError, loadConfig, parseAuthTag } from "../src/config.mjs";
 import { RelayListener } from "../src/relay.mjs";
+import { keySigner } from "../src/signer.mjs";
 import { message, startFakeRelay } from "./fake-relay.mjs";
 import { closeAll, identity, LAUNCH, startChannel, tempDir, waitFor } from "./helpers.mjs";
 
 const CHAN = "11111111-1111-4111-8111-111111111111";
 const agent = identity();
+const signer = await keySigner(agent.secret);
 const owner = identity();
 
 /** A tag of the right shape. The fake relay never checks the signature. */
@@ -85,8 +87,8 @@ test("a tag that names the agent itself as its owner is refused", () => {
 test("loadConfig hands the tag on as authTag", () => {
   const tag = authTag();
   const base = { BUZZ_RELAY_URL: "https://relay.example.com", BUZZ_CHANNELS: CHAN };
-  assert.deepEqual(loadConfig({ ...base, BUZZ_AUTH_TAG: JSON.stringify(tag) }, agent.secret).authTag, tag);
-  assert.equal(loadConfig(base, agent.secret).authTag, undefined);
+  assert.deepEqual(loadConfig({ ...base, BUZZ_AUTH_TAG: JSON.stringify(tag) }, agent).authTag, tag);
+  assert.equal(loadConfig(base, agent).authTag, undefined);
 });
 
 // ---------------------------------------------------------------- the AUTH event
@@ -127,7 +129,7 @@ async function authEventSent(authTagOption) {
   const now = Math.floor(Date.now() / 1000);
   const listener = new RelayListener({
     relayUrl: "ws://relay.example.com",
-    secret: agent.secret,
+    signer,
     channels: [CHAN],
     watchPubkey: agent.pubkey,
     ownPubkey: agent.pubkey,

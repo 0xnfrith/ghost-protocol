@@ -45,19 +45,21 @@
 // The event and the header are never printed; what the broker says is printed
 // only as printable ASCII, cut short.
 //
-// Only Node.js built-ins here, and nip98.mjs (nostr-tools) only on the key
+// Only Node.js built-ins here and in signer.mjs, whose nostr-tools loads only on the key
 // file's path: the key service's path needs no dependency.
 import { createHash } from "node:crypto";
-import { accessSync, constants, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
+import { agentSigner, canSignWith, KeyFileError, keyFileOf } from "./signer.mjs";
+import { nip98 } from "./nip98.mjs";
 
 /** The one path on the broker this client posts to, and the key service signs for. */
 export const REVIEW_PATH = "/github/review";
 /** The broker posts these; COMMENT is not one. */
 export const BROKER_EVENTS = new Set(["APPROVE", "REQUEST_CHANGES"]);
-/** The agent's own key file where it holds one: in its data folder (GP_DATA, else /data), as docker/gp/layout.mjs lays it out. */
-export const defaultKeyFileOf = (env) => join(env.GP_DATA || "/data", ".gp", "agent.key");
+/** The agent's own key file, where it holds one: the signer's. */
+export const defaultKeyFileOf = keyFileOf;
 export const GIT_SOCKET = "git.sock";
 /** The request's body: the broker takes at most this many bytes. */
 export const MAX_REQUEST = 128 * 1024;
@@ -66,7 +68,6 @@ export const MAX_AUTH_EVENT = 8192;
 /** Exit codes: posted, refused (or not known), usage, posted but the pull request changed after the post (the broker's moved). */
 export const EXIT = { posted: 0, refused: 1, usage: 2, moved: 3 };
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
-const HEX64 = /^[0-9a-f]{64}$/;
 const B64 = /^[A-Za-z0-9+/]+=*$/;
 const RE_CHECK = /^[a-z][a-z-]{0,29}$/;
 /** The broker answers within this; it makes a token, reads the pull request, posts and reads it again. */
@@ -108,16 +109,6 @@ function isSocket(path) {
   }
 }
 
-/** Whether this process may read `path`. */
-function readable(path) {
-  try {
-    accessSync(path, constants.R_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** The GP_KEY_SOCKET folder when it holds a git.sock; else null. */
 function namedKeyService(env) {
   return env.GP_KEY_SOCKET && isSocket(join(env.GP_KEY_SOCKET, GIT_SOCKET)) ? env.GP_KEY_SOCKET : null;
@@ -149,7 +140,7 @@ export function chooseSigner(given, env, { run, defaultKeyFile = defaultKeyFileO
   if (env.GP_KEY_FILE) return { keyFile: env.GP_KEY_FILE };
   const named = namedKeyService(env);
   if (named) return { folder: named };
-  if (readable(defaultKeyFile)) return { keyFile: defaultKeyFile };
+  if (canSignWith(defaultKeyFile)) return { keyFile: defaultKeyFile };
   const folder = keyServiceFolder(env, run);
   if (folder) return { folder };
   return { error: `no relay key to sign with: no key file (GP_KEY_FILE, ${defaultKeyFile}) and no key service with a ${GIT_SOCKET} (--socket <folder>, GP_KEY_SOCKET)` };
@@ -195,21 +186,14 @@ export function askKeyService(folder, request, timeoutMs = KEY_SERVICE_WAIT_MS) 
 async function sign(signer, url, body) {
   const payload = createHash("sha256").update(body).digest("hex");
   if (signer.keyFile) {
-    let text;
+    let agent;
     try {
-      text = readFileSync(signer.keyFile, "utf8").trim();
-    } catch {
-      return { error: "the agent's key file cannot be read" };
-    }
-    if (!HEX64.test(text)) return { error: "the agent's key file does not hold a key of 64 hex characters" };
-    let nip98;
-    try {
-      ({ nip98 } = await import("./nip98.mjs"));
-    } catch {
-      return { error: "GHOST Protocol's Nostr library is not installed beside this tool" };
+      agent = await agentSigner({ file: signer.keyFile, hexOnly: true });
+    } catch (e) {
+      return { error: e instanceof KeyFileError ? e.message : "GHOST Protocol's Nostr library is not installed beside this tool" };
     }
     // nip98 puts the payload's sha256 in when it is given a body; the u tag is the address as given.
-    const header = nip98(text, url, "POST", url, body);
+    const header = await nip98(agent, url, "POST", url, body);
     return { event: header.slice("Nostr ".length) };
   }
   const a = await askKeyService(signer.folder, { op: "review-broker", method: "POST", url, payload });

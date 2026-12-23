@@ -63,7 +63,6 @@ export async function uploadWakingGifs({ fetchImpl = fetch, dir = GIF_DIR, ident
   if (kept.relay === id.base && Object.values(GIFS).every((h) => (kept.there ?? []).includes(h))) return { result: "skipped" };
   const there = [];
   try {
-    const { finalizeEvent } = await import("nostr-tools/pure");
     for (const [name, pinned] of Object.entries(GIFS)) {
       const bytes = readFileSync(join(dir, name));
       if (sha256(bytes) !== pinned) throw new Error(`${name} is not the pinned file`);
@@ -71,7 +70,7 @@ export async function uploadWakingGifs({ fetchImpl = fetch, dir = GIF_DIR, ident
       const head = await fetchImpl(at, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(GIF_TIMEOUT_MS) });
       if (head.status !== 200) {
         const s = Math.floor(now() / 1000);
-        const auth = finalizeEvent({ kind: 24242, created_at: s, content: "Upload file", tags: [["t", "upload"], ["x", pinned], ["expiration", String(s + 60)], ["server", new URL(id.base).host]] }, id.secret);
+        const auth = await id.signer.sign({ kind: 24242, created_at: s, content: "Upload file", tags: [["t", "upload"], ["x", pinned], ["expiration", String(s + 60)], ["server", new URL(id.base).host]] });
         const res = await fetchImpl(`${id.base}/upload`, {
           method: "PUT",
           headers: { authorization: `Nostr ${Buffer.from(JSON.stringify(auth)).toString("base64url")}`, "content-type": "image/gif", "x-sha-256": pinned, ...(id.tagText ? { "x-auth-tag": id.tagText } : {}) },

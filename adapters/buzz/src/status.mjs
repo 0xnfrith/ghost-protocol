@@ -214,7 +214,7 @@ export class Presence {
     this.clock.clearTimeout(this.retryTimer);
     if (wasLive && this.sendPresence) {
       try {
-        this.sendPresence("offline");
+        Promise.resolve(this.sendPresence("offline")).catch(() => {});
       } catch {
         // going anyway
       }
@@ -587,24 +587,21 @@ export async function readStatuses({ query, presence, agents, now }) {
  * an author with none is offline. Rejects on any failure, or an untrusted
  * answer.
  */
-export async function presenceSnapshot({ httpUrl, secret, authTag, relayKey, agents, sign, fetchImpl = globalThis.fetch, timeoutMs = 10_000 }) {
+export async function presenceSnapshot({ httpUrl, signer, authTag, relayKey, agents, fetchImpl = globalThis.fetch, timeoutMs = 10_000 }) {
   if (!relayKey) throw new Error("the relay does not publish its key (NIP-11 self)");
   const url = `${httpUrl.replace(/\/+$/, "")}/query`;
   const body = JSON.stringify([{ kinds: [KIND_PRESENCE], authors: agents, limit: agents.length }]);
-  const proof = sign(
-    {
-      kind: KIND_HTTP_AUTH,
-      created_at: Math.floor(Date.now() / 1000),
-      content: "",
-      tags: [
-        ["u", url],
-        ["method", "POST"],
-        ["nonce", randomBytes(16).toString("hex")],
-        ["payload", createHash("sha256").update(body).digest("hex")],
-      ],
-    },
-    secret,
-  );
+  const proof = await signer.sign({
+    kind: KIND_HTTP_AUTH,
+    created_at: Math.floor(Date.now() / 1000),
+    content: "",
+    tags: [
+      ["u", url],
+      ["method", "POST"],
+      ["nonce", randomBytes(16).toString("hex")],
+      ["payload", createHash("sha256").update(body).digest("hex")],
+    ],
+  });
   const headers = {
     "content-type": "application/json",
     authorization: `Nostr ${Buffer.from(JSON.stringify(proof)).toString("base64")}`,

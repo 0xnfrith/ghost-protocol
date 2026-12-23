@@ -40,7 +40,7 @@
 // (Roster and metadata events themselves are channel-scoped: the relay sends
 // them live only to subscriptions scoped to that channel, so a new room's
 // roster never reaches the agent until it reads the list again.)
-import { finalizeEvent, verifyEvent } from "nostr-tools/pure";
+import { verifyEvent } from "nostr-tools/pure";
 import { describeRefusal, isRefusal, needsNostrHttpAuth, RelaySocket } from "./socket.mjs";
 import { channelInfo, directPartners, KIND_GROUP_MEMBERS, KIND_GROUP_METADATA, memberships, roomsFor } from "./rooms.mjs";
 import { npubEncode } from "nostr-tools/nip19";
@@ -550,14 +550,14 @@ export class RelayListener {
   /**
    * @param {object} o
    * @param {string} o.relayUrl websocket URL
-   * @param {Uint8Array} o.secret key used only to answer the relay's AUTH challenge
+   * @param {object} o.signer the agent's signer (src/signer.mjs), which signs the logins and the fetches of files
    * @param {string[]} [o.authTag] the owner's NIP-OA `auth` tag, added to the AUTH event
    * @param {boolean} o.allRooms listen in every channel the key belongs to (BUZZ_CHANNELS=*)
    * @param {string[]} o.channels the listed channel ids (when not allRooms)
    * @param {boolean} o.dmAll deliver every message from the other person in a one-to-one DM, if trusted
    * @param {string[]} o.trusted the people whose one-to-one DMs deliver every message
    * @param {string} o.watchPubkey the identity whose mentions are delivered
-   * @param {string} o.ownPubkey the public key of `secret`; its messages are never delivered
+   * @param {string} o.ownPubkey the public key of `signer`; its messages are never delivered
    * @param {(pubkey: string) => boolean} [o.allows] the sender allowlist; everyone when absent
    * @param {() => boolean} [o.allowsSettled] whether the allowlist's last "no" was definite
    *   (its file read cleanly); only a definite refusal is recorded. Always, when absent
@@ -580,7 +580,7 @@ export class RelayListener {
   constructor(o) {
     this.url = o.relayUrl;
     this.httpUrl = o.relayUrl.replace(/^ws/, "http");
-    this.secret = o.secret;
+    this.signer = o.signer;
     this.authTag = Array.isArray(o.authTag) ? [...o.authTag] : null;
     this.allRooms = o.allRooms === true;
     this.listed = [...(o.channels ?? [])].sort();
@@ -654,7 +654,7 @@ export class RelayListener {
     if (this.stopped) return;
     let ws;
     try {
-      ws = this.WebSocket ? new this.WebSocket(this.url) : new RelaySocket(this.url, { secret: this.secret });
+      ws = this.WebSocket ? new this.WebSocket(this.url) : new RelaySocket(this.url, { signer: this.signer });
     } catch {
       this.log("could not open a connection to the relay");
       this.scheduleReconnect();
@@ -662,6 +662,7 @@ export class RelayListener {
     }
     this.ws = ws;
     this.authEventId = null;
+    this.login = null; // the login being signed
     this.authed = false;
     this.started = false;
     this.live = false; // set once this connection has subscribed
@@ -793,9 +794,14 @@ export class RelayListener {
     this.lost("the subscription is gone");
   }
 
-  authenticate(challenge) {
-    const event = finalizeEvent(
-      {
+  /** Answers a challenge. An answer whose connection is gone, or whose challenge a newer one replaced, once it is signed is dropped. */
+  async authenticate(challenge) {
+    const login = {};
+    this.login = login;
+    const current = () => this.login === login;
+    let event;
+    try {
+      event = await this.signer.sign({
         kind: KIND_AUTH,
         created_at: Math.floor(Date.now() / 1000),
         content: "",
@@ -805,9 +811,12 @@ export class RelayListener {
           // At most one `auth` tag: NIP-OA reads two or more as none.
           ...(this.authTag ? [[...this.authTag]] : []),
         ],
-      },
-      this.secret,
-    );
+      });
+    } catch {
+      if (current()) this.lost("could not sign the login");
+      return;
+    }
+    if (!current()) return;
     this.authEventId = event.id;
     this.send(["AUTH", event]);
   }
@@ -1239,7 +1248,7 @@ export class RelayListener {
         continue;
       }
       try {
-        const got = await fetchMedia(file, { relayHttpUrl: this.httpUrl, secret: this.secret, authTag: this.authTag, dir: this.media.dir, maxBytes: this.media.maxBytes, fetchImpl: this.fetch });
+        const got = await fetchMedia(file, { relayHttpUrl: this.httpUrl, signer: this.signer, authTag: this.authTag, dir: this.media.dir, maxBytes: this.media.maxBytes, fetchImpl: this.fetch });
         out.push({ ...file, path: got.path, size: got.size, type: got.type || file.type });
       } catch (err) {
         out.push({ ...file, note: err instanceof MediaError ? err.message : "could not be fetched" });
@@ -1452,6 +1461,7 @@ export class RelayListener {
     const ws = this.ws;
     this.clearConnectionTimers();
     this.ws = null;
+    this.login = null;
     if (!ws) return;
     this.onLost();
     ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;

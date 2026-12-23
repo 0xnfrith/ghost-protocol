@@ -258,7 +258,7 @@ test("the answer goes into the thread of the message it answers, as the agent's 
     }
     close() {}
   }
-  const tools = guardTools({ url: "wss://relay.invalid", secret: "x", authTag: null, Client: FakeClient });
+  const tools = guardTools({ url: "wss://relay.invalid", signer: {}, authTag: null, Client: FakeClient });
   const top = sign("/allow", { tags: [["h", "chan-1"]] });
   const inThread = sign("/allow", { tags: [["h", "chan-1"], ["e", "r".repeat(64), "", "root"], ["e", "p".repeat(64), "", "reply"]] });
   const replyOnly = sign("/allow", { tags: [["h", "chan-1"], ["e", "p".repeat(64), "", "reply"]] });
@@ -289,7 +289,7 @@ test("what a relay answers is believed only when it checks: the tools keep the e
     }
     close() {}
   }
-  const tools = guardTools({ url: "wss://relay.invalid", secret: "x", authTag: null, channel: DM, Client: FakeClient });
+  const tools = guardTools({ url: "wss://relay.invalid", signer: {}, authTag: null, channel: DM, Client: FakeClient });
   assert.deepEqual((await tools.since([OWNER], 0)).map((m) => m.id), [good.id]);
 });
 
@@ -307,7 +307,7 @@ test("the tools ask for the direct message alone, and keep nothing from another 
     }
     close() {}
   }
-  const tools = guardTools({ url: "wss://relay.invalid", secret: "x", authTag: null, channel: DM, Client: FakeClient });
+  const tools = guardTools({ url: "wss://relay.invalid", signer: {}, authTag: null, channel: DM, Client: FakeClient });
   assert.deepEqual((await tools.since([OWNER], 12)).map((m) => m.id), [inDm.id]);
   assert.deepEqual(asked, [[{ kinds: [9], "#h": [DM], authors: [OWNER], since: 12, limit: 50 }]]);
 });
@@ -320,7 +320,7 @@ test("gp guard watch opens the owner's direct message as the agent, and reads th
   h.at(6_000, () => h.say("/allow repo"));
   const opened = [];
   const out = { header: () => {}, kv: () => {} };
-  const settings = async () => ({ owner: OWNER, relay: "wss://relay.invalid", secret: new Uint8Array(32).fill(7), authTag: ["auth", "x"] });
+  const settings = async () => ({ owner: OWNER, relay: "wss://relay.invalid", signer: {}, authTag: ["auth", "x"] });
   const openDm = async (a) => (opened.push(a), DM);
   try {
     await guard(["watch"], out, { settings, openDm, tools: h.tools, timing: { now: () => h.t, sleep: h.sleep, log: () => {} } });

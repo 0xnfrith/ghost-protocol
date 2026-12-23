@@ -1,10 +1,10 @@
 // gp order call <POST> <path> --body <json> | --body-file <file> [--json]: one signed call of a hosted agent to its order service, for the skills that move media in and out and
 // count what they delivered (docs/hosted.md). The call is signed with the agent's own key (NIP-98, as the config pull is), so the service knows which machine asks; the key is read
 // here and never printed. Only the routes below can be called: the config answer carries the machine's other keys, and the agent reads none of them through this command.
-import { closeSync, existsSync, openSync, readSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 import { GpError } from "./out.mjs";
-import { L } from "./layout.mjs";
-import { agentSecret, booted, nip98, request } from "./hosted.mjs";
+import { booted, nip98, request } from "./hosted.mjs";
+import { agentSigner, hasAgent } from "./signer.mjs";
 
 const ROUTES = new Set(["POST /v1/machine/media", "POST /v1/machine/usage"]);
 const MAX_BODY = 64 * 1024;
@@ -58,8 +58,8 @@ export async function order(argv, out, { fetchImpl = fetch } = {}) {
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new GpError("bad-body", "the body is not a JSON object");
   const h = booted();
-  if (!h || !existsSync(L.key)) throw new GpError("not-booted", "this volume was not booted from an order service");
-  const res = await request(h.order_url, method, path, { body, authorization: await nip98(agentSecret(), h.order_url, method, path, body), fetchImpl });
+  if (!h || !hasAgent()) throw new GpError("not-booted", "this volume was not booted from an order service");
+  const res = await request(h.order_url, method, path, { body, authorization: await nip98(await agentSigner(), h.order_url, method, path, body), fetchImpl });
   const answered = res.status >= 200 && res.status < 300;
   if (json) out.raw(`${JSON.stringify(res.body)}\n`);
   else {

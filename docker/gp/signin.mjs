@@ -23,13 +23,14 @@
 // new one goes out at once, in words that say the old one expired; after a restart, the new link's words say the agent restarted. Either way the link the agent last sent is the live one, and its code is taken.
 import { PassThrough } from "node:stream";
 import { verifyEvent } from "nostr-tools/pure";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
 import { adapter, GP_ROOT } from "./paths.mjs";
+import { agentSigner, hasAgent, keyForBuzzTools } from "./signer.mjs";
 
 export const POLL_MS = 5000;
 /** How long the sign-in program has to show its link. */
@@ -280,7 +281,10 @@ export function markDelivered(file, messages, { State, now = () => Math.floor(Da
   state.save();
 }
 
-/** Opens buzz-mcp's own `dm` tool, as the agent, and returns the channel it names. */
+/**
+ * Opens buzz-mcp's own `dm` tool, as the agent, and returns the channel it names. That tool is Block's and takes the key itself: the
+ * signer gives it for this alone, when no `secret` (32 bytes, a test's) is passed.
+ */
 export async function openDm({ owner, secret, relay, authTag, mcp, env = process.env }) {
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
@@ -293,7 +297,7 @@ export async function openDm({ owner, secret, relay, authTag, mcp, env = process
       PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
       HOME: env.HOME ?? "/tmp",
       ...(env.BUZZ_MCP_CACHE ? { BUZZ_MCP_CACHE: env.BUZZ_MCP_CACHE } : {}),
-      BUZZ_PRIVATE_KEY: Buffer.from(secret).toString("hex"),
+      BUZZ_PRIVATE_KEY: secret ? Buffer.from(secret).toString("hex") : await keyForBuzzTools(),
       BUZZ_RELAY_URL: relay,
       BUZZ_MCP_ROOT: tmpdir(),
       ...(authTag ? { BUZZ_AUTH_TAG: JSON.stringify(authTag) } : {}),
@@ -327,9 +331,9 @@ export function ownerMessage(event, { owner, channel }) {
 }
 
 /** The tools `wait` uses, over buzz-mcp (the DM) and the adapter's relay client (what is read and sent). */
-export function buzzTools({ url, secret, authTag, owner, dm, Client }) {
+export function buzzTools({ url, signer, authTag, owner, dm, Client }) {
   const use = async (fn) => {
-    const client = await new Client({ url, secret, authTag, timeoutMs: 30_000 }).open();
+    const client = await new Client({ url, signer, authTag, timeoutMs: 30_000 }).open();
     try {
       return await fn(client);
     } finally {
@@ -386,12 +390,12 @@ export function makeLogin({ login, out = () => ({}) } = {}) {
   };
 }
 
-/** The agent's own settings for the wait, read from the volume: the key, the relay, the owner and the owner's tag. */
+/** The agent's own settings for the wait, read from the volume: the signer, the relay, the owner and the owner's tag. */
 export async function settings() {
   const cfg = readJson(L.config);
-  if (!cfg.relay_url || !/^[0-9a-f]{64}$/.test(cfg.owner ?? "") || !existsSync(L.key)) throw new GpError("signin-failed", "the agent is not set up: it has no relay, owner or key yet");
-  const { parseSecretKey, publicKeyOf, relaySocketUrl } = await import(adapter("src/config.mjs"));
-  const secret = parseSecretKey(readFileSync(L.key, "utf8").trim());
+  if (!cfg.relay_url || !/^[0-9a-f]{64}$/.test(cfg.owner ?? "") || !hasAgent()) throw new GpError("signin-failed", "the agent is not set up: it has no relay, owner or key yet");
+  const { relaySocketUrl } = await import(adapter("src/config.mjs"));
+  const signer = await agentSigner();
   let authTag = null;
   try {
     const t = JSON.parse(readFileSync(L.tag, "utf8"));
@@ -399,7 +403,7 @@ export async function settings() {
   } catch {
     // none
   }
-  return { owner: cfg.owner, relay: relaySocketUrl(cfg.relay_url), secret, agent: publicKeyOf(secret), authTag };
+  return { owner: cfg.owner, relay: relaySocketUrl(cfg.relay_url), signer, agent: signer.pubkey, authTag };
 }
 
 /** How long before the box booted the owner's words are read from: the agent is in Buzz from its Create, minutes before its box is up. */
@@ -424,7 +428,7 @@ export async function signinBuzz(out, deps = {}) {
   // there to replay; a cursor already made is kept.
   const from = waitFrom(readJson(L.hosted).booted_at, Date.now());
   new State(file, { slack: 120, now: () => from }).load();
-  const tools = deps.tools ?? buzzTools({ url: s.relay, secret: s.secret, authTag: s.authTag, owner: s.owner, Client: RelayClient, dm: (who) => openDm({ owner: who, secret: s.secret, relay: s.relay, authTag: s.authTag }) });
+  const tools = deps.tools ?? buzzTools({ url: s.relay, signer: s.signer, authTag: s.authTag, owner: s.owner, Client: RelayClient, dm: (who) => openDm({ owner: who, relay: s.relay, authTag: s.authTag }) });
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-signin: ${line}\n`);
   out.header();
   await wait({

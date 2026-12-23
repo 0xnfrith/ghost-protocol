@@ -36,17 +36,16 @@
 // the relay's own reason, never with the key or a message's text.
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { finalizeEvent, verifyEvent } from "nostr-tools/pure";
+import { verifyEvent } from "nostr-tools/pure";
 import {
   ConfigError,
   parseAuthTag,
   parsePublicKey,
-  parseSecretKey,
-  publicKeyOf,
   relaySocketUrl,
   setting,
 } from "./config.mjs";
 import { KIND_MESSAGE, threadOf } from "./relay.mjs";
+import { signerFromEnv } from "./signer.mjs";
 import { describeRefusal, RelaySocket } from "./socket.mjs";
 
 const KIND_AUTH = 22242;
@@ -135,13 +134,12 @@ function isMain() {
 
 async function main() {
   const { channel, roots, author, since } = args(process.argv.slice(2));
-  let secret;
+  let signer;
   try {
-    secret = parseSecretKey(process.env.BUZZ_PRIVATE_KEY);
+    signer = await signerFromEnv();
   } catch (err) {
     quit(2, err instanceof ConfigError ? err.message : "could not read the private key");
   }
-  delete process.env.BUZZ_PRIVATE_KEY;
   let url;
   try {
     const raw = setting(process.env, "BUZZ_RELAY_URL");
@@ -150,12 +148,12 @@ async function main() {
   } catch (err) {
     quit(2, err instanceof ConfigError ? err.message : "BUZZ_RELAY_URL is not usable");
   }
-  if (author !== undefined && author === publicKeyOf(secret)) {
+  if (author !== undefined && author === signer.pubkey) {
     quit(2, "--author is this key's own: an owner's answer must come from another key");
   }
   let authTag;
   try {
-    authTag = parseAuthTag(process.env, publicKeyOf(secret));
+    authTag = parseAuthTag(process.env, signer.pubkey);
   } catch (err) {
     quit(2, err instanceof ConfigError ? err.message : "BUZZ_AUTH_TAG is not usable");
   }
@@ -167,13 +165,14 @@ async function main() {
   if (since !== undefined) filter.since = since;
   const subId = `guard-thread-${Date.now()}`;
   const found = new Map();
+  let challenged = false;
   let authId = null;
   let authed = false;
   let requested = false;
   let retried = false;
   let waitingForLogin = false;
 
-  const ws = new RelaySocket(url, { secret });
+  const ws = new RelaySocket(url, { signer });
   const deadline = setTimeout(() => quit(1, `no answer from the relay within ${limitMs} ms`), limitMs);
   let authTimer = null;
 
@@ -182,16 +181,18 @@ async function main() {
     requested = true;
     ws.send(JSON.stringify(["REQ", subId, filter]));
   };
-  const login = (challenge) => {
-    const auth = finalizeEvent(
-      {
+  const login = async (challenge) => {
+    let auth;
+    try {
+      auth = await signer.sign({
         kind: KIND_AUTH,
         created_at: Math.floor(Date.now() / 1000),
         content: "",
         tags: [["relay", url], ["challenge", challenge], ...(authTag ? [[...authTag]] : [])],
-      },
-      secret,
-    );
+      });
+    } catch {
+      return quit(1, "could not sign the login");
+    }
     authId = auth.id;
     ws.send(JSON.stringify(["AUTH", auth]));
   };
@@ -227,7 +228,8 @@ async function main() {
     }
     if (!Array.isArray(data)) return;
     const [type, a, b] = data;
-    if (type === "AUTH" && typeof a === "string" && authId === null) {
+    if (type === "AUTH" && typeof a === "string" && !challenged) {
+      challenged = true;
       clearTimeout(authTimer);
       login(a);
     } else if (type === "OK" && authId !== null && a === authId && !authed) {

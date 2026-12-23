@@ -19,8 +19,10 @@ import { closeAll, filesUnder, identity, keyAbsent, LAUNCH, startChannel, tempDi
 import { RelaySocket, NOSTR_CHALLENGE, isRefusal, needsNostrHttpAuth } from "../src/socket.mjs";
 import { RelayClient } from "../src/client.mjs";
 import { BACKOFF_CEILING_MS, RelayListener } from "../src/relay.mjs";
+import { keySigner } from "../src/signer.mjs";
 
 const agent = identity();
+const signer = await keySigner(agent.secret);
 const watch = identity();
 const sender = identity();
 const relays = [];
@@ -64,7 +66,7 @@ function dial(url, o) {
 
 test("the socket answers a 401 www-authenticate: Nostr with one NIP-98 upgrade, signed by its key, for a GET of the relay's address", async (t) => {
   const r = await gatedRelay();
-  const { ws, opened, frames } = await dial(r.url, { secret: agent.secret });
+  const { ws, opened, frames } = await dial(r.url, { signer });
   t.after(() => ws.close());
   assert.equal(opened, true, "the second upgrade, with the header, is let in");
   assert.equal(ws.httpAuth, true);
@@ -88,7 +90,7 @@ test("the header the socket sends is a valid kind 27235 for GET and the relay's 
   let header = null;
   r.setHandshake("nostr-auth");
   const { ws } = await dial(r.url, {
-    secret: agent.secret,
+    signer,
     WebSocketImpl: class extends (await import("ws")).default {
       constructor(url, opts) {
         super(url, opts);
@@ -110,20 +112,20 @@ test("the header the socket sends is a valid kind 27235 for GET and the relay's 
 test("a challenge with parameters (Nostr realm=...) is answered the same, and kept as the relay sent it in a refusal", async () => {
   const r = await gatedRelay();
   r.hooks.httpAuthChallenge = 'Nostr realm="relay"';
-  const { ws, opened } = await dial(r.url, { secret: agent.secret });
+  const { ws, opened } = await dial(r.url, { signer });
   assert.equal(opened, true, "the header is sent for a Nostr challenge with parameters too");
   assert.equal(ws.httpAuth, true);
   ws.close();
 
   r.hooks.httpAuthAdmits = [identity().pubkey];
-  const refused = await dial(r.url, { secret: agent.secret });
+  const refused = await dial(r.url, { signer });
   assert.equal(refused.opened, false);
   assert.deepEqual(refused.error.refused, { status: 401, wwwAuthenticate: 'Nostr realm="relay"' });
 
   // A challenge of another scheme gets no header.
   r.hooks.httpAuthChallenge = 'Basic realm="relay"';
   const before = r.stats.upgrades.length;
-  const basic = await dial(r.url, { secret: agent.secret });
+  const basic = await dial(r.url, { signer });
   assert.equal(basic.opened, false);
   assert.equal(basic.ws.httpAuth, false);
   assert.equal(r.stats.upgrades.length, before + 1, "one upgrade, no second with a header");
@@ -132,7 +134,7 @@ test("a challenge with parameters (Nostr realm=...) is answered the same, and ke
 test("a relay that refuses the header too is a refusal at the handshake, with the status and www-authenticate, and no second retry", async () => {
   const r = await gatedRelay();
   r.hooks.httpAuthAdmits = [identity().pubkey]; // some other key: the agent is not admitted
-  const { ws, opened, error } = await dial(r.url, { secret: agent.secret });
+  const { ws, opened, error } = await dial(r.url, { signer });
   assert.equal(opened, false);
   assert.deepEqual(error.refused, { status: 401, wwwAuthenticate: "Nostr" });
   assert.deepEqual(ws.refused, { status: 401, wwwAuthenticate: "Nostr" });
@@ -152,7 +154,7 @@ test("without a key, or on a challenge that is not Nostr, the first 401 is the r
   const restarting = await startFakeRelay();
   relays.push(restarting);
   restarting.setHandshake("reject");
-  const busy = await dial(restarting.url, { secret: agent.secret });
+  const busy = await dial(restarting.url, { signer });
   assert.equal(busy.opened, false);
   assert.equal(busy.error.refused.status, 503);
   assert.equal(isRefusal(busy.error.refused), false, "a 503 is the relay not being there, not its refusal");
@@ -231,12 +233,12 @@ test("the one-shot send gets through the gated upgrade, and names a refused one"
 
 test("the task tools' client gets through the gated upgrade, and names a refused one", async () => {
   const r = await gatedRelay();
-  const client = await new RelayClient({ url: r.url, secret: agent.secret, timeoutMs: 5000 }).open();
+  const client = await new RelayClient({ url: r.url, signer, timeoutMs: 5000 }).open();
   client.close();
   assert.equal(r.stats.upgrades.at(-1).admitted, true);
 
   r.hooks.httpAuthAdmits = [identity().pubkey];
-  await assert.rejects(() => new RelayClient({ url: r.url, secret: agent.secret, timeoutMs: 5000 }).open(), {
+  await assert.rejects(() => new RelayClient({ url: r.url, signer, timeoutMs: 5000 }).open(), {
     message: "the relay refused the connection (HTTP 401, www-authenticate: Nostr)",
   });
 });
@@ -246,7 +248,7 @@ test("the reconnect delay never passes the ceiling, whatever BUZZ_BACKOFF_MAX_MS
   const lines = [];
   const listener = new RelayListener({
     relayUrl: "ws://relay.example.com",
-    secret: agent.secret,
+    signer,
     channels: [randomUUID()],
     watchPubkey: watch.pubkey,
     ownPubkey: agent.pubkey,
@@ -289,7 +291,7 @@ test("a frame that comes in the same tick as the opening still reaches a handler
     send() {}
     terminate() {}
   }
-  const ws = new RelaySocket("ws://relay.example.com", { secret: agent.secret, WebSocketImpl: SameTick });
+  const ws = new RelaySocket("ws://relay.example.com", { signer, WebSocketImpl: SameTick });
   await new Promise((resolve) => (ws.onopen = resolve));
   const frames = [];
   ws.onmessage = (m) => frames.push(JSON.parse(m.data)[0]);

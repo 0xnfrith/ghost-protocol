@@ -8,10 +8,12 @@ import { test } from "node:test";
 import { decrypt, getConversationKey } from "nostr-tools/nip44";
 import { verifyEvent, finalizeEvent } from "nostr-tools/pure";
 import { Activity, activitySettings, KIND_OBSERVER, KIND_TYPING, observerTemplate, typingTemplate } from "../src/activity.mjs";
+import { keySigner } from "../src/signer.mjs";
 import { Presence } from "../src/status.mjs";
 import { fakeClock, identity } from "./helpers.mjs";
 
 const agent = identity();
+const signer = await keySigner(agent.secret);
 const owner = identity();
 const CH = "e4e4e4e4-0000-4000-8000-000000000002";
 const CH2 = "f5f5f5f5-0000-4000-8000-000000000003";
@@ -54,12 +56,16 @@ function harness({ owner: ownerKey = owner.pubkey, typing = true, telemetry = tr
   const h = { clock, sent, logs, own };
   let n = 0;
   h.activity = new Activity({
+    // A telemetry frame comes as a promise: it is being encrypted. A pulse comes as it is.
     send: (template) => {
-      const event = finalizeEvent(template, agent.secret);
-      sent.push({ event, at: clock.now() });
-      return true;
+      const at = clock.now();
+      const publish = (t) => {
+        sent.push({ event: finalizeEvent(t, agent.secret), at });
+        return true;
+      };
+      return template instanceof Promise ? template.then(publish) : publish(template);
     },
-    secret: agent.secret,
+    signer,
     agent: agent.pubkey,
     owner: ownerKey,
     typing,
@@ -300,9 +306,9 @@ test("telemetry: the frame is built from ids, times and fixed words only; a mess
   assert.ok(!JSON.stringify(h.pulses()).includes("zebra"));
 });
 
-test("observerTemplate: the ciphertext is new each time", () => {
-  const a = observerTemplate({ secret: agent.secret, agent: agent.pubkey, owner: owner.pubkey, frame: { kind: "turn_liveness" }, at: 5 });
-  const b = observerTemplate({ secret: agent.secret, agent: agent.pubkey, owner: owner.pubkey, frame: { kind: "turn_liveness" }, at: 5 });
+test("observerTemplate: the ciphertext is new each time", async () => {
+  const a = await observerTemplate({ signer, agent: agent.pubkey, owner: owner.pubkey, frame: { kind: "turn_liveness" }, at: 5 });
+  const b = await observerTemplate({ signer, agent: agent.pubkey, owner: owner.pubkey, frame: { kind: "turn_liveness" }, at: 5 });
   assert.notEqual(a.content, b.content);
 });
 

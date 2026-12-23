@@ -16,6 +16,7 @@ const data = mkdtempSync(join(tmpdir(), "gp-handshake-"));
 process.env.GP_DATA = data;
 const { relayCheck } = await import("../relaycheck.mjs");
 const { L } = await import("../layout.mjs");
+const { keySigner } = await import("../signer.mjs");
 const { collect, relayFromLog, relayLogResult, handshakeRefusedMessage } = await import("../status.mjs");
 const { writeJson } = await import("../setup.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
@@ -27,7 +28,7 @@ const quick = (o) => relayCheck({ ...o, timeoutMs: 2000, quietMs: 300 });
 
 test("the relay check gets in past a gated upgrade with the agent's NIP-98, then logs in with NIP-42 as before", async () => {
   const r = await startFakeRelay("accept", { gate: "nostr" });
-  const res = await quick({ url: r.url, secret: agentSk });
+  const res = await quick({ url: r.url, signer: await keySigner(agentSk) });
   await r.close();
   assert.equal(res.relay, "connected");
   assert.equal(res.status, undefined, "a relay that let it in carries no refusal");
@@ -40,7 +41,7 @@ test("the relay check gets in past a gated upgrade with the agent's NIP-98, then
 
 test("a relay that refuses the agent's NIP-98 too is refused-at-handshake, with the status and www-authenticate", async () => {
   const r = await startFakeRelay("accept", { gate: "nostr", admits: [getPublicKey(generateSecretKey())] });
-  const res = await quick({ url: r.url, secret: agentSk });
+  const res = await quick({ url: r.url, signer: await keySigner(agentSk) });
   await r.close();
   assert.equal(res.relay, "refused-at-handshake");
   assert.equal(res.status, 401);
@@ -58,7 +59,7 @@ test("any 4xx in place of the upgrade is a refusal; a 5xx is a relay that is not
     [502, "unreachable", undefined],
   ]) {
     const r = await startFakeRelay("accept", { gate });
-    const res = await quick({ url: r.url, secret: agentSk });
+    const res = await quick({ url: r.url, signer: await keySigner(agentSk) });
     await r.close();
     assert.equal(res.relay, relay, String(gate));
     assert.equal(res.wwwAuthenticate, wwwAuthenticate, String(gate));

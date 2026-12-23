@@ -26,6 +26,7 @@ import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
+import { agentSigner } from "./signer.mjs";
 
 export const KIND_PROFILE = 0;
 export const RETRY_FIRST_MS = 15 * 1000;
@@ -53,33 +54,32 @@ export function ownerTag(text) {
 export async function publishOnce({ now = Date.now(), check } = {}) {
   const cfg = readJson(L.config);
   if (!cfg.name || !cfg.relay_url) throw new GpError("profile-failed", "the agent is not set up yet (run init first)");
-  const { parseSecretKey, publicKeyOf, relaySocketUrl } = await import(adapter("src/config.mjs"));
-  let secret;
+  const { relaySocketUrl } = await import(adapter("src/config.mjs"));
+  let signer;
   try {
-    secret = parseSecretKey(read(L.key));
+    signer = await agentSigner();
   } catch {
     throw new GpError("profile-failed", "the agent's key is missing from the data volume (run init first)");
   }
   try {
-    const pubkey = publicKeyOf(secret);
+    const pubkey = signer.pubkey;
     const last = readJson(L.profile, {});
     const tag = ownerTag(read(L.tag));
     const proof = tag ? tag[3] : null; // the signature stands for the whole tag: a new attestation is a new one
     if (last.pubkey === pubkey && last.name === cfg.name && last.relay_url === cfg.relay_url && (last.proof ?? null) === proof) return "unchanged";
     // What the agent set itself (profile_update: about, picture) stays; the name is init's or the owner's (gp name).
     const kept = last.pubkey === pubkey && last.content && typeof last.content === "object" ? last.content : {};
-    const { finalizeEvent } = await import("nostr-tools/pure");
     // A kind-0 replaces the older one by created_at: never go back in time.
     const created_at = Math.max(Math.floor(now / 1000), (last.created_at ?? 0) + 1);
-    const event = finalizeEvent({ kind: KIND_PROFILE, created_at, tags: tag ? [tag] : [], content: JSON.stringify({ ...kept, ...JSON.parse(profileContent(cfg.name)) }) }, secret);
+    const event = await signer.sign({ kind: KIND_PROFILE, created_at, tags: tag ? [tag] : [], content: JSON.stringify({ ...kept, ...JSON.parse(profileContent(cfg.name)) }) });
     const run = check ?? (await import("./relaycheck.mjs")).relayCheck;
-    const r = await run({ url: relaySocketUrl(cfg.relay_url), secret, tag: tag ?? undefined, event, timeoutMs: 15000 });
+    const r = await run({ url: relaySocketUrl(cfg.relay_url), signer, tag: tag ?? undefined, event, timeoutMs: 15000 });
     if (r.relay !== "connected") throw new GpError("profile-failed", `the relay did not take the login: ${r.relay}${r.detail ? ` (${r.detail})` : ""}`);
     if (!r.sent) throw new GpError("profile-failed", `the relay refused the profile${r.detail ? `: ${r.detail}` : ""}`);
     writeJson(L.profile, { pubkey, name: cfg.name, relay_url: cfg.relay_url, proof, event_id: event.id, created_at, content: JSON.parse(event.content), at: new Date(now).toISOString() });
     return "published";
   } finally {
-    secret.fill(0);
+    signer.close();
   }
 }
 

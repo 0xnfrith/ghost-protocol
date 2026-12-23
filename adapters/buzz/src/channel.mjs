@@ -39,8 +39,8 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { SenderAllowlist } from "./allowlist.mjs";
 import { RelayClient, RelayError } from "./client.mjs";
-import { finalizeEvent } from "nostr-tools/pure";
-import { ConfigError, loadConfig, parsePublicKey, parseSecretKey, relayHttpUrl, setting } from "./config.mjs";
+import { ConfigError, loadConfig, parsePublicKey, relayHttpUrl, setting } from "./config.mjs";
+import { inOrder, signerFromEnv } from "./signer.mjs";
 import { Activity, activitySettings } from "./activity.mjs";
 import { acquireLock } from "./lock.mjs";
 import { createLog } from "./log.mjs";
@@ -78,16 +78,12 @@ function fail(message, code = 2) {
   process.exit(code);
 }
 
-const rawKey = process.env.BUZZ_PRIVATE_KEY;
-delete process.env.BUZZ_PRIVATE_KEY;
-
-let secret;
+let signer;
 let config;
 let statusConf;
 try {
-  if (!rawKey) throw new ConfigError("no private key: start this server through launch.mjs with BUZZ_KEY_COMMAND set");
-  secret = parseSecretKey(rawKey);
-  config = loadConfig(process.env, secret);
+  signer = await signerFromEnv(process.env, { missing: "no private key: start this server through launch.mjs with BUZZ_KEY_COMMAND set" });
+  config = loadConfig(process.env, signer);
   statusConf = statusSettings(process.env, parsePublicKey);
 } catch (err) {
   fail(err instanceof ConfigError ? err.message : "could not read the configuration");
@@ -118,21 +114,23 @@ let presence = null;
 let activity = null;
 // What the pipe last said of its session; own is false until it says so.
 let advice = { own: false, turn: null };
-const sign = (template) => finalizeEvent(template, secret);
-const sendPresence = (value) => listener.publishEvent(sign({ kind: KIND_PRESENCE, created_at: Math.floor(Date.now() / 1000), tags: [], content: value }));
+// Presence, the status line, the dots and the telemetry go out in the order they were made, however long a signature takes: an
+// "offline" never before an "online", an end of a turn never before its start. The login does not wait here (relay.mjs signs it).
+const publishInOrder = inOrder(signer, (event) => listener.publishEvent(event));
+const sendPresence = (value) => publishInOrder({ kind: KIND_PRESENCE, created_at: Math.floor(Date.now() / 1000), tags: [], content: value });
 /** The activity, with its owner: the one the relay knows the agent by, the attestation's. Without one there is no telemetry, only the dots. */
 function makeActivity(own) {
   const owner = config.authTag?.[1] ?? null;
   if (!owner) log("activity: the login carries no owner attestation, so there is no telemetry to the owner (the working dots still go out)");
   log("activity on");
-  return new Activity({ send: (template) => listener.publishEvent(sign(template)), secret, agent: config.ownPubkey, owner, own, log, ...signalsConf.timings });
+  return new Activity({ send: publishInOrder, signer, agent: config.ownPubkey, owner, own, log, ...signalsConf.timings });
 }
 if (wanted.length && keyService) {
   const own = () => advice.own === true;
   if (statusConf.on) {
     // The status line owns the presence beat, as it does in the session's own process tree; its turns arrive as the pipe's advice changes (below).
     status = new StatusPublisher({
-      send: (template) => listener.publishEvent(sign(template)),
+      send: publishInOrder,
       presence: signalsConf.presence ? sendPresence : null,
       own,
       log,
@@ -152,7 +150,7 @@ if (wanted.length && keyService) {
   const own = () => ownClaude(instanceDir);
   if (statusConf.on) {
     status = new StatusPublisher({
-      send: (template) => listener.publishEvent(sign(template)),
+      send: publishInOrder,
       presence: signalsConf.presence ? sendPresence : null,
       own,
       log,
@@ -297,14 +295,14 @@ async function agentStatusTool(args) {
   } catch (err) {
     return { content: [{ type: "text", text: err instanceof ConfigError ? err.message : "agents: not a list of public keys" }], isError: true };
   }
-  const client = new RelayClient({ url: config.relayUrl, secret, authTag: config.authTag });
+  const client = new RelayClient({ url: config.relayUrl, signer, authTag: config.authTag });
   try {
     await client.open();
     const relayKey = await listener.ensureRelayKey(true);
     const rows = await readStatuses({
       query: (filters) => client.query(filters),
       presence: (who) =>
-        presenceSnapshot({ httpUrl: relayHttpUrl(config.relayUrl), secret, authTag: config.authTag, relayKey, agents: who, sign: finalizeEvent }),
+        presenceSnapshot({ httpUrl: relayHttpUrl(config.relayUrl), signer, authTag: config.authTag, relayKey, agents: who }),
       agents,
       now: Math.floor(Date.now() / 1000),
     });
@@ -358,7 +356,7 @@ async function sendersTool(args) {
     pubkey = k.key;
   }
   if (typeof a.said !== "string" || !/^[0-9a-f]{64}$/.test(a.said)) return refuse("usage");
-  const client = new RelayClient({ url: config.relayUrl, secret, authTag: config.authTag });
+  const client = new RelayClient({ url: config.relayUrl, signer, authTag: config.authTag });
   try {
     await client.open();
     // Only from the agent's own relay: a message given in the call is never believed, it is read here by its id.
@@ -440,9 +438,13 @@ function mediaSetting() {
   return { dir: dir ?? join(config.stateDir, "media"), maxBytes: config.mediaMaxBytes };
 }
 
+/** How long a stop waits for the last events to be signed and sent. */
+const GOODBYE_MS = 1000;
+let stopping = false;
+
 const listener = new RelayListener({
   ...config,
-  secret,
+  signer,
   state,
   log,
   allows: (pubkey) => allowlist.allows(pubkey),
@@ -455,7 +457,9 @@ const listener = new RelayListener({
     info.change ? changeNotification(event, info) : messageNotification(event, { ...info, watchPubkey: config.watchPubkey }),
   // The status line learns only the delivered message's root id, and whether
   // its room is a public channel (only there may the line show that id).
-  deliver: (notification, room) => {
+  deliver: async (notification, room) => {
+    // Going: not delivered, so the cursor stays and the next start delivers it.
+    if (stopping) throw new Error("the channel is stopping");
     const meta = notification.params.meta;
     status?.delivered(meta.thread_id ?? meta.event_id, { public: room?.public === true });
     // Only ids go to the dots and the telemetry: where the message is, never what it says.
@@ -463,6 +467,7 @@ const listener = new RelayListener({
     return mcp.notification(notification);
   },
   onLive: () => {
+    if (stopping) return;
     status?.connected();
     presence?.connected();
     activity?.connected();
@@ -479,13 +484,14 @@ const listener = new RelayListener({
   },
 });
 
-let stopping = false;
-function shutdown(code) {
+async function shutdown(code) {
   if (stopping) return;
   stopping = true;
   status?.stop();
   presence?.stop();
   activity?.stop();
+  // Those said goodbye ("offline", the end of the turn): the connection stays until they are signed and sent, for a moment at most.
+  await Promise.race([publishInOrder.settled(), new Promise((done) => setTimeout(done, GOODBYE_MS))]);
   listener.stop();
   try {
     state.flush();

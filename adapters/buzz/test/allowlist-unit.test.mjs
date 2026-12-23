@@ -196,15 +196,15 @@ test("a no is settled only when the file was read cleanly: never while it is mis
 });
 
 test("BUZZ_ALLOWED_PUBKEYS skips bad entries instead of failing, and unset or a placeholder is off", () => {
-  const secret = identity().secret;
+  const signer = identity(); // its public key is all that is read
   const base = { BUZZ_RELAY_URL: "wss://relay.example.com", BUZZ_CHANNELS: "*" };
-  const c = loadConfig({ ...base, BUZZ_ALLOWED_PUBKEYS: `${listed.npub}, bad-entry,${other.pubkey},${other.pubkey}` }, secret);
+  const c = loadConfig({ ...base, BUZZ_ALLOWED_PUBKEYS: `${listed.npub}, bad-entry,${other.pubkey},${other.pubkey}` }, signer);
   assert.deepEqual(c.allowedPubkeys, { keys: [listed.pubkey, other.pubkey], skipped: 1 });
-  assert.equal(loadConfig(base, secret).allowedPubkeys, undefined);
-  assert.equal(loadConfig({ ...base, BUZZ_ALLOWED_PUBKEYS: "${user_config.buzz_allowed_pubkeys}" }, secret).allowedPubkeys, undefined);
-  assert.deepEqual(loadConfig({ ...base, BUZZ_ALLOWED_PUBKEYS: " , " }, secret).allowedPubkeys, { keys: [], skipped: 0 });
-  assert.equal(loadConfig({ ...base, BUZZ_ALLOWLIST_FILE: "~/allowed.json" }, secret).allowlistFile, join(homedir(), "allowed.json"));
-  assert.equal(loadConfig({ ...base, BUZZ_ALLOWLIST_FILE: "" }, secret).allowlistFile, undefined);
+  assert.equal(loadConfig(base, signer).allowedPubkeys, undefined);
+  assert.equal(loadConfig({ ...base, BUZZ_ALLOWED_PUBKEYS: "${user_config.buzz_allowed_pubkeys}" }, signer).allowedPubkeys, undefined);
+  assert.deepEqual(loadConfig({ ...base, BUZZ_ALLOWED_PUBKEYS: " , " }, signer).allowedPubkeys, { keys: [], skipped: 0 });
+  assert.equal(loadConfig({ ...base, BUZZ_ALLOWLIST_FILE: "~/allowed.json" }, signer).allowlistFile, join(homedir(), "allowed.json"));
+  assert.equal(loadConfig({ ...base, BUZZ_ALLOWLIST_FILE: "" }, signer).allowlistFile, undefined);
 });
 
 test("rejectReason asks the allowlist only about a correctly signed event, and names the author", () => {

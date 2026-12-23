@@ -53,7 +53,7 @@ async function booted(given = "my-agent") {
   }
   const published = [];
   const deps = {
-    settings: async () => ({ owner: s.ownerPubkey, relay: "wss://relay.test", secret: Buffer.from(s.agentSecretKey, "hex"), agent: s.agentPubkey, authTag: s.attestation }),
+    settings: async () => ({ owner: s.ownerPubkey, relay: "wss://relay.test", signer: {}, agent: s.agentPubkey, authTag: s.attestation }),
     Client,
     now: () => NOW,
     publish: async (o) => (published.push(o), "published"),

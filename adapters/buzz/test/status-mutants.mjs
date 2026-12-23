@@ -52,7 +52,7 @@ const MUTANTS = [
   ["| is kept in a text", S, [["    .replace(/\\|/g, \"/\")\n", ""]]],
   ["another separator", S, [["  if (state === \"working\") return t ? `working | task: ${t}` : \"working\";", "  if (state === \"working\") return t ? `working, task: ${t}` : \"working\";"]]],
   ["a denied wait outlives the next turn", S, [["      if (this.wait?.deny) this.wait = null;\n", ""]]],
-  ["no presence offline at stop", S, [["        this.sendPresence(\"offline\");\n", ""]]],
+  ["no presence offline at stop", S, [["        Promise.resolve(this.sendPresence(\"offline\")).catch(() => {});\n", ""]]],
   ["the reader never checks a signature", S, [["typeof event.content === \"string\" && Array.isArray(event.tags) && verifyEvent(event);", "typeof event.content === \"string\" && Array.isArray(event.tags);"]]],
   ["the reader never checks expiry", S, [["      expired: expiresAt !== null && expiresAt <= now,", "      expired: false,"]]],
   ["presence from any signer", S, [["e.pubkey !== relayKey || ", ""]]],

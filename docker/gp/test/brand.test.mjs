@@ -11,6 +11,7 @@ import { EventEmitter } from "node:events";
 const data = mkdtempSync(join(tmpdir(), "gp-brand-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
+const { keySigner } = await import("../signer.mjs");
 const B = await import("../brand.mjs");
 const { busyReasons } = await import("../pulse.mjs");
 const { GpError, makeOut } = await import("../out.mjs");
@@ -215,7 +216,7 @@ const AUTH = ["auth", owner, "kind=1", "a".repeat(128)];
 
 test("the git pass is a NIP-98 event for the repository's URL, signed by the agent, with the owner's tag, and it travels in git's environment alone", async () => {
   const url = `https://relay.example/git/${pub}/dry-water-ab12.git`;
-  const [[key, value]] = await B.gitPass({ secret, authTag: AUTH }, url);
+  const [[key, value]] = await B.gitPass({ signer: await keySigner(secret), authTag: AUTH }, url);
   assert.equal(key, `http.${url}.extraHeader`);
   const event = JSON.parse(Buffer.from(value.replace(/^Authorization: Nostr /, ""), "base64").toString());
   assert.equal(event.kind, 27235);
@@ -223,7 +224,7 @@ test("the git pass is a NIP-98 event for the repository's URL, signed by the age
   assert.deepEqual(event.tags, [["u", url], ["method", "GET"], AUTH]);
   assert.ok(verifyEvent(event));
   assert.ok(Math.abs(event.created_at - Date.now() / 1000) < 5);
-  const [[, bare]] = await B.gitPass({ secret, authTag: null }, url);
+  const [[, bare]] = await B.gitPass({ signer: await keySigner(secret), authTag: null }, url);
   assert.equal(JSON.parse(Buffer.from(bare.replace(/^Authorization: Nostr /, ""), "base64").toString()).tags.length, 2, "no tag of the owner's when there is none");
   // a git started with it: the pass is in the environment, never in an argument, and no inherited git setting or trace comes along
   process.env.GIT_TRACE = "1";
@@ -351,7 +352,7 @@ function world(over = {}) {
     dir: w.brandDir,
     log: () => {},
     sleep: async () => {},
-    identity: async () => ({ owner, relay: "wss://relay.example", secret, agent: pub, authTag: AUTH, name: "Dry Water Agent" }),
+    identity: async () => ({ owner, relay: "wss://relay.example", signer: await keySigner(secret), agent: pub, authTag: AUTH, name: "Dry Water Agent" }),
     allowed: async () => w.allowed,
     query: async (filters) => {
       w.calls.push(["query", filters]);

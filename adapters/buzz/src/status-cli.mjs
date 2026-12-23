@@ -16,9 +16,9 @@
 // the relay refused the read (its reason on stderr). A presence read that
 // fails gives presence "unknown" and exit 0. stderr says why in fixed words
 // or the relay's own reason, never with the key.
-import { finalizeEvent } from "nostr-tools/pure";
 import { RelayClient, RelayError } from "./client.mjs";
-import { ConfigError, parseAuthTag, parsePublicKey, parseSecretKey, publicKeyOf, relayHttpUrl, relaySocketUrl, setting } from "./config.mjs";
+import { ConfigError, parseAuthTag, parsePublicKey, relayHttpUrl, relaySocketUrl, setting } from "./config.mjs";
+import { signerFromEnv } from "./signer.mjs";
 import { presenceSnapshot, readStatuses, statusSettings } from "./status.mjs";
 
 const say = (message) => process.stderr.write(`buzz status: ${message}\n`);
@@ -42,17 +42,16 @@ for (let i = 0; i < rest.length; i += 2) {
   }
 }
 
-let secret;
+let signer;
 try {
-  secret = parseSecretKey(process.env.BUZZ_PRIVATE_KEY);
+  signer = await signerFromEnv();
 } catch (err) {
   quit(2, err instanceof ConfigError ? err.message : "could not read the private key");
 }
-delete process.env.BUZZ_PRIVATE_KEY;
 let url;
 let authTag;
 let agents;
-const self = publicKeyOf(secret);
+const self = signer.pubkey;
 try {
   const raw = setting(process.env, "BUZZ_RELAY_URL");
   if (!raw) throw new ConfigError("set BUZZ_RELAY_URL");
@@ -65,7 +64,7 @@ try {
   quit(2, err instanceof ConfigError ? err.message : "a setting is not usable");
 }
 const timeoutMs = Number.parseInt(setting(process.env, "BUZZ_SEND_TIMEOUT_MS") ?? "30000", 10);
-const client = new RelayClient({ url, secret, authTag, timeoutMs: Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30000 });
+const client = new RelayClient({ url, signer, authTag, timeoutMs: Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30000 });
 
 /** The relay's own key, from its NIP-11 document: the presence snapshot is signed with it. */
 async function relayKey(httpUrl) {
@@ -85,7 +84,7 @@ try {
   const rows = await readStatuses({
     query: (filters) => client.query(filters),
     presence: (who) =>
-      presenceSnapshot({ httpUrl, secret, authTag, relayKey: key, agents: who, sign: finalizeEvent }).catch((err) => {
+      presenceSnapshot({ httpUrl, signer, authTag, relayKey: key, agents: who }).catch((err) => {
         say(`presence unknown: ${String(err?.message ?? "the read failed").slice(0, 200)}`);
         throw err;
       }),

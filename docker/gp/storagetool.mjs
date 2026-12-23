@@ -23,6 +23,7 @@ import { GpError } from "./out.mjs";
 import { L, ROOT } from "./layout.mjs";
 import { readJson } from "./files.mjs";
 import { hostMounts } from "./folders.mjs";
+import { agentSigner, hasAgent } from "./signer.mjs";
 
 export const ROUTE = "/v1/machine/storage";
 export const ACTIONS = ["save", "list", "share", "unshare", "delete"];
@@ -81,16 +82,16 @@ function refused(status, code) {
 /** Whether this agent has storage: a booted hosted agent whose last config said `storage: true`. */
 export function hasStorage() {
   const h = readJson(L.hosted);
-  return h.storage === true && /^[0-9a-f]{64}$/.test(h.agent_pubkey ?? "") && typeof h.order_url === "string" && existsSync(L.key);
+  return h.storage === true && /^[0-9a-f]{64}$/.test(h.agent_pubkey ?? "") && typeof h.order_url === "string" && hasAgent();
 }
 
 /** One call of the storage route, signed by the agent; returns the answer's body, or throws GpError("storage") with plain words. */
 export async function call(body, { fetchImpl = fetch } = {}) {
-  const { booted, agentSecret, nip98, request } = await import("./hosted.mjs");
+  const { booted, nip98, request } = await import("./hosted.mjs");
   const h = booted();
-  if (!h || !existsSync(L.key)) throw new GpError("storage", "storage is for a hosted agent: this one was not started by an order service");
+  if (!h || !hasAgent()) throw new GpError("storage", "storage is for a hosted agent: this one was not started by an order service");
   const text = JSON.stringify(body);
-  const res = await request(h.order_url, "POST", ROUTE, { body: text, authorization: await nip98(agentSecret(), h.order_url, "POST", ROUTE, text), fetchImpl, max: 1024 * 1024 });
+  const res = await request(h.order_url, "POST", ROUTE, { body: text, authorization: await nip98(await agentSigner(), h.order_url, "POST", ROUTE, text), fetchImpl, max: 1024 * 1024 });
   if (res.status !== 200 || res.body?.ok !== true) throw new GpError("storage", refused(res.status, res.body?.error));
   return res.body;
 }

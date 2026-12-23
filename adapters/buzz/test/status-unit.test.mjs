@@ -27,6 +27,7 @@ import {
   StatusTextRefused,
   watchInstance,
 } from "../src/status.mjs";
+import { keySigner } from "../src/signer.mjs";
 import { tempDir } from "./helpers.mjs";
 
 const ROOT_A = "a1".repeat(32);
@@ -615,7 +616,7 @@ test("presence: a NIP-98 signed POST /query, and only the relay's own answers co
   };
   const snap = (content, subject = A, signer = relayKey) => finalizeEvent({ kind: 20001, created_at: 1, content, tags: [["p", subject]] }, signer);
   const authTag = ["auth", B, "", "00".repeat(64)];
-  const base = { httpUrl: "https://relay.example/", secret: agentA, authTag, relayKey: getPublicKey(relayKey), agents: [A, B], sign: finalizeEvent };
+  const base = { httpUrl: "https://relay.example/", signer: await keySigner(agentA), authTag, relayKey: getPublicKey(relayKey), agents: [A, B] };
   const seen = await presenceSnapshot({ ...base, fetchImpl: answer([snap("online"), snap('{"status":"away"}', B)]) });
   assert.deepEqual([...seen], [[A, "online"], [B, "away"]]);
   const { url, init } = calls[0];

@@ -15,7 +15,7 @@
 // The turn is ended with one Escape typed into the agent's claude (its tmux pane, the one start recorded), which is Claude Code's own interrupt; a second one would open its rewind menu. A turn that
 // is not under way gets none. The jobs get SIGTERM, and SIGKILL three seconds later when they are still there. The words are read only from the owner and the allowlist, as the channel reads them, and only in events whose signature checks. The channel does not matter: a stop in any channel the agent reads counts, and the reaction goes into that channel (an extra stop costs a restart; a stop that is missed is what this exists to prevent).
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { verifyEvent } from "nostr-tools/pure";
 import { GpError } from "./out.mjs";
 import { L, NAME } from "./layout.mjs";
@@ -23,7 +23,8 @@ import { readJson, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
 import { busyReasons, workPids } from "./pulse.mjs";
 import { readAllowlist } from "./allow.mjs";
-import { agentSecret, booted, nip98, request } from "./hosted.mjs";
+import { booted, nip98, request } from "./hosted.mjs";
+import { agentSigner, hasAgent } from "./signer.mjs";
 import { agentPhase, restartAgent } from "./agentctl.mjs";
 
 export const POLL_MS = 4000;
@@ -118,9 +119,9 @@ export async function restartNow(message, { restart = restartAgent, phase = agen
  */
 export async function takeOrderStop({ fetchImpl = fetch } = {}) {
   const h = booted();
-  if (!h || !existsSync(L.key)) return false;
+  if (!h || !hasAgent()) return false;
   const body = "{}";
-  const res = await request(h.order_url, "POST", "/v1/machine/stop", { body, authorization: await nip98(agentSecret(), h.order_url, "POST", "/v1/machine/stop", body), fetchImpl });
+  const res = await request(h.order_url, "POST", "/v1/machine/stop", { body, authorization: await nip98(await agentSigner(), h.order_url, "POST", "/v1/machine/stop", body), fetchImpl });
   return res.status === 200 && res.body?.ok === true && res.body?.stop === true;
 }
 
@@ -196,9 +197,9 @@ export function signed(event) {
 }
 
 /** The tools `watch` uses, over the adapter's relay client. */
-export function stopTools({ url, secret, authTag, Client }) {
+export function stopTools({ url, signer, authTag, Client }) {
   const use = async (fn) => {
-    const client = await new Client({ url, secret, authTag, timeoutMs: 30_000 }).open();
+    const client = await new Client({ url, signer, authTag, timeoutMs: 30_000 }).open();
     try {
       return await fn(client);
     } finally {
@@ -235,7 +236,7 @@ export async function stop(argv, out, deps = {}) {
   const { RelayClient } = await import(adapter("src/client.mjs"));
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-stop: ${line}\n`);
   await watch({
-    tools: deps.tools ?? stopTools({ url: s.relay, secret: s.secret, authTag: s.authTag, Client: RelayClient }),
+    tools: deps.tools ?? stopTools({ url: s.relay, signer: s.signer, authTag: s.authTag, Client: RelayClient }),
     who: () => [s.owner, ...readAllowlist().map((e) => e.pubkey)],
     stop: deps.stopNow ?? stopNow,
     // Only a hosted agent has an order service to ask, and only while it has work: an idle agent has nothing to stop.

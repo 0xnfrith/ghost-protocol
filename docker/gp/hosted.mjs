@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
+import { agentSigner, hasAgent, keepKey, keySigner } from "./signer.mjs";
 import { pluginOptions, slugOf } from "./setup.mjs";
 import { candidateDir, flagged as managedBaseline, prepare as prepareBaseline } from "./managed.mjs";
 import { verifyAuthTag } from "./nipoa.mjs";
@@ -74,8 +75,8 @@ export async function request(origin, method, path, { body, authorization, fetch
 
 // The NIP-98 `Authorization` of a request: kind 27235, the request's own URL and method, and the sha256 of the body when there is one. The adapter's
 // one copy (src/nip98.mjs), which the relay connection's WebSocket upgrade signs with too.
-export async function nip98(secretHex, origin, method, path, body) {
-  return (await import(adapter("src/nip98.mjs"))).nip98(secretHex, origin, method, path, body);
+export async function nip98(signer, origin, method, path, body) {
+  return (await import(adapter("src/nip98.mjs"))).nip98(signer, origin, method, path, body);
 }
 
 /** The config's own checks. `owner` is the owner the first boot set, or null at the first boot. Returns the config as it is used. */
@@ -149,7 +150,6 @@ export function booted() {
   const h = readJson(L.hosted);
   return HEX64.test(h.agent_pubkey ?? "") && typeof h.order_url === "string" ? h : null;
 }
-export const agentSecret = () => readFileSync(L.key, "utf8").trim();
 
 async function boot(env, { fetchImpl, lookup }) {
   const token = (env.GP_BOOT_TOKEN ?? "").trim();
@@ -159,11 +159,10 @@ async function boot(env, { fetchImpl, lookup }) {
   if (res.status === 401) throw new GpError("boot-refused", "the order service refused the boot token: it is spent, expired or unknown, and a spent one is not given again");
   const c = res.body?.config;
   if (res.status !== 200 || res.body?.ok !== true || !c) throw new GpError("boot-failed", `the order service did not boot the agent (it answered ${res.status})`);
-  const { getPublicKey } = await import("nostr-tools/pure");
   const secret = c.agentSecretKey;
-  if (!HEX64.test(secret ?? "") || getPublicKey(Buffer.from(secret, "hex")) !== c.agentPubkey) throw bad("the agent's key is not the key of the agent's public key");
+  if (!HEX64.test(secret ?? "") || (await keySigner(secret)).pubkey !== c.agentPubkey) throw bad("the agent's key is not the key of the agent's public key");
   // The key first: the service gives it once, and everything after this can be asked again.
-  writeFileAtomic(L.key, secret + "\n", 0o600);
+  keepKey(secret);
   writeJson(L.hosted, { order_url: origin, agent_pubkey: c.agentPubkey, booted_at: new Date().toISOString() });
   // a box booted to bring the agent back from its backup: the run and its one-time nonce are in this answer alone (restore.mjs).
   const { restoreOf } = await import("./restore.mjs");
@@ -195,9 +194,8 @@ export async function refreshBaseline({ env = process.env, restart = null, busy 
 /** One pull of the config, applied. */
 export async function sync({ fetchImpl = fetch, lookup, steps = null } = {}) {
   const h = booted();
-  if (!h || !existsSync(L.key)) throw new GpError("not-booted", "this volume was not booted from an order service");
-  const secret = agentSecret();
-  const res = await request(h.order_url, "GET", "/v1/machine/config", { authorization: await nip98(secret, h.order_url, "GET", "/v1/machine/config"), fetchImpl });
+  if (!h || !hasAgent()) throw new GpError("not-booted", "this volume was not booted from an order service");
+  const res = await request(h.order_url, "GET", "/v1/machine/config", { authorization: await nip98(await agentSigner(), h.order_url, "GET", "/v1/machine/config"), fetchImpl });
   // A 5xx is the service being down (its database failing, or the edge with no Worker behind it): no answer. A 4xx, a 401 included, is an answer.
   if (res.status >= 500) throw new GpError("order-unreachable", `the order service is down (it answered ${res.status})`);
   if (res.status !== 200 || res.body?.ok !== true) throw new GpError("config-failed", `the order service did not give the config (it answered ${res.status})`);
@@ -219,10 +217,10 @@ export async function sync({ fetchImpl = fetch, lookup, steps = null } = {}) {
 export async function reportStatus(status, { fetchImpl = fetch, env = process.env, now = Date.now(), proc } = {}) {
   if (!STATUSES.includes(status)) throw new GpError("usage", `usage: gp hosted report <${STATUSES.join("|")}>`, 2);
   const h = booted();
-  if (!h || !existsSync(L.key)) throw new GpError("not-booted", "this volume was not booted from an order service");
+  if (!h || !hasAgent()) throw new GpError("not-booted", "this volume was not booted from an order service");
   const sent = (status === "online" || status === "error") && busyReasons({ env, now, proc }).length > 0 ? "busy" : status;
   const body = JSON.stringify({ status: sent });
-  const res = await request(h.order_url, "POST", "/v1/machine/status", { body, authorization: await nip98(agentSecret(), h.order_url, "POST", "/v1/machine/status", body), fetchImpl });
+  const res = await request(h.order_url, "POST", "/v1/machine/status", { body, authorization: await nip98(await agentSigner(), h.order_url, "POST", "/v1/machine/status", body), fetchImpl });
   if (res.status !== 200) throw new GpError("report-failed", `the order service did not take the status (it answered ${res.status})`);
   writeJson(L.pulse, { status: sent, at: now });
   return sent;
@@ -239,7 +237,7 @@ export const setStartBackup = (f) => { startBackup = f; };
 
 export async function pulse({ env = process.env, fetchImpl = fetch, now = Date.now(), proc } = {}) {
   const h = booted();
-  if (!h || !existsSync(L.key)) throw new GpError("not-booted", "this volume was not booted from an order service");
+  if (!h || !hasAgent()) throw new GpError("not-booted", "this volume was not booted from an order service");
   const reasons = busyReasons({ env, now, proc });
   const last = readJson(L.pulse);
   const send = due(typeof last.status === "string" && Number.isFinite(last.at) ? last : null, reasons.length > 0, now);
@@ -312,7 +310,7 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
   // The boot file (GP_BOOT_FILE) gives the two values where the environment does not, and only to a volume with nothing yet: a value in the environment is the explicit one, and
   // a volume that has a key, its own or the one a boot made, is not read. On a volume that was booted the file is a leftover, and goes.
   const bootFile = (env.GP_BOOT_FILE ?? "").trim();
-  const fromFile = bootFile && !existsSync(L.key) && !env.GP_BOOT_TOKEN && !env.GP_ORDER_URL ? readBootFile(bootFile) : null;
+  const fromFile = bootFile && !hasAgent() && !env.GP_BOOT_TOKEN && !env.GP_ORDER_URL ? readBootFile(bootFile) : null;
   if (bootFile && before) out.kv("BOOTFILE", wipeBootFile(bootFile));
   const values = fromFile ?? env;
   const token = (values.GP_BOOT_TOKEN ?? "").trim();
@@ -322,7 +320,7 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
   } else if (!asked) {
     out.kv("HOSTED", "none");
     return 0;
-  } else if (existsSync(L.key)) {
+  } else if (hasAgent()) {
     out.log("the boot token is ignored: this volume already has an agent key, and was not made by an order service");
     out.kv("HOSTED", "none");
     return 0;
@@ -332,7 +330,7 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     } catch (err) {
       // The token is spent when the service answered 200, which left the key in the volume, or 401, which says it was spent already. Any other end (nothing sent, no answer, a 5xx
       // the service gave before it spent the token) leaves the file, so the next start can ask again within the token's fifteen minutes.
-      if (fromFile && (err?.code === "boot-refused" || existsSync(L.key))) out.kv("BOOTFILE", wipeBootFile(bootFile));
+      if (fromFile && (err?.code === "boot-refused" || hasAgent())) out.kv("BOOTFILE", wipeBootFile(bootFile));
       throw err;
     }
     if (fromFile) out.kv("BOOTFILE", wipeBootFile(bootFile));

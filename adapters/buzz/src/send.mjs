@@ -30,17 +30,15 @@
 // or text (the send refused it). Exit 3: the relay refused the message (its
 // reason on stderr). stderr says why in fixed words or the relay's own
 // reason, never with the key or the text.
-import { finalizeEvent } from "nostr-tools/pure";
 import { describeRefusal, RelaySocket } from "./socket.mjs";
 import {
   ConfigError,
   parseAuthTag,
   parsePublicKey,
-  parseSecretKey,
-  publicKeyOf,
   relaySocketUrl,
   setting,
 } from "./config.mjs";
+import { signerFromEnv } from "./signer.mjs";
 
 const KIND_MESSAGE = 9;
 const KIND_AUTH = 22242;
@@ -100,13 +98,12 @@ async function readText() {
 }
 
 const { channel, reply, mentions } = args(process.argv.slice(2));
-let secret;
+let signer;
 try {
-  secret = parseSecretKey(process.env.BUZZ_PRIVATE_KEY);
+  signer = await signerFromEnv();
 } catch (err) {
   quit(2, err instanceof ConfigError ? err.message : "could not read the private key");
 }
-delete process.env.BUZZ_PRIVATE_KEY;
 let url;
 try {
   const raw = setting(process.env, "BUZZ_RELAY_URL");
@@ -117,7 +114,7 @@ try {
 }
 let authTag; // the owner's NIP-OA `auth` tag, or undefined
 try {
-  authTag = parseAuthTag(process.env, publicKeyOf(secret));
+  authTag = parseAuthTag(process.env, signer.pubkey);
 } catch (err) {
   quit(2, err instanceof ConfigError ? err.message : "BUZZ_AUTH_TAG is not usable");
 }
@@ -125,8 +122,9 @@ const timeoutMs = Number.parseInt(setting(process.env, "BUZZ_SEND_TIMEOUT_MS") ?
 const content = await readText();
 
 const now = Date.now();
-const message = finalizeEvent(
-  {
+let message;
+try {
+  message = await signer.sign({
     kind: KIND_MESSAGE,
     created_at: Math.floor(now / 1000),
     content,
@@ -136,12 +134,14 @@ const message = finalizeEvent(
       ...mentions.map((p) => ["p", p]),
       ["ms", String(now % 1000)],
     ],
-  },
-  secret,
-);
+  });
+} catch {
+  quit(1, "could not sign the message");
+}
 
 // The relay socket signs the upgrade too, for a relay that gates it with Nostr HTTP auth.
-const ws = new RelaySocket(url, { secret });
+const ws = new RelaySocket(url, { signer });
+let challenged = false; // the relay sent its challenge, and the login is being signed or was sent
 let authId = null; // the login, once one is signed
 let authed = false; // the relay accepted it
 let published = false; // the message went out at least once
@@ -149,7 +149,7 @@ let resent = false; // ... and once more, after an auth-required refusal
 let waitingForLogin = false; // refused with auth-required; resend after the login
 const limitMs = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30000;
 const deadline = setTimeout(() => {
-  if (waitingForLogin && authId === null) quit(1, `the relay wants a login but sent no challenge within ${limitMs} ms`);
+  if (waitingForLogin && !challenged) quit(1, `the relay wants a login but sent no challenge within ${limitMs} ms`);
   quit(1, `no answer from the relay within ${limitMs} ms`);
 }, limitMs);
 let authTimer = null;
@@ -165,9 +165,10 @@ function publishFirst() {
   publish();
 }
 
-function login(challenge) {
-  const auth = finalizeEvent(
-    {
+async function login(challenge) {
+  let auth;
+  try {
+    auth = await signer.sign({
       kind: KIND_AUTH,
       created_at: Math.floor(Date.now() / 1000),
       content: "",
@@ -177,9 +178,10 @@ function login(challenge) {
         // At most one `auth` tag: NIP-OA reads two or more as none.
         ...(authTag ? [[...authTag]] : []),
       ],
-    },
-    secret,
-  );
+    });
+  } catch {
+    return quit(1, "could not sign the login");
+  }
   authId = auth.id;
   ws.send(JSON.stringify(["AUTH", auth]));
 }
@@ -198,8 +200,9 @@ ws.onmessage = (frame) => {
   }
   if (!Array.isArray(data)) return;
   const [type, a, b, c] = data;
-  if (type === "AUTH" && typeof a === "string" && authId === null) {
+  if (type === "AUTH" && typeof a === "string" && !challenged) {
     // A challenge, whenever it comes: before the message or after it.
+    challenged = true;
     clearTimeout(authTimer);
     login(a);
   } else if (type === "OK" && authId !== null && a === authId && !authed) {

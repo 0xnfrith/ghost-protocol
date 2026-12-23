@@ -27,6 +27,7 @@ import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
 import { adapter, GP_ROOT } from "./paths.mjs";
+import { keyForBuzzTools } from "./signer.mjs";
 
 const USAGE = "usage: gp brand status | name (--organization <name> | --name <repo>) | create --name <repo> --organization <name> | wait --other <machine> | look [<channel>] [--repo <owner/name>] | join <channel> [--repo <owner/name>] | media <raw|edited> <file> [key=value ...] | posted <file> <app> [<link>] | sync | watch";
 const STATUSES = ["none", "waiting", "connecting", "connected"];
@@ -102,12 +103,11 @@ export function gitConfigEnv(entries) {
   return env;
 }
 
-/** The setting that carries a fresh relay pass for `url`: kind 27235, the URL, GET, and the owner's NIP-OA tag when there is one. `id` is { secret (bytes), authTag }. */
+/** The setting that carries a fresh relay pass for `url`: kind 27235, the URL, GET, and the owner's NIP-OA tag when there is one. `id` is { signer, authTag }. */
 export async function gitPass(id, url) {
-  const { finalizeEvent } = await import("nostr-tools/pure");
   const tags = [["u", url], ["method", "GET"]];
   if (id.authTag?.length) tags.push([...id.authTag]);
-  const event = finalizeEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), content: "", tags }, id.secret);
+  const event = await id.signer.sign({ kind: 27235, created_at: Math.floor(Date.now() / 1000), content: "", tags });
   return [[`http.${url}.extraHeader`, `Authorization: Nostr ${Buffer.from(JSON.stringify(event)).toString("base64")}`]];
 }
 
@@ -527,14 +527,14 @@ const ago = (ms) => {
 
 // ---- the commands ----
 
-/** This machine's own identity, read from the volume: the key, the relay, the owner, the owner's tag and the agent's name. */
+/** This machine's own identity, read from the volume: the signer, the relay, the owner, the owner's tag and the agent's name. */
 export async function identity() {
   const { settings } = await import("./signin.mjs");
   const s = await settings();
   return { ...s, name: readJson(L.config).name || "agent" };
 }
 
-/** Buzz's own tool `name`, as the agent (buzz-mcp over stdio, as the sign-in opens a DM): the text it answers, or an Error with that text when it says it failed. */
+/** Buzz's own tool `name`, as the agent (buzz-mcp over stdio, as the sign-in opens a DM): the text it answers, or an Error with that text when it says it failed. The tool is Block's and takes the key itself. */
 export async function buzzCall(id, name, args, { env = process.env, mcp } = {}) {
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
@@ -547,7 +547,7 @@ export async function buzzCall(id, name, args, { env = process.env, mcp } = {}) 
       PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
       HOME: env.HOME ?? "/tmp",
       ...(env.BUZZ_MCP_CACHE ? { BUZZ_MCP_CACHE: env.BUZZ_MCP_CACHE } : {}),
-      BUZZ_PRIVATE_KEY: Buffer.from(id.secret).toString("hex"),
+      BUZZ_PRIVATE_KEY: await keyForBuzzTools(),
       BUZZ_RELAY_URL: id.relay,
       BUZZ_MCP_ROOT: tmpdir(),
       ...(id.authTag ? { BUZZ_AUTH_TAG: JSON.stringify(id.authTag) } : {}),
@@ -568,7 +568,7 @@ export async function buzzCall(id, name, args, { env = process.env, mcp } = {}) 
 /** One query of the relay, as the agent, with the adapter's own client. */
 export async function relayQuery(id, filters) {
   const { RelayClient } = await import(adapter("src/client.mjs"));
-  const client = await new RelayClient({ url: id.relay, secret: id.secret, authTag: id.authTag, timeoutMs: 30_000 }).open();
+  const client = await new RelayClient({ url: id.relay, signer: id.signer, authTag: id.authTag, timeoutMs: 30_000 }).open();
   try {
     return await client.query(filters);
   } finally {
@@ -579,7 +579,7 @@ export async function relayQuery(id, filters) {
 /** One event published to the relay, as the agent, with the adapter's own client (it signs the template). */
 export async function relayPublish(id, template) {
   const { RelayClient } = await import(adapter("src/client.mjs"));
-  const client = await new RelayClient({ url: id.relay, secret: id.secret, authTag: id.authTag, timeoutMs: 30_000 }).open();
+  const client = await new RelayClient({ url: id.relay, signer: id.signer, authTag: id.authTag, timeoutMs: 30_000 }).open();
   try {
     return await client.publish(template);
   } finally {
@@ -942,7 +942,7 @@ export async function idleCheck() {
 async function ownerTell(id) {
   const { openDm, buzzTools } = await import("./signin.mjs");
   const { RelayClient } = await import(adapter("src/client.mjs"));
-  const tools = buzzTools({ url: id.relay, secret: id.secret, authTag: id.authTag, owner: id.owner, Client: RelayClient, dm: (who) => openDm({ owner: who, secret: id.secret, relay: id.relay, authTag: id.authTag }) });
+  const tools = buzzTools({ url: id.relay, signer: id.signer, authTag: id.authTag, owner: id.owner, Client: RelayClient, dm: (who) => openDm({ owner: who, relay: id.relay, authTag: id.authTag }) });
   return async (text) => tools.post(await tools.channel(id.owner), text);
 }
 

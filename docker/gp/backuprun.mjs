@@ -11,12 +11,13 @@
 //   6. The report: POST /v1/machine/backup-done with the objects, their size and SHA-256, so that the order service knows the last good backup.
 // A step that fails leaves the last good backup as it was, removes the local pack, and says which step (GP_ERROR=backup-<step>). The agent keeps running.
 import { createHash, createHmac } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, openSync, readSync, closeSync, rmSync, statSync } from "node:fs";
+import { createReadStream, mkdirSync, openSync, readSync, closeSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { collect, pack, setting } from "./backup.mjs";
 import { parseRecipient } from "./age.mjs";
 import { readJson, writeJson } from "./files.mjs";
-import { agentSecret, booted, nip98, request } from "./hosted.mjs";
+import { booted, nip98, request } from "./hosted.mjs";
+import { agentSigner, hasAgent } from "./signer.mjs";
 import { DATA, GPDIR, L } from "./layout.mjs";
 import { GpError } from "./out.mjs";
 
@@ -153,7 +154,7 @@ const STATE = join(GPDIR, "backup-state.json");
 export async function runBackup({ fetchImpl = fetch, now = () => new Date(), force = false, partBytes } = {}) {
   if (!setting()) return { state: "off" };
   const h = booted();
-  if (!h || !existsSync(L.key)) throw fail("not-booted", "this agent was not made by an order service");
+  if (!h || !hasAgent()) throw fail("not-booted", "this agent was not made by an order service");
   const at = now();
   const waitUntil = force ? null : backingOff(at.getTime());
   if (waitUntil !== null) return { state: "backing-off", until: new Date(waitUntil).toISOString() };
@@ -194,7 +195,7 @@ export async function runBackup({ fetchImpl = fetch, now = () => new Date(), for
 // POST /v1/machine/backup-done, signed with the agent's key: true only when the order service answered 200.
 async function report(fetchImpl, h, done) {
   const body = JSON.stringify(done);
-  const authorization = await nip98(agentSecret(), h.order_url, "POST", "/v1/machine/backup-done", body);
+  const authorization = await nip98(await agentSigner(), h.order_url, "POST", "/v1/machine/backup-done", body);
   try {
     return (await request(h.order_url, "POST", "/v1/machine/backup-done", { body, authorization, fetchImpl })).status === 200;
   } catch {
@@ -205,7 +206,7 @@ async function report(fetchImpl, h, done) {
 async function backupOnce({ fetchImpl, h, date, week, last, print, partBytes }) {
   // The key.
   const keyBody = "{}";
-  const keyAuth = await nip98(agentSecret(), h.order_url, "POST", "/v1/machine/backup-key", keyBody);
+  const keyAuth = await nip98(await agentSigner(), h.order_url, "POST", "/v1/machine/backup-key", keyBody);
   let answer;
   try {
     answer = await request(h.order_url, "POST", "/v1/machine/backup-key", { body: keyBody, authorization: keyAuth, fetchImpl });

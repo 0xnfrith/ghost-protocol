@@ -4,7 +4,7 @@
 // credentials `401` and `www-authenticate: Nostr`, and never get as far as a
 // NIP-42 challenge. Node's own WebSocket cannot set a header, so this one is
 // the `ws` package's, and it dials once more with `Authorization: Nostr
-// <base64 kind-27235>` (src/nip98.mjs, signed by the agent's key, for a GET of
+// <base64 kind-27235>` (src/nip98.mjs, signed by the agent's signer, for a GET of
 // the relay's own address) when the first answer is that challenge. NIP-42
 // stays as it was: a relay that takes the upgrade and then asks for a login
 // gets it from the caller, as before.
@@ -51,12 +51,12 @@ export class RelaySocket {
   /**
    * @param {string} url the relay's websocket URL
    * @param {object} [o]
-   * @param {Uint8Array} [o.secret] the key that signs the upgrade's NIP-98 header; without it a Nostr challenge is a refusal
+   * @param {{sign: (event: object) => Promise<object>}} [o.signer] the agent's signer (src/signer.mjs), which signs the upgrade's NIP-98 header; without it a Nostr challenge is a refusal
    * @param {typeof WebSocket} [o.WebSocketImpl] the `ws`-shaped class to dial with (for the tests)
    */
-  constructor(url, { secret, WebSocketImpl = WebSocket } = {}) {
+  constructor(url, { signer, WebSocketImpl = WebSocket } = {}) {
     this.url = url;
-    this.secret = secret ?? null;
+    this.signer = signer ?? null;
     this.Impl = WebSocketImpl;
     this.onopen = this.onmessage = this.onerror = this.onclose = null;
     this.refused = null; // { status, wwwAuthenticate } once a handshake was answered with a status
@@ -80,14 +80,13 @@ export class RelaySocket {
       const refused = { status: res.statusCode, wwwAuthenticate: oneLine(res.headers["www-authenticate"]) };
       res.resume();
       req.destroy();
-      if (!authorization && this.secret && needsNostrHttpAuth(refused)) {
+      if (!authorization && this.signer && needsNostrHttpAuth(refused)) {
         // The relay asks for Nostr HTTP auth on the upgrade: once more, with it.
         this.httpAuth = true;
-        this.dial(nip98(this.secret, this.url, "GET", this.url));
+        this.redial(refused);
         return;
       }
-      this.refused = refused;
-      this.fail(`the relay refused the connection (${describeRefusal(refused)})`);
+      this.refuse(refused);
     });
     ws.on("open", () => {
       if (ws !== this.ws || this.ended) return;
@@ -108,6 +107,34 @@ export class RelaySocket {
       if (ws !== this.ws || !this.opened) return;
       this.later("onclose", { type: "close", code, reason: Buffer.isBuffer(reason) ? reason.toString("utf8") : String(reason ?? "") });
     });
+  }
+
+  /**
+   * The second dial, once its header is signed. Until then there is no socket: the first one's own error and close, which its
+   * destroyed request still brings, are nobody's, and a caller that closes meanwhile ends it here.
+   */
+  async redial(refused) {
+    this.ws = null;
+    let authorization;
+    try {
+      authorization = await nip98(this.signer, this.url, "GET", this.url);
+    } catch {
+      this.httpAuth = false;
+      this.refuse(refused);
+      return;
+    }
+    if (this.ended) return;
+    try {
+      this.dial(authorization);
+    } catch (err) {
+      this.fail(err?.message ?? "could not connect");
+    }
+  }
+
+  /** The relay's own no to the upgrade. */
+  refuse(refused) {
+    this.refused = refused;
+    this.fail(`the relay refused the connection (${describeRefusal(refused)})`);
   }
 
   /** Delivers an event after the opening in a task of its own, after the ones before it, to the handler set then. */

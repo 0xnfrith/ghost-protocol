@@ -22,10 +22,11 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
+import { hasAgent, keepKeyFromEnv } from "./signer.mjs";
 import { stepTimes } from "./steps.mjs";
 import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
-import { DATA, L, NAME, ROOT, PLUGIN_ID } from "./layout.mjs";
+import { DATA, GPDIR, L, NAME, ROOT, PLUGIN_ID } from "./layout.mjs";
 import { GP_ROOT } from "./paths.mjs";
 import { CORE_MEMORY_MD, PROMPT_MAX, givenParts, systemPrompt } from "./prompt.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
@@ -54,7 +55,7 @@ export function slugOf(name) {
 /** Seeds the volume from the environment, for a start with an env file. */
 export function seedFromEnv(env) {
   const v = (n) => (env[n] ?? "").trim();
-  if (v("GP_RELAY_KEY")) writeFileAtomic(L.key, v("GP_RELAY_KEY") + "\n");
+  keepKeyFromEnv(env);
   if (v("BUZZ_AUTH_TAG")) writeFileAtomic(L.tag, v("BUZZ_AUTH_TAG") + "\n", 0o644);
   if (v("CLAUDE_CODE_OAUTH_TOKEN")) writeFileAtomic(L.token, v("CLAUDE_CODE_OAUTH_TOKEN") + "\n");
   const cfg = readJson(L.config);
@@ -359,12 +360,12 @@ export function sharedDirectories(list, kept) {
 
 export function setup(env = process.env) {
   seedFromEnv(env);
-  for (const d of [dirname(L.key), L.buzz, L.home, dirname(L.manifest), dirname(L.claudeSettings), L.startState]) mkdirSync(d, { recursive: true, mode: 0o700 });
+  for (const d of [GPDIR, L.buzz, L.home, dirname(L.manifest), dirname(L.claudeSettings), L.startState]) mkdirSync(d, { recursive: true, mode: 0o700 });
   const cfg = readJson(L.config);
   if (!cfg.relay_url || !cfg.owner) return "error not set up: run init first (no relay or owner)";
   ensureAllowlist();
-  if (!existsSync(L.key) && !bridged(cfg)) return "error not set up: run init first (no agent key)";
-  if (existsSync(L.key) && cfg.bridge === true) return "error the volume holds an agent key and says Buzz Desktop holds it: one of the two is wrong";
+  if (!hasAgent() && !bridged(cfg)) return "error not set up: run init first (no agent key)";
+  if (hasAgent() && cfg.bridge === true) return "error the volume holds an agent key and says Buzz Desktop holds it: one of the two is wrong";
 
   const cj = readJson(L.claudeJson);
   cj.hasCompletedOnboarding = true;

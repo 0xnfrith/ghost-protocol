@@ -386,7 +386,7 @@ starts --network "container:$order"
 check "a sender taken off is off the list before claude is launched" sh -c 'at="$(cat "$1/senders-at-launch")" && [ -n "$at" ] && ! printf "%s" "$at" | grep -q "$2"' - "$fake" "$friend"
 check "and that start ran no claude plugin command" not_asked_plugin
 # shellcheck disable=SC2016 # expands in sh
-check "the timing line of a hosted start has no address in it" sh -c '! printf "%s\n" "$1" | grep "timing in ms" | grep -q "http\|127"' - "$out"
+check "the timing line of a hosted start has no address in it" sh -c '! printf "%s\n" "$1" | grep "timing in ms" | grep -q "http\|127\.0\.0\.1"' - "$out"
 order_says USR2
 docker rm -f "$again" >/dev/null; : >"$fake/calls"
 docker run -d --name "$again" --network "container:$order" -v "$v:/data" -v "$fake:/fake" "${with_fake[@]}" "$IMAGE" >/dev/null

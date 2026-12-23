@@ -12,9 +12,9 @@
 //
 // The upgrade is the adapter's relay socket (src/socket.mjs): a relay that
 // answers it with 401 and `www-authenticate: Nostr` gets it once more with a
-// NIP-98 `Authorization` signed by the same key, and a relay that refuses that
+// NIP-98 `Authorization` signed by the same signer, and a relay that refuses that
 // too is refused-at-handshake. Then NIP-42, as below.
-// The login is signed with the given secret key and carries the owner's NIP-OA
+// The login is signed by the given signer and carries the owner's NIP-OA
 // tag when one is given. With no event it sends nothing else and reads nothing
 // else.
 //
@@ -24,10 +24,9 @@
 // refusal, the relay's reason in detail. A relay that asks for no login at
 // first but refuses the event with "auth-required:" gets the login when it
 // sends its challenge, and the event once more.
-import { finalizeEvent } from "nostr-tools/pure";
 import { adapter } from "./paths.mjs";
 
-export async function relayCheck({ url, secret, tag, event, timeoutMs = 10000, quietMs = 3000, WebSocketImpl }) {
+export async function relayCheck({ url, signer, tag, event, timeoutMs = 10000, quietMs = 3000, WebSocketImpl }) {
   const { RelaySocket, describeRefusal, isRefusal } = await import(adapter("src/socket.mjs"));
   return await new Promise((resolve) => {
     let ws;
@@ -53,11 +52,12 @@ export async function relayCheck({ url, secret, tag, event, timeoutMs = 10000, q
     };
     const timer = setTimeout(() => finish("unreachable", "no answer in time"), timeoutMs);
     try {
-      ws = WebSocketImpl ? new WebSocketImpl(url) : new RelaySocket(url, { secret });
+      ws = WebSocketImpl ? new WebSocketImpl(url) : new RelaySocket(url, { signer });
     } catch (err) {
       finish("unreachable", err?.message ?? "could not connect");
       return;
     }
+    let challenged = false;
     let authId = null;
     let loggedIn = false;
     let resent = false;
@@ -84,14 +84,20 @@ export async function relayCheck({ url, secret, tag, event, timeoutMs = 10000, q
         return;
       }
       if (!Array.isArray(msg)) return;
-      if (msg[0] === "AUTH" && typeof msg[1] === "string" && authId === null) {
+      if (msg[0] === "AUTH" && typeof msg[1] === "string" && !challenged) {
+        challenged = true;
         clearTimeout(quiet);
         const tags = [["relay", url], ["challenge", msg[1]]];
         if (tag) tags.push(tag);
-        const ev = finalizeEvent({ kind: 22242, created_at: Math.floor(Date.now() / 1000), tags, content: "" }, secret);
-        authId = ev.id;
-        ws.send(JSON.stringify(["AUTH", ev]));
-      } else if (msg[0] === "OK" && msg[1] === authId) {
+        signer.sign({ kind: 22242, created_at: Math.floor(Date.now() / 1000), tags, content: "" }).then(
+          (ev) => {
+            if (done) return;
+            authId = ev.id;
+            ws.send(JSON.stringify(["AUTH", ev]));
+          },
+          () => finish("unreachable", "could not sign the login"),
+        );
+      } else if (msg[0] === "OK" && authId !== null && msg[1] === authId) {
         if (msg[2] !== true) finish("refused-not-member", msg[3] ?? "");
         else if (event && !resent && loggedIn) {
           resent = true;
@@ -100,7 +106,7 @@ export async function relayCheck({ url, secret, tag, event, timeoutMs = 10000, q
       } else if (event && msg[0] === "OK" && msg[1] === event.id) {
         const why = String(msg[3] ?? "");
         if (msg[2] === true) finish("connected", why, true);
-        else if (/^auth-required:/.test(why) && authId === null) {
+        else if (/^auth-required:/.test(why) && !challenged) {
           // the login follows the relay's challenge, then the event once more
         } else finish("connected", why, false);
       }

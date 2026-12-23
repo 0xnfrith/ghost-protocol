@@ -77,13 +77,13 @@ test("stderr that nobody reads is not queued without bound", () => {
 });
 
 test("the log file defaults to channel.log in the state folder; BUZZ_LOG_FILE moves it", () => {
-  const secret = identity().secret;
+  const signer = identity(); // its public key is all that is read
   const base = { BUZZ_RELAY_URL: "wss://relay.example.com", BUZZ_CHANNELS: "*", BUZZ_STATE_DIR: "/srv/buzz/state" };
-  const c = loadConfig(base, secret);
+  const c = loadConfig(base, signer);
   assert.equal(c.logFile, join("/srv/buzz/state", "channel.log"));
   assert.equal(c.connectTimeoutMs, 15_000);
-  const plugin = loadConfig({ BUZZ_RELAY_URL: base.BUZZ_RELAY_URL, BUZZ_CHANNELS: "*", CLAUDE_PLUGIN_DATA: "/data" }, secret);
+  const plugin = loadConfig({ BUZZ_RELAY_URL: base.BUZZ_RELAY_URL, BUZZ_CHANNELS: "*", CLAUDE_PLUGIN_DATA: "/data" }, signer);
   assert.equal(plugin.logFile, join("/data", "buzz", "state", "channel.log"));
-  assert.equal(loadConfig({ ...base, BUZZ_LOG_FILE: "/var/log/buzz.log" }, secret).logFile, "/var/log/buzz.log");
-  assert.equal(loadConfig({ ...base, BUZZ_CONNECT_TIMEOUT_MS: "5000" }, secret).connectTimeoutMs, 5000);
+  assert.equal(loadConfig({ ...base, BUZZ_LOG_FILE: "/var/log/buzz.log" }, signer).logFile, "/var/log/buzz.log");
+  assert.equal(loadConfig({ ...base, BUZZ_CONNECT_TIMEOUT_MS: "5000" }, signer).connectTimeoutMs, 5000);
 });

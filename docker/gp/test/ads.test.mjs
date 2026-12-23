@@ -13,6 +13,7 @@ import { generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools/pure";
 const data = mkdtempSync(join(tmpdir(), "gp-ads-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
+const { keySigner } = await import("../signer.mjs");
 const { ads, sign, trendtrack, adsAuth, UNAVAILABLE, ALLOWANCE_USED } = await import("../ads.mjs");
 const { setTrendTrackerTools } = await import("../mcpentry.mjs");
 const { GpError } = await import("../out.mjs");
@@ -23,7 +24,8 @@ const secret = generateSecretKey();
 const SECRET_HEX = Buffer.from(secret).toString("hex");
 const AGENT = getPublicKey(secret);
 const ORIGIN = "https://orders.example.test";
-const ID = { origin: ORIGIN, secret: SECRET_HEX };
+const signer = await keySigner(secret);
+const ID = { origin: ORIGIN, signer };
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 const event = (authorization) => JSON.parse(Buffer.from(authorization.replace(/^Nostr /, ""), "base64").toString("utf8"));
 const tag = (e, name) => e.tags.filter((t) => t[0] === name).map((t) => t[1]);
@@ -229,7 +231,7 @@ test("trendtrack: two requests alike are two signed events, and the key is never
   const ids = svc.calls.map((c) => event(c.init.headers.authorization).id);
   assert.equal(new Set(ids).size, 2);
   assert.ok(!JSON.stringify(out).includes(SECRET_HEX));
-  assert.match(await adsAuth(SECRET_HEX, `${ORIGIN}/x`, null), /^Nostr /);
+  assert.match(await adsAuth(signer, `${ORIGIN}/x`, null), /^Nostr /);
 });
 
 test("the entry for Trend Tracker's tools: put in, kept beside the others, taken out, and a file that is not JSON left alone", () => {

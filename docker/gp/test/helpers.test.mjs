@@ -21,7 +21,7 @@ async function until(what, f, ms = 15_000) {
 }
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-function box({ hosted = true, before = false } = {}) {
+function box({ hosted = true, before = false, bootFile = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "entrypoint-"));
   const p = (...x) => join(dir, ...x);
   for (const d of ["bin", "gp", "data", "root/install/service"]) mkdirSync(p(d), { recursive: true });
@@ -31,6 +31,7 @@ function box({ hosted = true, before = false } = {}) {
 echo "$$ $*" >>"${p("log")}"
 case "$*" in
   "update watch" | "stop watch" | "guard watch" | "brand watch" | "claude signin-buzz" | "hosted gifs") exec sleep 600 ;;
+  has-agent) [ -e "${p("agent-made")}" ]; exit ;;
   "profile publish --retry") [ -e "${p("published")}" ] && exit "$(cat "${p("published")}")"; exec sleep 600 ;;
 esac
 exit 0
@@ -49,7 +50,7 @@ exit 0
     .replaceAll("/data/.config", p("data", ".config"))
     .replace(/sleep [35]\b/g, "sleep 0.1");
   put(p("entrypoint.sh"), text);
-  const child = spawn("bash", [p("entrypoint.sh"), "agent"], { env: { PATH: `${p("bin")}:/usr/bin:/bin`, HOME: p("data"), GP_ROOT: p("root") }, stdio: "ignore", detached: true });
+  const child = spawn("bash", [p("entrypoint.sh"), "agent"], { env: { PATH: `${p("bin")}:/usr/bin:/bin`, HOME: p("data"), GP_ROOT: p("root"), ...(bootFile ? { GP_BOOT_FILE: p("boot.env") } : {}) }, stdio: "ignore", detached: true });
   const pids = (what) => (existsSync(p("log")) ? readFileSync(p("log"), "utf8").split("\n") : []).filter((l) => l.replace(/^\d+ /, "") === what).map((l) => Number(l.split(" ")[0]));
   const end = async () => {
     const over = new Promise((r) => child.once("exit", r));
@@ -117,5 +118,33 @@ test("an agent of one's own: the update watch and the profile come back too, and
     } finally {
       await b.end();
     }
+  }
+});
+
+test("a start with a boot file waits while there is no agent, no earlier boot and nothing in the file, and it asks the agent's signer, never the key file", async () => {
+  for (const [what, ends] of [
+    ["the file has its values", (b) => writeFileSync(b.p("boot.env"), "x")],
+    ["the signer says there is an agent", (b) => writeFileSync(b.p("agent-made"), "")],
+    ["the volume has booted", (b) => writeFileSync(b.p("gp", "hosted.json"), "{}")],
+  ]) {
+    const b = box({ hosted: false, bootFile: true });
+    try {
+      await until("the wait", () => b.pids("has-agent").length >= 2);
+      writeFileSync(b.p("gp", "agent.key"), "not looked at");
+      const asked = b.pids("has-agent").length;
+      await until("the wait goes on", () => b.pids("has-agent").length >= asked + 2);
+      assert.equal(b.pids("hosted start").length, 0, "no start yet");
+      ends(b);
+      await until(`the start, once ${what}`, () => b.pids("hosted start").length === 1);
+    } finally {
+      await b.end();
+    }
+  }
+  const ready = box({ hosted: true, bootFile: true });
+  try {
+    await until("the start", () => ready.pids("hosted start").length === 1);
+    assert.equal(ready.pids("has-agent").length, 0, "a volume that has booted asks nothing");
+  } finally {
+    await ready.end();
   }
 });

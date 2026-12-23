@@ -232,7 +232,7 @@ test("the tools ask for the keys' messages and put the reaction on the message, 
     async query(f) { seen.q.push(f); return [good]; }
     async publish(t) { seen.p.push(t); return t; }
   }
-  const tools = stopTools({ url: "wss://relay.test", secret: new Uint8Array(32).fill(2), authTag: null, Client: Fake });
+  const tools = stopTools({ url: "wss://relay.test", signer: {}, authTag: null, Client: Fake });
   assert.deepEqual(await tools.since([OWNER, SENDER], 1_800_000_000), [good]);
   assert.deepEqual(seen.q, [[{ kinds: [9], authors: [OWNER, SENDER], since: 1_800_000_000, limit: 50 }]]);
   await tools.react({ id: "e".repeat(64), pubkey: OWNER, tags: [["h", "chan-1"], ["p", "x"]] }, "\u{1F6D1}");
@@ -270,7 +270,7 @@ test("a relay's answer is believed only when its id and signature check: changed
     close() {}
     async query() { return [...bad, good]; }
   }
-  const tools = stopTools({ url: "wss://relay.test", secret: new Uint8Array(32).fill(2), authTag: null, Client: Fake });
+  const tools = stopTools({ url: "wss://relay.test", signer: {}, authTag: null, Client: Fake });
   assert.deepEqual(await tools.since([OWNER_PUB], 0), [good]);
 });
 
@@ -286,7 +286,7 @@ test("a relay that puts the owner's words under their key, a day ahead, stops no
     async query([f]) { return answers.filter((e) => e.created_at >= f.since); }
     async publish(t) { reacted.push(t.tags.find((x) => x[0] === "e")[1]); return t; }
   }
-  const tools = stopTools({ url: "wss://relay.test", secret: new Uint8Array(32).fill(2), authTag: null, Client: Fake });
+  const tools = stopTools({ url: "wss://relay.test", signer: {}, authTag: null, Client: Fake });
   const real = sign("!cancel", { created_at: Math.floor((T0 + 10_000) / 1000) });
   h.at(10_000, () => answers.push(real));
   await h.run({ tools, who: () => [OWNER_PUB] });
@@ -305,7 +305,7 @@ test("a signed message of an allowed sender dated a day ahead does not push the 
     async query([f]) { looks.push([f.since, Math.floor(h.t / 1000)]); return answers.filter((e) => e.created_at >= f.since && f.authors.includes(e.pubkey)); }
     async publish() {}
   }
-  const tools = stopTools({ url: "wss://relay.test", secret: new Uint8Array(32).fill(2), authTag: null, Client: Fake });
+  const tools = stopTools({ url: "wss://relay.test", signer: {}, authTag: null, Client: Fake });
   const ahead = sign("a message that is only dated ahead", { created_at: Math.floor(T0 / 1000) + 86_400 }, senderKey);
   assert.equal(signed(ahead), true, "it is a genuinely signed event");
   h.at(5_000, () => answers.push(ahead));
@@ -328,7 +328,7 @@ test("gp stop now says what it stopped, gp stop watch keeps its start and what i
   writeJson(L.allowlist, { entries: [{ pubkey: SENDER, source: "order" }] }, 0o644);
   const h = harness();
   h.at(5_000, () => h.say("/stop", { from: SENDER }));
-  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", secret: new Uint8Array(32), agent: "ab".repeat(32), authTag: null });
+  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", signer: {}, agent: "ab".repeat(32), authTag: null });
   await assert.rejects(stop(["watch"], out, { settings, tools: h.tools, stopNow: h.stop, timing: { now: () => h.t, sleep: async (ms) => { await h.sleep(ms); if (h.stops) throw new Error("done"); } } }), /done/);
   assert.equal(h.stops, 1, "the allowlist's sender counts");
   assert.deepEqual(h.sinceCalls[0][0], [OWNER, SENDER]);
@@ -414,7 +414,7 @@ test("a service that does not answer is said once and does not stop the relay's 
 
 test("gp stop watch asks the order service only for a hosted agent, and the stop is the same stop", async () => {
   const out = { header() {}, kv() {}, log() {} };
-  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", secret: new Uint8Array(32), agent: "ab".repeat(32), authTag: null });
+  const settings = async () => ({ owner: OWNER, relay: "wss://relay.test", signer: {}, agent: "ab".repeat(32), authTag: null });
   // A volume that was not booted: no order service, so the watch is given none to ask.
   reset();
   const plain = harness();

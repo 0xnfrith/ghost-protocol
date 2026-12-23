@@ -11,6 +11,7 @@ import { attachmentsOf, attributeLabel, label, MAX_REACTIONS, mentionsOf, overla
 import { fetchMedia, MediaError, pruneMedia } from "../src/media.mjs";
 import { changeNotification, detailsBlock, messageNotification, threadBlock } from "../src/notify.mjs";
 import { changeRejectReason, latestRevisions, threadContext } from "../src/relay.mjs";
+import { keySigner } from "../src/signer.mjs";
 import { MAX_THREADS, State } from "../src/state.mjs";
 import { identity, tempDir } from "./helpers.mjs";
 
@@ -247,7 +248,7 @@ test("media: only the community's own files, never larger than the cap, and only
     asked.push({ url, init });
     return new Response(data, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
   };
-  const opts = { relayHttpUrl: base, secret: agent.secret, authTag: ["auth", b.pubkey, "", "s"], dir, fetchImpl };
+  const opts = { relayHttpUrl: base, signer: await keySigner(agent.secret), authTag: ["auth", b.pubkey, "", "s"], dir, fetchImpl };
   const got = await fetchMedia({ url: `${base}/media/${sha}.txt`, type: "text/plain" }, opts);
   assert.equal(readFileSync(got.path, "utf8"), "hello file");
   assert.equal(got.type, "text/plain");

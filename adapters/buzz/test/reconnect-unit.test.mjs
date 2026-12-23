@@ -6,7 +6,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RelayListener } from "../src/relay.mjs";
+import { keySigner } from "../src/signer.mjs";
 import { identity, waitFor } from "./helpers.mjs";
+
+const agent = identity();
+const signer = await keySigner(agent.secret);
 
 const CHAN = "11111111-1111-4111-8111-111111111111";
 const CONNECTING = 0;
@@ -59,12 +63,11 @@ function scriptedSockets({ answerReqs = true, answerAuth = true } = {}) {
 }
 
 function listen(Socket, overrides = {}) {
-  const agent = identity();
   const lines = [];
   const now = Math.floor(Date.now() / 1000);
   const listener = new RelayListener({
     relayUrl: "ws://relay.example.com",
-    secret: agent.secret,
+    signer,
     channels: [CHAN],
     watchPubkey: agent.pubkey,
     ownPubkey: agent.pubkey,

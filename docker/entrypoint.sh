@@ -117,8 +117,8 @@ after_launch() {
 # A container an order service made (docker/gp/hosted.mjs) starts with GP_BOOT_TOKEN and GP_ORDER_URL and nothing else. The first start spends the token and keeps the
 # agent's key in the volume; every start pulls the config and the skills pack. With neither set and no earlier boot it prints GP_HOSTED=none and changes nothing.
 # An order service that puts its two values in a file (GP_BOOT_FILE) may start the container before the file is there, or while it is still empty: wait for it, on a volume
-# that has not booted.
-while [ -n "${GP_BOOT_FILE:-}" ] && [ ! -e "$GPDIR/hosted.json" ] && [ ! -e "$GPDIR/agent.key" ] && [ ! -s "$GP_BOOT_FILE" ]; do
+# that has not booted and has no agent (its signer says so: gp has-agent, asked last, because it is a program to start).
+while [ -n "${GP_BOOT_FILE:-}" ] && [ ! -e "$GPDIR/hosted.json" ] && [ ! -s "$GP_BOOT_FILE" ] && ! gp has-agent >/dev/null; do
     state waiting-for-boot
     sleep 3
 done

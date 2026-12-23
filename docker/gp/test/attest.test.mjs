@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { VECTOR, digest, signAuthTag, verifyAuthTag, selfTest, conditionsOk } from "../nipoa.mjs";
 import { relayCheck } from "../relaycheck.mjs";
+import { keySigner } from "../signer.mjs";
 import { main } from "../gp.mjs";
 import { startFakeRelay } from "./fake-relay.mjs";
 
@@ -116,7 +117,7 @@ test("the relay check tells connected, refused and unreachable apart", async () 
   const tag = signAuthTag(OWNER_SK, AGENT_PK);
   for (const [mode, want] of [["accept", "connected"], ["refuse", "refused-not-member"], ["silent", "connected"], ["mute", "unreachable"]]) {
     const r = await startFakeRelay(mode);
-    const res = await relayCheck({ url: r.url, secret: OWNER_SK, tag, timeoutMs: 1500, quietMs: 300 });
+    const res = await relayCheck({ url: r.url, signer: await keySigner(OWNER_SK), tag, timeoutMs: 1500, quietMs: 300 });
     await r.close();
     assert.equal(res.relay, want, mode);
     if (mode === "accept") {
@@ -129,7 +130,7 @@ test("the relay check tells connected, refused and unreachable apart", async () 
   const r = await startFakeRelay("accept");
   const url = r.url;
   await r.close();
-  assert.equal((await relayCheck({ url, secret: OWNER_SK, timeoutMs: 1500 })).relay, "unreachable");
+  assert.equal((await relayCheck({ url, signer: await keySigner(OWNER_SK), timeoutMs: 1500 })).relay, "unreachable");
 });
 
 test("gp attest --relay reports the owner's login", async () => {

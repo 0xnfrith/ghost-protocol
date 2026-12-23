@@ -10,10 +10,9 @@
 // `sign` exits 0 when it signed, 2 for bad arguments and 3 when this volume was not booted from an order service. The key is read here and never printed.
 import { createHash, randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
-import { existsSync } from "node:fs";
 import { GpError } from "./out.mjs";
-import { L } from "./layout.mjs";
-import { agentSecret, booted } from "./hosted.mjs";
+import { booted } from "./hosted.mjs";
+import { agentSigner, hasAgent } from "./signer.mjs";
 
 export const UNAVAILABLE = "The ads tools aren't available on this machine right now.";
 export const ALLOWANCE_USED = "This machine has used its ads allowance for this month.";
@@ -26,32 +25,33 @@ const MAX_ANSWER = 4 * 2 ** 20;
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 
 /** The NIP-98 header of one POST: kind 27235, the request's own URL, a random `nonce` (two calls alike in one second are two events, which the order service takes once each) and the body's sha256 when there is a body. */
-export async function adsAuth(secretHex, url, payload) {
-  const { finalizeEvent } = await import("nostr-tools/pure");
+export async function adsAuth(signer, url, payload) {
   const tags = [["u", url], ["method", "POST"], ["nonce", randomBytes(16).toString("hex")], ...(payload === null ? [] : [["payload", payload]])];
-  const event = finalizeEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags, content: "" }, Buffer.from(secretHex, "hex"));
+  const event = await signer.sign({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags, content: "" });
   return `Nostr ${Buffer.from(JSON.stringify(event)).toString("base64")}`;
 }
 
-/** { origin, secret } of this machine, or null when it was not booted from an order service. */
-function identity() {
+/** { origin, signer } of this machine, or null when it was not booted from an order service. */
+async function identity() {
   const h = booted();
-  return h && existsSync(L.key) ? { origin: h.order_url, secret: agentSecret() } : null;
+  return h && hasAgent() ? { origin: h.order_url, signer: await agentSigner() } : null;
 }
 
 /** The URL of one call of a provider's API, and the signature of it. `path` is the provider's own path, the request's only query parameter. */
-export async function sign(provider, path, payload, { id = identity() } = {}) {
+export async function sign(provider, path, payload, { id } = {}) {
   if (!PROVIDERS.has(provider) || !PATH.test(path) || (payload !== undefined && !SHA256.test(payload))) throw new GpError("usage", USAGE, 2);
+  if (id === undefined) id = await identity();
   if (!id) throw new GpError("not-booted", UNAVAILABLE, 3);
   const url = new URL(`/v1/machine/${provider}?path=${encodeURIComponent(path)}`, id.origin).href;
-  return { url, authorization: await adsAuth(id.secret, url, payload ?? null) };
+  return { url, authorization: await adsAuth(id.signer, url, payload ?? null) };
 }
 
 /**
  * Trend Tracker's MCP server over stdio. A message is handled when it arrives, not in turn (the agent's claude may call two tools together); a request (it has an id) is always answered, and a notification
  * is not. What the order service could not give is a JSON-RPC error that names no key and no provider's account. Ends when `input` ends and every message has been answered.
  */
-export async function trendtrack({ input = process.stdin, output = process.stdout, id = identity(), fetchImpl = fetch, timeoutMs = TIMEOUT_MS } = {}) {
+export async function trendtrack({ input = process.stdin, output = process.stdout, id: given, fetchImpl = fetch, timeoutMs = TIMEOUT_MS } = {}) {
+  const id = given === undefined ? await identity() : given;
   const url = id ? new URL("/v1/machine/trendtrack", id.origin).href : null;
   const say = (message) => output.write(`${JSON.stringify(message)}\n`);
   const refuse = (to, text) => say({ jsonrpc: "2.0", id: to, error: { code: -32603, message: text } });
@@ -75,7 +75,7 @@ export async function trendtrack({ input = process.stdin, output = process.stdou
       return;
     }
     try {
-      const res = await fetchImpl(url, { method: "POST", headers: { authorization: await adsAuth(id.secret, url, sha256(line)), "content-type": "application/json" }, body: line, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+      const res = await fetchImpl(url, { method: "POST", headers: { authorization: await adsAuth(id.signer, url, sha256(line)), "content-type": "application/json" }, body: line, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
       const chunks = [];
       let n = 0;
       for await (const c of res.body ?? []) {

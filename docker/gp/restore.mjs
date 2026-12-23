@@ -16,7 +16,8 @@ import { pipeline } from "node:stream/promises";
 import { newIdentity, recipientOf } from "./age.mjs";
 import { unpack } from "./backup.mjs";
 import { readJson } from "./files.mjs";
-import { agentSecret, booted, nip98, request } from "./hosted.mjs";
+import { booted, nip98, request } from "./hosted.mjs";
+import { agentSigner } from "./signer.mjs";
 import { DATA, GPDIR, L } from "./layout.mjs";
 import { GpError } from "./out.mjs";
 
@@ -33,7 +34,7 @@ export const restoreOf = (c) => (c && typeof c === "object" && RUN.test(c.run ??
 
 async function call(h, method, path, body, fetchImpl) {
   const text = body === undefined ? undefined : JSON.stringify(body);
-  const authorization = await nip98(agentSecret(), h.order_url, method, path, text);
+  const authorization = await nip98(await agentSigner(), h.order_url, method, path, text);
   return request(h.order_url, method, path, { body: text, authorization, fetchImpl });
 }
 
