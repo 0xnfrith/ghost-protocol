@@ -1,11 +1,6 @@
-# v0.23.34
+# v0.23.35
 
-- general rules: rules files, auto-mode rules, the owner's settings, guards and skills, on both builds
-- update helper: removing an old helper removes the nameless volume Docker made for it
-- secret-scan: read only the history of the commit it checks
-- check: `changed` runs only the tests of what a branch changes, and CI runs everything
-- one approval before a merge, and helpers that come back
-- general rules: the 33 rules of a personal agent, on both builds
-- evals: Anthropic's usage limit is not a failure
-- Hosted agents: encrypted backups, read back, and the box's side of a restore
-- gp claude model: on a box that locks the model, say so and change nothing
+- install: the Claude Code pin follows its releases by itself, a day late
+- ci: the short jobs can run on runners of their own (GP_CI_FAST_RUNS_ON)
+- An agent's start skips what a wake doesn't need, and says how long each step took
+- docs: the agent runs on your own computer or hosted, and where to get each
