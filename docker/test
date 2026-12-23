@@ -23,9 +23,11 @@ fails=0
 
 stub_pid=""
 ctx=""
+fake=""
 cleanup() {
     local c v
     [ -z "$ctx" ] || rm -rf "$ctx"
+    [ -z "$fake" ] || rm -rf "$fake"
     [ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null || true
     # -v: a container with no volume at /data (the update helper) has an anonymous one there, from the image's VOLUME, and it goes too.
     for c in "${containers[@]}"; do docker rm -fv "$c" >/dev/null 2>&1 || true; done
@@ -270,6 +272,128 @@ if docker run -d --name "$c" -v "$v:/data" "$IMAGE" >/dev/null; then
 fi
 check "a new container on the same volume starts from the volume alone" test "$started" = 1
 docker rm -f "$c" >/dev/null
+
+# A start again on a volume that has started before (docker/entrypoint.sh). The claude of these containers is a script that writes down what it is asked, answers
+# --version from fake/version when that is there, and is the image's own claude for the rest. When the agent's own claude starts, it keeps a copy of the senders'
+# file as it is at that moment. The image's version and the plugin's are files of this test's, mounted over the image's.
+fake="$(mktemp -d)"
+chmod 0777 "$fake"
+real="$(docker run --rm --entrypoint readlink "$IMAGE" -f /usr/local/bin/claude)"
+cat >"$fake/claude" <<FAKE
+#!/bin/sh
+printf '%s\\n' "claude \$*" | head -n 1 | cut -c1-60 >>/fake/calls
+case "\$1" in
+    --version) [ ! -s /fake/version ] || { cat /fake/version; exit 0; } ;;
+    plugin) ;;
+    *) cp /data/.gp/allowlist.json /fake/senders-at-launch 2>/dev/null && chmod 0644 /fake/senders-at-launch; echo yes >/fake/launched ;;
+esac
+exec $real "\$@"
+FAKE
+chmod 0755 "$fake/claude"
+echo 1.0.0-test >"$fake/image-version"
+docker run --rm --entrypoint cat "$IMAGE" /opt/ghost-protocol/.claude-plugin/plugin.json >"$fake/plugin.json"
+chmod 0644 "$fake/image-version" "$fake/plugin.json"
+# The script first on PATH, and named as the claude start runs. (A mount at /usr/local/bin/claude would land on the program that link points to.)
+with_fake=(-e "PATH=/fake:$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" | sed -n 's/^PATH=//p')" -e GP_CLAUDE=/fake/claude)
+volume again
+again="$run_id-again"
+containers+=("$again")
+# starts <what docker run is given besides>: a new container on the volume, until claude is launched; its log is $out, what its claude was asked is in fake/calls.
+starts() {
+    docker rm -f "$again" >/dev/null 2>&1 || true
+    rm -f "$fake/launched"; : >"$fake/calls"; chmod 0666 "$fake/calls"
+    docker run -d --name "$again" -v "$v:/data" -v "$fake:/fake" "${with_fake[@]}" -v "$fake/image-version:/etc/gp-image-version:ro" \
+        -v "$fake/plugin.json:/opt/ghost-protocol/.claude-plugin/plugin.json:ro" "$@" "$IMAGE" >/dev/null
+    for _ in $(seq 1 300); do docker logs "$again" 2>&1 | grep -q 'timing in ms' && [ -s "$fake/launched" ] && break; docker inspect -f "{{.State.Running}}" "$again" | grep -q true || break; sleep 0.2; done
+    out="$(docker logs "$again" 2>&1)"
+}
+asked_plugin() { grep -q '^claude plugin ' "$fake/calls"; }
+not_asked_plugin() { ! asked_plugin; }
+# timed <step> ...: one line of the log has each step with its milliseconds and the total, and nothing but names and numbers.
+timed() {
+    local line s
+    line="$(grep 'timing in ms' <<<"$out")"
+    [ "$(wc -l <<<"$line")" = 1 ] && grep -Eqx 'start: timing in ms:( [a-z-]+(\.[a-z-]+)?=[0-9]+)+ total=[0-9]+' <<<"$line" || return 1
+    for s in "$@"; do grep -q " $s=[0-9]" <<<"$line" || return 1; done
+}
+own=(claude-version hosted setup setup.load setup.layout plugins sign-in notes settings checks launch)
+starts -e GP_RELAY_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" -e BUZZ_RELAY_URL=ws://127.0.0.1:9 \
+    -e BUZZ_ALLOWED_PUBKEYS="$(printf '%064d' 0 | tr 0 a)" -e CLAUDE_CODE_OAUTH_TOKEN=not-a-real-token
+check "a first start puts the plugin in place" asked_plugin
+check "a first start says how long each step took, in names and numbers alone" timed "${own[@]}"
+starts
+check "a second start on the volume runs no claude plugin command" not_asked_plugin
+check "a second start says how long each step took, in names and numbers alone" timed "${own[@]}"
+check "and it launches claude with the plugin" grep -q 'ok       plugin ghost-protocol@ghost-protocol enabled' <<<"$out"
+echo 1.0.1-test >"$fake/image-version"
+starts
+check "another image: the plugin commands run again" asked_plugin
+starts
+check "and not at the start after it" not_asked_plugin
+jq '.version = "99.0.0"' "$fake/plugin.json" >"$fake/plugin.new" && cat "$fake/plugin.new" >"$fake/plugin.json"
+starts
+check "another version of the plugin: the plugin commands run again" asked_plugin
+check "and the plugin installed is that version" docker exec "$again" jq -e '.plugins["ghost-protocol@ghost-protocol"][0].version == "99.0.0"' /data/.claude/plugins/installed_plugins.json
+starts
+check "and they do not run at the start after it" not_asked_plugin
+echo '99.1.0 (Claude Code)' >"$fake/version"; chmod 0644 "$fake/version"
+starts
+check "another Claude Code: the plugin commands run again" asked_plugin
+starts
+check "and not at the start after that" not_asked_plugin
+# Cut off before claude is launched: with no sign-in the start waits, and there it is killed.
+docker exec "$again" mv /data/.gp/claude-token /data/token.kept
+docker rm -f "$again" >/dev/null
+docker run -d --name "$again" -v "$v:/data" -v "$fake:/fake" "${with_fake[@]}" -v "$fake/image-version:/etc/gp-image-version:ro" \
+    -v "$fake/plugin.json:/opt/ghost-protocol/.claude-plugin/plugin.json:ro" "$IMAGE" >/dev/null
+for _ in $(seq 1 150); do docker exec "$again" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 0.2; done
+docker exec "$again" mv /data/token.kept /data/.gp/claude-token.later
+docker kill -s KILL "$again" >/dev/null
+run_in "$v" mv /data/.gp/claude-token.later /data/.gp/claude-token
+starts
+check "a start that was cut off: the plugin commands run again" asked_plugin
+docker exec -u node "$again" sh -c 'echo "{\"version\":2,\"plugins\":{}}" >/data/.claude/plugins/installed_plugins.json'
+starts
+check "a plugin that is not among Claude Code's installed ones is put back" asked_plugin
+check "and claude is launched with it" grep -q 'start: starting claude' <<<"$out"
+docker rm -f "$again" >/dev/null
+rm -f "$fake/version"
+
+# A hosted agent's second start: a sender the order service took off is off the list before claude is launched, and a config it refuses stops the start.
+# The order service is the tests' stand-in, in a container of its own whose network the agent's container shares.
+volume hosted-again
+order="$run_id-order"
+containers+=("$order")
+docker run -d --name "$order" --user node --entrypoint node -v "$fake:/fake" "$IMAGE" --input-type=module -e '
+import { writeFileSync } from "node:fs";
+const { fakeOrder } = await import("/opt/gp/test/fake-order.mjs");
+const s = await fakeOrder();
+s.senders = [s.ownerPubkey, "ab".repeat(32)];
+process.on("SIGUSR1", () => { s.senders = [s.ownerPubkey]; writeFileSync("/fake/order-said", "one sender"); });
+process.on("SIGUSR2", () => { s.configStatus = 403; writeFileSync("/fake/order-said", "refused"); });
+writeFileSync("/fake/origin", s.origin);
+setInterval(() => {}, 1000);' >/dev/null
+for _ in $(seq 1 50); do [ -s "$fake/origin" ] && break; sleep 0.2; done
+order_says() { rm -f "$fake/order-said"; docker kill -s "$1" "$order" >/dev/null; for _ in $(seq 1 50); do [ -s "$fake/order-said" ] && break; sleep 0.2; done; }
+starts --network "container:$order" -e GP_BOOT_TOKEN="$(printf 'a1%.0s' $(seq 16))" -e GP_ORDER_URL="$(cat "$fake/origin")" -e CLAUDE_CODE_OAUTH_TOKEN=not-a-real-token
+friend="$(printf 'ab%.0s' $(seq 32))"
+check "a hosted first start launches claude with the senders of its order service" grep -q "$friend" "$fake/senders-at-launch"
+check "a hosted start says how long its own steps took too" timed "${own[@]}" hosted.boot hosted.pull hosted.apply hosted.pack
+rm -f "$fake/senders-at-launch"
+order_says USR1
+starts --network "container:$order"
+# shellcheck disable=SC2016 # expands in sh
+check "a sender taken off is off the list before claude is launched" sh -c 'at="$(cat "$1/senders-at-launch")" && [ -n "$at" ] && ! printf "%s" "$at" | grep -q "$2"' - "$fake" "$friend"
+check "and that start ran no claude plugin command" not_asked_plugin
+# shellcheck disable=SC2016 # expands in sh
+check "the timing line of a hosted start has no address in it" sh -c '! printf "%s\n" "$1" | grep "timing in ms" | grep -q "http\|127"' - "$out"
+order_says USR2
+docker rm -f "$again" >/dev/null; : >"$fake/calls"
+docker run -d --name "$again" --network "container:$order" -v "$v:/data" -v "$fake:/fake" "${with_fake[@]}" "$IMAGE" >/dev/null
+for _ in $(seq 1 150); do docker exec "$again" grep -q '^error ' /data/.gp/agent-state 2>/dev/null && break; sleep 0.2; done
+# shellcheck disable=SC2016 # expands in sh
+check "a config the order service refuses stops the start, as before" sh -c 'docker logs "$1" 2>&1 | grep -q "hosted: config-failed" && ! docker logs "$1" 2>&1 | grep -q "starting claude"' - "$again"
+docker rm -f "$again" "$order" >/dev/null
 
 # With no Claude sign-in the agent waits, and says so.
 volume c

@@ -24,6 +24,21 @@ docker run -d --name gp-agent -v gp-agent-data:/data \
 
 The token is read from the environment, sent once and never written. The key is in the agent's volume and nowhere else: not in an env file, a log, the image or a command's output. A boot that fails after the token was spent has no second answer: its order must be ended and made again.
 
+## How long a start takes
+
+Every start, of a hosted agent and of any other, says in one line of its log how long each of its steps took, just before it launches Claude Code:
+
+```
+start: timing in ms: claude-version=9 boot-file=0 hosted=283 hosted.load=85 hosted.pull=133 hosted.apply=24 hosted.pack=0 setup=276 setup.load=98 ... launch=53 total=1204
+```
+
+- A name with a dot is a part of the step before the dot (`hosted.pull` is the pull of the config, inside `hosted`). `total` is the time from the start's beginning to the launch. The line is names and numbers: no key, token or address.
+- **A start on a volume that has started before does not run the four `claude plugin` commands.** They run again after another image, another version of the plugin or another Claude Code (`/data/.gp/plugin-ready` holds the three), when Claude Code's own records do not have this plugin at this version, and after a start that ended before Claude Code was launched (`/data/.gp/start-unfinished` is there from a start's beginning until the launch).
+- Claude Code's version is asked once for each installed version, and kept in `/data/.local/state/ghost-protocol/agent/claude-version`. A version that cannot be read is never kept.
+- The helpers that run beside the agent (the release check, the brand, the profile, the waking gifs) begin a few seconds after the launch, or after two minutes when nothing was launched, so that they do not slow the start. On a volume's first start they begin at once. The two that take the owner's `/stop` and `/allow` always begin before the launch.
+- On a machine that has come up since the last start, Claude Code's program is read into memory beside the first steps, so that the launch does not wait for the disk.
+- Nothing that protects the owner is skipped or put behind the launch: the pull of the config with its senders, the setup with the managed settings and the rules, every check of `install/service/start`, and the wait for a Claude sign-in.
+
 ## The system prompt
 
 A box can be given its own persona: `GP_PERSONA_TEMPLATE` names a file (placed by whoever makes the box, so its wording is not this repository's) with `{{name}}` in it, which `gp` fills in with the agent's name at each start. The system prompt is that persona, then this image's workspace layout (`persona/workspace-layout.md`: where the agent's files go and what is on the machine), the owner's shared folders when there are any, the core memory (`persona/core-memory.md`: the home's `CLAUDE.md` is the owner's index, which the agent keeps current) and the Buzz rules (`persona/buzz-rules.md`), written to `GP_PERSONA` and passed by `start` as text. The `buzz-rules` hook finds the rules' sentence in that file and adds nothing. A box with no such persona keeps `persona/agent.md`, and the hook adds the rules.

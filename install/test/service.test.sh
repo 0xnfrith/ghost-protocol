@@ -1580,6 +1580,51 @@ setup; claude_says "2.1.314 (Claude Code)"
 run_start
 check "attended: claude's version is not asked for" sh -c "! grep -qx 'claude --version 1' '$T/state/calls'"
 
+#    A claude that is a program and no script is asked for its version once, and again only when it is another program. (The
+#    stand-in without its first line: still run by a shell, and no "#!" at its start.)
+asked_version() { grep -cx 'claude --version 1' "$T/state/calls" || true; }
+program() { sed 1d "$FIX/stubs/claude" >"$H/.local/bin/claude"; [ -z "${1:-}" ] || printf '%s\n' "$1" >>"$H/.local/bin/claude"; }
+kept_world() { unattended_world on; t_tool readlink; t_tool stat; program; KEPT="$STATE_DIR/claude-version"; }
+kept_world
+run_start --dry-run
+check "claude's version: a dry run keeps nothing" [ ! -e "$KEPT" ]
+: >"$T/state/calls"; run_start; run_start; run_start
+check "claude's version: asked once for three starts" [ "$(asked_version)" = 1 ]
+check "claude's version: the kept answer decides as the asked one does (the key, no hook)" \
+    sh -c "[ '$(json_at "$T/state/tmux.settings" permissions denyInsteadOfPrompting)' = true ] && ! grep -q 'GP_UNATTENDED' '$T/state/tmux.pane-env'"
+: >"$T/state/calls"; claude_says "2.1.314 (Claude Code)"; program "# another claude"
+run_start
+check "claude's version: another program at that path is asked, and its answer decides (the hook)" \
+    sh -c "[ '$(asked_version)' = 1 ] && grep -qx 'GP_UNATTENDED=1' '$T/state/tmux.pane-env'"
+: >"$T/state/calls"; claude_says ""; program "# a third"
+run_start; run_start
+check "claude's version: one that cannot be read is not kept, and fails safe each time (the hook)" \
+    sh -c "[ '$(asked_version)' = 2 ] && grep -qx 'GP_UNATTENDED=1' '$T/state/tmux.pane-env'"
+for v in "" "nonsense" "$(printf '1 2 /elsewhere\n2.1.999 (Claude Code)')"; do
+    kept_world; mkdir -p "$STATE_DIR"; printf '%s\n' "$v" >"$STATE_DIR/claude-version"
+    run_start
+    check "claude's version: a kept file that says '$(printf %s "$v" | head -n 1)' is not believed" [ "$(asked_version)" = 1 ]
+done
+unattended_world on; t_tool readlink; t_tool stat; run_start; run_start
+check "claude's version: a claude that is a script is asked at each start" [ "$(asked_version)" = 2 ]
+
+# 21d. The timing line, and the mark of a start under way that a caller gives (the image's entrypoint).
+setup; run_start
+check "timing: one line, start's own steps and the total, just numbers" sh -c "[ \"\$(grep -c 'timing in ms' '$OUT')\" = 1 ] && grep -Eqx 'start: timing in ms: settings=[0-9]+ checks=[0-9]+ launch=[0-9]+ total=[0-9]+' '$OUT'"
+setup; : >"$T/mark"
+start_env GP_START_STEPS="hosted=12 hosted.pull=9" GP_START_BEGAN=1000000000000 GP_START_MARK="$T/mark" "$START" --root \~/work --name inst >"$OUT" 2>&1
+check "timing: the caller's steps come first, and the total counts from its beginning" sh -c "grep -Eqx 'start: timing in ms: hosted=12 hosted.pull=9 settings=[0-9]+ checks=[0-9]+ launch=[0-9]+ total=[0-9]{12,}' '$OUT'"
+check "the caller's mark is gone once claude is launched" [ ! -e "$T/mark" ]
+setup
+start_env GP_START_STEPS="key=nsec1abc" GP_START_BEGAN=1000000000000 "$START" --root \~/work --name inst >"$OUT" 2>&1
+check "timing: anything but names and numbers from the caller is left out" sh -c "grep -Eqx 'start: timing in ms: settings=.*' '$OUT' && ! grep -q nsec '$OUT'"
+setup; trust false; : >"$T/mark"
+start_env GP_START_MARK="$T/mark" "$START" --root \~/work --name inst >"$OUT" 2>&1; RC=$?
+check "a start that is refused leaves the caller's mark, and says no timing" sh -c "[ $RC = 1 ] && [ -e '$T/mark' ] && ! grep -q 'timing in ms' '$OUT'"
+setup; : >"$T/mark"; : >"$T/state/tmux.fail"
+start_env GP_START_MARK="$T/mark" "$START" --root \~/work --name inst >"$OUT" 2>&1
+check "so does one whose tmux fails" [ -e "$T/mark" ]
+
 # 22. --test in unattended mode: the copy carries the three settings, the mode is
 #     passed, and GP_INSTANCE_NAME never is.
 test_world

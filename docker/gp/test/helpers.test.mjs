@@ -21,7 +21,7 @@ async function until(what, f, ms = 15_000) {
 }
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-function box({ hosted = true } = {}) {
+function box({ hosted = true, before = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "entrypoint-"));
   const p = (...x) => join(dir, ...x);
   for (const d of ["bin", "gp", "data", "root/install/service"]) mkdirSync(p(d), { recursive: true });
@@ -40,6 +40,7 @@ exit 0
   put(p("bin", "tmux"), "#!/bin/bash\nexit 0\n");
   put(p("root", "install/service/start"), `#!/bin/bash\necho "$$ agent" >>"${p("log")}"\nexec sleep 600\n`);
   if (hosted) writeFileSync(p("gp", "hosted.json"), "{}");
+  if (before) writeFileSync(p("gp", "plugin-ready"), "an earlier start\n");
   const text = readFileSync(ENTRYPOINT, "utf8")
     .replace("GPDIR=/data/.gp", `GPDIR=${p("gp")}`)
     .replace("ROOT=/data/work", `ROOT=${p("data")}`)
@@ -76,6 +77,23 @@ test("each helper of a hosted agent that is killed comes back, and the agent kee
     for (const what of ["update watch", "stop watch", "guard watch", "brand watch", "profile publish --retry", "hosted gifs"]) await comesBack(b, what);
     assert.deepEqual(b.pids("agent"), [agent]);
     assert.ok(alive(agent));
+  } finally {
+    await b.end();
+  }
+});
+
+test("on a volume that has started before, the helpers begin once claude is launched; the pulse and the owner's stop and allow do not wait", async () => {
+  const b = box({ before: true });
+  const helpers = ["update watch", "brand watch", "profile publish --retry", "hosted gifs"];
+  try {
+    b.signIn();
+    await until("the agent is up", () => b.pids("agent").at(-1), 40_000);
+    for (const h of ["hosted pulse", "stop watch", "guard watch"]) await until(h, () => b.pids(h).at(-1));
+    await wait(1000);
+    assert.deepEqual(helpers.filter((h) => b.pids(h).length), [], "none while the start is under way");
+    // what install/service/start does when it has launched claude
+    rmSync(b.p("gp", "start-unfinished"));
+    for (const h of helpers) await until(h, () => b.pids(h).at(-1));
   } finally {
     await b.end();
   }

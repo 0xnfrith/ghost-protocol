@@ -18,10 +18,11 @@
 // with an env file instead, the older way, these seed the volume first:
 //   GP_RELAY_KEY (the agent's secret key), BUZZ_RELAY_URL, BUZZ_ALLOWED_PUBKEYS
 //   (its first key is the owner, the others go in the allowlist file), BUZZ_AUTH_TAG, CLAUDE_CODE_OAUTH_TOKEN, GP_NAME.
-// Prints one line, "ok", or "error <reason>", and never a secret.
+// Prints one line, "ok", or "error <reason>", and never a secret. With GP_SETUP_STEPS=1 (the entrypoint) a line before it says how long its parts took: "steps load=80 files=9 ...".
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
+import { stepTimes } from "./steps.mjs";
 import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { DATA, L, NAME, ROOT, PLUGIN_ID } from "./layout.mjs";
@@ -39,6 +40,8 @@ export { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 // The managed baseline this run staged, which the run waits for after setup (managed.mjs), and the client drop-in it staged, if any.
 let staged = null;
 let stagedClient = null;
+// How long this run's parts took (steps.mjs).
+const times = stepTimes();
 
 // A line for the container's log (stderr): stdout carries only the result.
 const note = (line) => process.stderr.write(`setup: ${line}\n`);
@@ -439,7 +442,9 @@ export function setup(env = process.env) {
   if (!existsSync(join(L.home, ".git"))) execFileSync("git", ["init", "-q", L.home]);
   writeFileAtomic(L.manifest, manifestText(), 0o644);
 
+  times.mark("files");
   const lay = layout({ skipDirs: managed });
+  times.mark("layout");
   for (const line of lay.log.split("\n")) if (line.trim()) note(`layout: ${line.trim()}`);
   if (lay.bad || lay.hook === "not" || lay.dirs === "not") note(`layout: not all of it is in place (folders ${lay.bad ? "in the way" : "ok"}, worktree hook ${lay.hook}, shared folders ${lay.dirs}); the start goes on`);
   // GHOST Protocol's rules files, and the one made from the owner's settings (rules.mjs): Claude Code loads them as user rules, outside the system prompt.
@@ -450,6 +455,7 @@ export function setup(env = process.env) {
   const md = claudeMd(given ? CORE_MEMORY_MD : undefined);
   if (md === "kept") note(`${L.claudeMd} is not the copy GHOST Protocol wrote: kept as it is`);
   else if (md !== "current") note(`${L.claudeMd} ${md}`);
+  times.mark("rules");
   return "ok";
 }
 
@@ -528,15 +534,18 @@ export async function settleBaseline(st, env = process.env, wait = waitInstalled
 if (import.meta.url === `file://${process.argv[1]}`) {
   process.umask(0o077);
   let r;
+  times.mark("load");
   try {
     r = setup();
     // An update to this image's version is done once it starts (update.mjs).
     if (r === "ok") (await import("./update.mjs")).finish();
     if (r === "ok") await settleBaseline(staged);
     if (r === "ok") await settleClient(stagedClient);
+    times.mark("settle");
   } catch (err) {
     r = `error ${String(err?.message ?? err).split("\n")[0]}`;
   }
+  if (process.env.GP_SETUP_STEPS === "1") process.stdout.write(`steps ${times.text()}\n`);
   process.stdout.write(r + "\n");
   process.exitCode = r === "ok" ? 0 : 1;
 }

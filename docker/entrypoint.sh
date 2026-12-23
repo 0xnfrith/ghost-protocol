@@ -32,6 +32,19 @@ PLUGIN=ghost-protocol@ghost-protocol
 
 log() { printf '%s gp-entrypoint[%s]: %s\n' "$(date -u +%FT%TZ)" "$VERSION" "$*"; }
 state() { mkdir -p "$GPDIR" && printf '%s %s\n' "$1" "$(date -u +%FT%TZ)" >"$GPDIR/agent-state.tmp" && mv "$GPDIR/agent-state.tmp" "$GPDIR/agent-state"; }
+# How long each step of a start takes, for the one line install/service/start logs just before it launches claude (GP_START_STEPS, "<step>=<milliseconds> ..."; GP_START_BEGAN, when the
+# start began): step <name> [<its parts>] notes the time since the step before it. A part has its step's name and a dot before its own (hosted.pull) and is inside that step's time.
+# Names and numbers only, so the line can hold no key, token or address.
+now_ms() { NOW_MS=${EPOCHREALTIME//[!0-9]/}; NOW_MS=$((NOW_MS / 1000)); }
+steps_begin() { now_ms; GP_START_BEGAN=$NOW_MS; STEP_FROM=$NOW_MS; GP_START_STEPS=""; }
+step() {
+    local p
+    now_ms
+    GP_START_STEPS="$GP_START_STEPS${GP_START_STEPS:+ }$1=$((NOW_MS - STEP_FROM))"
+    STEP_FROM=$NOW_MS
+    for p in ${2:-}; do [[ $p =~ ^[a-z-]+=[0-9]+$ ]] && GP_START_STEPS="$GP_START_STEPS $1.$p"; done
+    return 0
+}
 # A helper that runs once and ends: killed by a signal (its exit is 128 or more, as when memory runs out), it is started again; any other end, good or bad, is its own.
 again() {
     local rc
@@ -65,8 +78,42 @@ case "${1:-agent}" in
 esac
 
 umask 077
-log "starting (claude $(claude --version 2>/dev/null | head -1))"
+steps_begin
+# Claude Code's version, asked once for each installed version (install/lib/claude-version.sh; install/service/start keeps the same file). Without that file it is
+# asked at each start.
+if [ -r "$GP_ROOT/install/lib/claude-version.sh" ]; then
+    # shellcheck source=install/lib/claude-version.sh
+    . "$GP_ROOT/install/lib/claude-version.sh"
+    claude_version=$(claude_version_line "$(command -v claude)" "/data/.local/state/ghost-protocol/$NAME/claude-version") || claude_version=""
+else
+    claude_version=$(claude --version 2>/dev/null | head -1) || claude_version=""
+fi
+log "starting (claude $claude_version)"
 state starting
+step claude-version
+# There from here until claude is launched (install/service/start takes it away): one that is there now says that the last start did not get that far.
+START_MARK=$GPDIR/start-unfinished
+last_unfinished=0
+[ ! -e "$START_MARK" ] || last_unfinished=1
+: >"$START_MARK"
+# On a machine that has come up since the last start, as after a sleep (another boot id; the uptime of a resumed machine says nothing), nothing is in memory yet, and reading Claude Code's program in is the longest wait of a start. It is read
+# beside the steps below, which do not need it, so that the launch finds it there.
+boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || boot_id=""
+if [ "$boot_id" != "$(cat "$GPDIR/boot-id" 2>/dev/null)" ]; then
+    printf '%s\n' "$boot_id" >"$GPDIR/boot-id"
+    ( cat "$(readlink -f "$(command -v claude)")" "$GP_ROOT"/install/lib/*.sh "$GP_ROOT/install/service/start" /opt/gp/*.mjs >/dev/null 2>&1 || true ) &
+fi
+# after_launch: waits until claude is launched and has had a few seconds to come up, at most two minutes. The helpers that run beside the agent and that nothing of
+# its start waits for begin with it, so that they do not take the processor from the start. The two that carry the owner's word (gp stop watch, gp guard watch) are not among
+# them: a stop or an allow sent while the machine slept is taken as soon as it ever was. On a volume that never started before, nothing is held back.
+started_before=0
+[ ! -e "$GPDIR/plugin-ready" ] || started_before=1
+after_launch() {
+    local _
+    [ "$started_before" = 1 ] || return 0
+    for _ in $(seq 1 240); do [ -e "$START_MARK" ] || break; sleep 0.5; done
+    sleep 3
+}
 # A container an order service made (docker/gp/hosted.mjs) starts with GP_BOOT_TOKEN and GP_ORDER_URL and nothing else. The first start spends the token and keeps the
 # agent's key in the volume; every start pulls the config and the skills pack. With neither set and no earlier boot it prints GP_HOSTED=none and changes nothing.
 # An order service that puts its two values in a file (GP_BOOT_FILE) may start the container before the file is there, or while it is still empty: wait for it, on a volume
@@ -75,6 +122,7 @@ while [ -n "${GP_BOOT_FILE:-}" ] && [ ! -e "$GPDIR/hosted.json" ] && [ ! -e "$GP
     state waiting-for-boot
     sleep 3
 done
+step boot-file
 if ! h=$(gp hosted start); then
     state error
     log "hosted: $(printf '%s\n' "$h" | sed -n 's/^GP_ERROR=//p' | head -1): $(printf '%s\n' "$h" | sed -n 's/^GP_ERROR_MESSAGE=//p' | head -1)"
@@ -83,6 +131,7 @@ if ! h=$(gp hosted start); then
     exit 2
 fi
 unset GP_BOOT_TOKEN GP_ORDER_URL # hosted.json keeps the address
+step hosted "$(printf '%s\n' "$h" | sed -n 's/^GP_STEPS=//p' | head -1)"
 hosted=0
 [ -e "$GPDIR/hosted.json" ] && hosted=1
 
@@ -94,9 +143,12 @@ if [ "$hosted" = 1 ]; then
 fi
 # A hosted agent's waking gifs, put once on its own relay (gp hosted gifs): in the background, so neither their upload nor its failure holds up or stops the start.
 if [ "$hosted" = 1 ]; then
-    ( again gp hosted gifs 2>/dev/null | sed -n 's/^GP_GIFS=/waking gifs: /p' >&2 || true ) &
+    ( after_launch; again gp hosted gifs 2>/dev/null | sed -n 's/^GP_GIFS=/waking gifs: /p' >&2 || true ) &
 fi
-r=$(node /opt/gp/setup.mjs) || true
+# With GP_SETUP_STEPS=1 the setup prints a line of its parts' times before its result.
+r=$(GP_SETUP_STEPS=1 node /opt/gp/setup.mjs) || true
+setup_steps=$(printf '%s\n' "$r" | sed -n 's/^steps //p' | head -1)
+r=$(printf '%s\n' "$r" | sed '/^steps /d')
 if [ "$r" != ok ]; then
     state "error"
     log "setup: $r"
@@ -105,6 +157,7 @@ if [ "$r" != ok ]; then
     exit 2
 fi
 unset GP_RELAY_KEY
+step setup "$setup_steps"
 
 # The agent's own Buzz profile, its name from init (docker/gp/profile.mjs):
 # sent once the relay takes it, again only after a new name. It runs from
@@ -119,7 +172,7 @@ if [ "$bridged" = 1 ]; then
     export GP_BRIDGE_SOCKET
     sleep infinity &
 else
-    again gp profile publish --retry 2>>"$GPDIR/profile.log" >/dev/null &
+    ( after_launch; again gp profile publish --retry 2>>"$GPDIR/profile.log" >/dev/null ) &
 fi
 profile_pid=$!
 
@@ -134,21 +187,43 @@ profile_pid=$!
 # with that sign-in hidden: the variables that name it unset, and the
 # configuration directory an empty one (it holds profiles; the plugins are in
 # ~/.claude, which they still see).
-plugin_dir=$(mktemp -d)
+#
+# They start Claude Code four times, and they change something only after a first start, another image, another version of the plugin or another Claude Code. So
+# what they last ended for is kept (plugin-ready), and a start that finds the same, with the plugin and its marketplace still where Claude Code has them and the
+# start before it finished, does not run them. In any doubt they run, as they do when Claude Code's version cannot be read.
 plugin_cmd() {
     env -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_IDENTITY_TOKEN_FILE \
         -u ANTHROPIC_IDENTITY_TOKEN -u ANTHROPIC_PROFILE ANTHROPIC_CONFIG_DIR="$plugin_dir" claude plugin "$@"
 }
-if ! plugin_cmd marketplace list 2>/dev/null | grep -q ghost-protocol; then
-    plugin_cmd marketplace add "$GP_ROOT" >/dev/null
+plugin_ready=$GPDIR/plugin-ready
+plugin_version=$(jq -r '.version // empty' "$GP_ROOT/.claude-plugin/plugin.json" 2>/dev/null) || plugin_version=""
+plugin_want="$VERSION|$plugin_version|$claude_version"
+plugin_is_ready() {
+    local at plugins=/data/.claude/plugins
+    [ "$last_unfinished" = 0 ] && [ -n "$plugin_version" ] && [ -n "$claude_version" ] || return 1
+    [ -f "$plugin_ready" ] && [ "$(cat "$plugin_ready")" = "$plugin_want" ] || return 1
+    # Claude Code's own records: this version is the one installed, and its marketplace is this checkout.
+    # shellcheck disable=SC2016 # jq's own variables
+    at=$(jq -rn --arg p "$PLUGIN" --arg v "$plugin_version" --arg r "$GP_ROOT" --slurpfile i "$plugins/installed_plugins.json" --slurpfile m "$plugins/known_marketplaces.json" \
+        '$i[0].plugins[$p][0] | select(.version == $v and $m[0]["ghost-protocol"].source.path == $r) | .installPath' 2>/dev/null) || return 1
+    [ -n "$at" ] && [ -e "$at/.claude-plugin/plugin.json" ]
+}
+if ! plugin_is_ready; then
+    rm -f "$plugin_ready"
+    plugin_dir=$(mktemp -d)
+    if ! plugin_cmd marketplace list 2>/dev/null | grep -q ghost-protocol; then
+        plugin_cmd marketplace add "$GP_ROOT" >/dev/null
+    fi
+    if plugin_cmd list 2>/dev/null | grep -q "$PLUGIN"; then
+        plugin_cmd marketplace update ghost-protocol >/dev/null 2>&1 || true
+        plugin_cmd update "$PLUGIN" >/dev/null 2>&1 || true
+    else
+        plugin_cmd install "$PLUGIN" >/dev/null
+    fi
+    rm -rf "$plugin_dir"
+    printf '%s\n' "$plugin_want" >"$plugin_ready.tmp" && mv "$plugin_ready.tmp" "$plugin_ready"
 fi
-if plugin_cmd list 2>/dev/null | grep -q "$PLUGIN"; then
-    plugin_cmd marketplace update ghost-protocol >/dev/null 2>&1 || true
-    plugin_cmd update "$PLUGIN" >/dev/null 2>&1 || true
-else
-    plugin_cmd install "$PLUGIN" >/dev/null
-fi
-rm -rf "$plugin_dir"
+step plugins
 
 # A Claude sign-in: a setup token (gp claude token), Claude Code's own
 # sign-in (gp claude login), or a workload identity federation sign-in. Until
@@ -205,9 +280,11 @@ if ! signed_in; then
     fi
 fi
 
+step sign-in
+
 # The release check and the agent's notes (docker/gp/watch.mjs): a newer
 # version to ask the operator about, and the confirm after an update.
-( while :; do gp update watch 2>>"$GPDIR/update-watch.log" >/dev/null || true; sleep 5; done ) &
+( after_launch; while :; do gp update watch 2>>"$GPDIR/update-watch.log" >/dev/null || true; sleep 5; done ) &
 watch_pid=$!
 
 # A hosted agent pulls its config again every few minutes (new senders, a new pack) and tells its order service how it is: error after a failed pull, online after a good one.
@@ -237,7 +314,7 @@ fi
 # while the agent is not working (gp brand watch, docker/gp/brand.mjs). With no brand repository chosen yet it does nothing.
 brand_pid=""
 if [ "$hosted" = 1 ]; then
-    ( while :; do gp brand watch >/dev/null 2>>"$GPDIR/brand.log" || true; sleep 5; done ) &
+    ( after_launch; while :; do gp brand watch >/dev/null 2>>"$GPDIR/brand.log" || true; sleep 5; done ) &
     brand_pid=$!
 fi
 
@@ -283,7 +360,8 @@ while [ "$stopping" = 0 ]; do
     fi
     [ "$hosted" = 0 ] || gp hosted report online >/dev/null 2>&1 &
     began=$(date +%s)
-    "$GP_ROOT/install/service/start" --root "$ROOT" --name "$NAME" &
+    step notes
+    GP_START_STEPS="$GP_START_STEPS" GP_START_BEGAN="$GP_START_BEGAN" GP_START_MARK="$START_MARK" "$GP_ROOT/install/service/start" --root "$ROOT" --name "$NAME" &
     pid=$!
     rc=0
     wait "$pid" || rc=$?
@@ -294,10 +372,12 @@ while [ "$stopping" = 0 ]; do
     if [ $(($(date +%s) - began)) -lt 60 ]; then quick=$((quick + 1)); else quick=0; fi
     if [ "$quick" -ge 3 ]; then
         state error
+        : >"$START_MARK" # the next start takes nothing for granted
         log "start ended quickly three times in a row (last exit $rc); giving up, so the container restarts"
         exit 1
     fi
     log "start ended (exit $rc); starting it again"
+    steps_begin
     state starting
     sleep 2
 done

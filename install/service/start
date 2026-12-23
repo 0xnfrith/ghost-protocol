@@ -387,8 +387,25 @@ GP_DIR="$(CDPATH='' cd -- "$SELF_DIR/../.." && pwd -P)"
 . "$GP_DIR/install/lib/common.sh"
 # shellcheck source=../lib/instance.sh
 . "$GP_DIR/install/lib/instance.sh"
+# shellcheck source=../lib/claude-version.sh
+. "$GP_DIR/install/lib/claude-version.sh"
 
 log() { printf 'start: %s\n' "$*"; }
+# How long each step took, for the one line that launch logs: the steps a caller had before this script (the image's entrypoint: GP_START_STEPS,
+# "<step>=<milliseconds> ...", and GP_START_BEGAN, when it began), then this script's own. They are read here and go no further, so claude's environment has none
+# of it, and only a list of names and numbers is taken. Without bash 5's clock (macOS's own bash) the times are whole seconds.
+now_ms() {
+    if [ -n "${EPOCHREALTIME:-}" ]; then NOW_MS="${EPOCHREALTIME//[!0-9]/}"; NOW_MS=$(( NOW_MS / 1000 ))
+    else NOW_MS=$(( $(date +%s) * 1000 )); fi
+}
+now_ms
+STEPS="" STEPS_BEGAN="$NOW_MS" STEP_FROM="$NOW_MS"
+re_steps='^[a-z.-]+=[0-9]+( [a-z.-]+=[0-9]+)*$' re_ms='^[0-9]{13}$'
+if [[ ${GP_START_STEPS:-} =~ $re_steps ]] && [[ ${GP_START_BEGAN:-} =~ $re_ms ]]; then STEPS="$GP_START_STEPS" STEPS_BEGAN="$GP_START_BEGAN"; fi
+# A file the caller made when its start began, and that goes once claude is launched (GP_START_MARK): one still there says that a start did not get that far.
+START_MARK="${GP_START_MARK:-}"
+unset GP_START_STEPS GP_START_BEGAN GP_START_MARK
+step() { now_ms; STEPS="$STEPS${STEPS:+ }$1=$(( NOW_MS - STEP_FROM ))"; STEP_FROM="$NOW_MS"; }
 usage_error() { echo "start: $*" >&2; echo "Try: install/service/start --help" >&2; exit 2; }
 # The comment block at the top of this file, without its leading "# ".
 help_text() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$SELF"; }
@@ -483,6 +500,9 @@ fi
 #   get <file> <key>...                    the value at that path (a string as
 #                                          it is, anything else as JSON); exit 1
 #                                          when the file or a key is missing
+#   option <plugin id> <option> <file>...  the plugin's option as the first of the
+#                                          files that sets it to something has it;
+#                                          nothing when none does
 #   mcp-denied <server> <file>...          exit 0 when any of the files that
 #                                          exists lists the server in
 #                                          deniedMcpServers ({"serverName": ...})
@@ -593,6 +613,17 @@ try:
                 sys.exit(1)
             v = v[k]
         print(v if isinstance(v, str) else json.dumps(v))
+    elif cmd == "option":
+        # The first of the files that sets it to something. One that cannot be read, or does not set it, is passed over.
+        for path in args[2:]:
+            try:
+                v = load(path)["pluginConfigs"][args[0]]["options"][args[1]]
+            except (OSError, ValueError, KeyError, TypeError, IndexError):
+                continue
+            v = (v if isinstance(v, str) else json.dumps(v)).rstrip("\n")
+            if v:
+                print(v)
+                break
     elif cmd == "managed-ok":
         load(args[0])
     elif cmd == "mcp-denied":
@@ -787,14 +818,14 @@ except SystemExit:
 except Exception:
     sys.exit(1)
 '
-claude_json() { python3 -I -B -c "$PY_JSON" "$@"; }
+claude_json() { python3 -I -SB -c "$PY_JSON" "$@"; }
 
 # The installed claude's version as major.minor.patch (claude --version says "2.1.319 (Claude Code)"); empty, and a failing status, when it cannot be read.
+# claude is asked once for each installed version, and the answer is kept in the state folder (install/lib/claude-version.sh).
 claude_version() {
     local out
-    [ -x "$CLAUDE_BIN" ] || return 1
-    if command -v timeout >/dev/null 2>&1; then out="$(timeout 20 "$CLAUDE_BIN" --version 2>/dev/null </dev/null | head -n 1)" || return 1
-    else out="$("$CLAUDE_BIN" --version 2>/dev/null </dev/null | head -n 1)" || return 1; fi
+    [ "$MODE" != run ] || mkdir -p "$STATE"   # the answer is kept from the first start on; a dry run writes nothing
+    out="$(claude_version_line "$CLAUDE_BIN" "$STATE/claude-version")" || return 1
     out="$(printf '%s\n' "$out" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\( .*\)\{0,1\}$/\1/p')"
     [ -n "$out" ] || return 1
     printf '%s' "$out"
@@ -1067,13 +1098,11 @@ perm_mode_ok() { case "$1" in acceptEdits | auto | dontAsk | manual | plan) retu
 # has the box's own), else the settings file, else the user's settings: the
 # first that sets it to something. Nothing when none does.
 buzz_option() {   # option
-    local f v
+    local f files=()
     for f in "$MANAGED" "$SETTINGS" "$HOME/.claude/settings.json"; do
-        settings_present "$f" || continue
-        if v="$(claude_json get "$f" pluginConfigs "$GP_PLUGIN_ID" options "$1")" && [ -n "$v" ]; then
-            printf '%s' "$v"; return
-        fi
+        if settings_present "$f"; then files+=("$f"); fi
     done
+    [ "${#files[@]}" = 0 ] || claude_json option "$GP_PLUGIN_ID" "$1" "${files[@]}"
 }
 # Where the buzz MCP server looks for buzz-mcp: the plugin's buzz_mcp_path
 # option, else the build script's cache (as adapters/buzz/src/launch.mjs).
@@ -1184,7 +1213,7 @@ EOF
 }
 
 preflight() {
-    local py=1 from="" src="unattended mode" n rc
+    local py=1 from="" src="unattended mode" n rc mcp
     echo "start: checks for instance $NAME"
     check "claude at $CLAUDE_BIN" test -x "$CLAUDE_BIN"
     if [ -d "${MANAGED%/*}/managed-settings.d" ] && settings_present "$MANAGED"; then
@@ -1214,7 +1243,8 @@ preflight() {
             check "the key service's channel socket $KEY_SOCKET/channel.sock" test -S "$KEY_SOCKET/channel.sock"
             check "the key service's buzz-mcp socket $KEY_SOCKET/buzz-mcp.sock" test -S "$KEY_SOCKET/buzz-mcp.sock"
         else
-            check "buzz-mcp built ($(buzz_mcp_file))" test -s "$(buzz_mcp_file)"
+            mcp="$(buzz_mcp_file)"
+            check "buzz-mcp built ($mcp)" test -s "$mcp"
         fi
         preflight_channels
         if trusted >/dev/null 2>&1; then echo "  ok       $HOME_DIR trusted in ~/.claude.json"
@@ -1580,7 +1610,9 @@ fi
 
 # ---------------------------------------------------------------- start
 
+step settings
 preflight
+step checks
 [ "$NOT_READY" = "0" ] || refuse starting
 export_credentials || exit 1
 export DISABLE_AUTOUPDATER=1
@@ -1620,6 +1652,8 @@ state_write() {   # file value
 CLAUDE_PANE="" CLAUDE_PID="" CLAUDE_START=""
 launch() {
     local how="${1:-server}" pane_env out n
+    # A launch after the first is a start of its own.
+    if [ -z "$STEPS" ]; then now_ms; STEPS_BEGAN="$NOW_MS" STEP_FROM="$NOW_MS"; fi
     build_command
     pane_env=()
     # A new window gets the session's environment, which tmux rewrites at each
@@ -1677,6 +1711,9 @@ launch() {
     else
         log "starting claude in a new window of tmux -L $SOCK session $SESSION ($SESSION_NOTE); its other windows stay"
     fi
+    step launch
+    log "timing in ms: $STEPS total=$(( NOW_MS - STEPS_BEGAN ))"
+    STEPS=""
     started="$(date +%s)"
     # tmux runs a command given as several words directly, with no shell: env
     # sets the two names for claude alone and execs it, so the pane's pid is
@@ -1695,6 +1732,7 @@ launch() {
         if [ "$how" = server ]; then log "tmux new-session failed"; else log "tmux new-window failed"; fi
         return 1
     fi
+    [ -z "$START_MARK" ] || rm -f -- "$START_MARK"
     # Claude Code runs its first hook well after this: it has its settings,
     # plugins and MCP servers to load first.
     out="$(printf '%s\n' "$out" | head -n 1)"

@@ -26,6 +26,7 @@ import { busyReasons, due } from "./pulse.mjs";
 import { keepQuestions, onboardingFrom } from "./onboarding.mjs";
 import { setZernioTools } from "./zernio.mjs";
 import { parseRecipient } from "./age.mjs";
+import { stepTimes } from "./steps.mjs";
 import { retireTrendTrackerTools, setTrendTrackerTools, setChromeTools } from "./mcpentry.mjs";
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -193,7 +194,7 @@ export async function refreshBaseline({ env = process.env, restart = null, busy 
 }
 
 /** One pull of the config, applied. */
-export async function sync({ fetchImpl = fetch, lookup } = {}) {
+export async function sync({ fetchImpl = fetch, lookup, steps = null } = {}) {
   const h = booted();
   if (!h || !existsSync(L.key)) throw new GpError("not-booted", "this volume was not booted from an order service");
   const secret = agentSecret();
@@ -203,8 +204,11 @@ export async function sync({ fetchImpl = fetch, lookup } = {}) {
   if (res.status !== 200 || res.body?.ok !== true) throw new GpError("config-failed", `the order service did not give the config (it answered ${res.status})`);
   const cfg = checkConfig(res.body.config, { owner: readJson(L.config).owner ?? null });
   if (cfg.agentPubkey !== h.agent_pubkey) throw bad("the agent's key is not this agent's");
+  steps?.mark("pull");
   await apply(cfg, { lookup });
+  steps?.mark("apply");
   const pack = cfg.pack ? await installPack(cfg.pack, h.order_url, { fetchImpl }) : "none";
+  steps?.mark("pack");
   return { pack };
 }
 
@@ -302,6 +306,9 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     out.kv("REPORTED", running ? await reportStatus("online", { fetchImpl, env }) : "none");
     return 0;
   }
+  // How long each part took: a line for the entrypoint's own (docker/entrypoint.sh).
+  const steps = stepTimes();
+  steps.mark("load");
   const before = booted();
   // The boot file (GP_BOOT_FILE) gives the two values where the environment does not, and only to a volume with nothing yet: a value in the environment is the explicit one, and
   // a volume that has a key, its own or the one a boot made, is not read. On a volume that was booted the file is a leftover, and goes.
@@ -331,11 +338,13 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     }
     if (fromFile) out.kv("BOOTFILE", wipeBootFile(bootFile));
     out.kv("HOSTED", "booted");
+    steps.mark("boot");
   }
   try {
-    const r = await sync({ fetchImpl, lookup });
+    const r = await sync({ fetchImpl, lookup, steps });
     out.kv("PACK", r.pack);
   } catch (err) {
+    steps.mark("pull-failed");
     // A volume that was booted has its config, senders and pack: an order service that does not answer must not stop it from starting. Any other refusal, a 401 included, still does.
     if (!before || !["order-unreachable", "pack-unreachable"].includes(err?.code)) throw err;
     out.log(`${err.message}: the agent starts with what it has`);
@@ -352,6 +361,8 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
       out.log(`the restore did not finish: ${err?.message ?? err}`);
       out.kv("RESTORE", "failed");
     }
+    steps.mark("restore");
   }
+  out.kv("STEPS", steps.text());
   return 0;
 }
