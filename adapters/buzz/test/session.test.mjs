@@ -309,7 +309,7 @@ test("served: the session that says it is the instance's own claude is online, a
   await waitFor(() => ofAgent(relay, 20002).length > 0, { what: "the dots" });
   await s.advise(true, "busy");
   await waitFor(() => frames(relay).some((f) => f.kind === "turn_started"), { what: "the start" });
-  assert.deepEqual(frames(relay).find((f) => f.kind === "turn_started").payload, { triggeringEventIds: [m.id], threadRootEventId: m.id });
+  assert.deepEqual(frames(relay).find((f) => f.kind === "turn_started").payload, { triggeringEventIds: [m.id] });
   await s.advise(true, "idle");
   await waitFor(() => frames(relay).at(-1)?.kind === "turn_completed", { what: "the end" });
   assert.ok(!relay.stats.events.some((e) => JSON.stringify(e).includes("zebra-canary")));

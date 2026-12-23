@@ -20,7 +20,7 @@
 #     `attachment` of type queued_command with origin.kind "channel" (a message
 #     absorbed mid-turn). Only the <channel ...> tag at the very start of the
 #     delivered text is read: channel_id, event_id, author, thread_id, dm,
-#     catch_up. Copies of a tag anywhere else (typed text, tool output, queue
+#     solo, catch_up. Copies of a tag anywhere else (typed text, tool output, queue
 #     entries, request blobs, subagents) are never deliveries.
 #   - The operator: the keys in buzz_operator_pubkeys, else buzz_trusted_pubkeys
 #     (hex or npub1, comma lists). No valid key: allow. Their display names
@@ -34,7 +34,8 @@
 #     after a space or the start and before a space, , ; . ! ? : ) ] } or the
 #     end), or replies in the message's thread (reply = the message, its thread
 #     root, or a message the thread context listed), or is anywhere in the
-#     operator's DM; a send with audience "agents" never counts; a send with no
+#     operator's DM, or, for a message in a Solo chat outside a thread, is in
+#     that chat with no reply; a send with audience "agents" never counts; a send with no
 #     channel counts only when its reply puts it in that thread;
 #   - a reaction on the message's exact event id: the Buzz MCP react tool (not
 #     off); also a Bash call of a reaction helper named in reply_guard_helpers

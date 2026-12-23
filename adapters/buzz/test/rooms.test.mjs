@@ -303,3 +303,44 @@ test("with a list, the one-to-one DMs with a trusted person are heard too, a new
   assert.equal(ch.received[0].meta.dm, "true");
   assert.match(logOf(env), /rooms: 2, of which 1 one-to-one DM\(s\) with a trusted person; joined /);
 });
+
+test("a message in a Solo chat arrives marked, in its threads too; a DM, another room and a chat whose label went do not", async () => {
+  const relay = await relayWith();
+  const [S, D, R] = [randomUUID(), randomUUID(), randomUUID()];
+  relay.metadata(S, { labels: ["buzz.solo"], visibility: "private", name: "" });
+  relay.metadata(D, { type: "dm", members: [agent.pubkey, partner.pubkey] });
+  relay.metadata(R);
+  for (const id of [S, D, R]) relay.roster(id, [agent.pubkey, partner.pubkey]);
+  const env = envFor("solo", "*");
+  const ch = await startChannel({ relayUrl: relay.url, key: agent, env });
+  await subscribedTo(relay, [S, D, R], "the three rooms");
+  const got = async (e) => {
+    relay.publish(e);
+    await waitFor(() => ch.received.some((r) => r.meta.event_id === e.id), { what: "the message" });
+    return ch.received.find((r) => r.meta.event_id === e.id).meta;
+  };
+  const top = mention(partner, S, "in the chat");
+  const meta = await got(top);
+  assert.equal(meta.solo, "true");
+  assert.equal(meta.thread_id, undefined);
+  const inThread = await got(message(partner.secret, { channel: S, mention: agent.pubkey, content: "in a thread", tags: [["e", top.id, "", "reply"]] }));
+  assert.deepEqual([inThread.solo, inThread.thread_id], ["true", top.id]);
+  const dm = await got(mention(partner, D, "in the DM"));
+  assert.deepEqual([dm.dm, dm.solo], ["true", undefined]);
+  assert.equal((await got(mention(partner, R, "in the room"))).solo, undefined);
+  relay.metadata(S); // made an ordinary channel: the next read of the rooms finds it
+  await pause(1000);
+  assert.equal((await got(mention(partner, S, "after"))).solo, undefined);
+});
+
+test("with a list of rooms, whose details are not read at the start, a Solo chat is marked too", async () => {
+  const relay = await relayWith();
+  const S = randomUUID();
+  relay.metadata(S, { labels: ["buzz.solo"] });
+  relay.roster(S, [agent.pubkey, partner.pubkey]);
+  const ch = await startChannel({ relayUrl: relay.url, key: agent, env: envFor("solo-list", S) });
+  await subscribedTo(relay, [S], "the listed room");
+  relay.publish(mention(partner, S, "hello"));
+  await waitFor(() => ch.received.length === 1, { what: "the message" });
+  assert.equal(ch.received[0].meta.solo, "true");
+});

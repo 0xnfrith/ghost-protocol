@@ -4,13 +4,17 @@
 //   kind 39002, the member roster: `d` = channel id, one `p` tag per member;
 //   kind 39000, the channel metadata: `d` = channel id, `name` = its name, `t` = its type
 //     (stream, forum, dm, workflow, system), an `archived` tag once it is
-//     archived, and for a DM one `p` tag per participant.
+//     archived, and for a DM one `p` tag per participant. A Solo chat (a person's
+//     chat with their agent, held at its top level) is a stream with one more
+//     `t` tag, `buzz.solo`.
 // Only events signed by the relay's own key (its NIP-11 `self`) are trusted,
 // so no member can widen the room set with a forged roster.
 import { verifyEvent } from "nostr-tools/pure";
 
 export const KIND_GROUP_METADATA = 39000;
 export const KIND_GROUP_MEMBERS = 39002;
+/** The label (a second `t` tag) that marks a Solo chat. */
+export const SOLO_LABEL = "buzz.solo";
 const HEX64 = /^[0-9a-f]{64}$/;
 const CHANNEL_ID = /^[0-9A-Za-z][0-9A-Za-z_-]{0,63}$/;
 
@@ -57,12 +61,15 @@ export function memberships(events, relayKey, member) {
   return ids;
 }
 
-/** Channel id -> { type, members, archived, public, name }, from relay-signed metadata (`name`: its `name` tag, or ""). */
+/** Channel id -> { type, solo, members, archived, public, name }, from relay-signed metadata (`name`: its `name` tag, or ""; `solo`: a stream labelled as a Solo chat). */
 export function channelInfo(events, relayKey) {
   const info = new Map();
   for (const [id, event] of latestByChannel(events, relayKey, KIND_GROUP_METADATA)) {
+    const labels = event.tags.filter((t) => Array.isArray(t) && t[0] === "t" && typeof t[1] === "string").map((t) => t[1]);
+    const type = labels.find((t) => t !== SOLO_LABEL) ?? "stream";
     info.set(id, {
-      type: first(event, "t") ?? "stream",
+      type,
+      solo: type === "stream" && labels.includes(SOLO_LABEL),
       name: first(event, "name") ?? "",
       members: people(event),
       archived: event.tags.some((t) => Array.isArray(t) && t[0] === "archived"),

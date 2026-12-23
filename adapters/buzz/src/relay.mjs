@@ -1128,16 +1128,23 @@ export class RelayListener {
    * not taken).
    */
   async channelName(channel) {
-    const known = this.info.get(channel)?.name;
-    if (known) return known;
+    return (await this.channelDetails(channel)).name;
+  }
+
+  /** A channel's `name`, as channelName says, and whether it is a Solo chat (`solo`; false when unknown), from the same metadata. */
+  async channelDetails(channel) {
+    const known = this.info.get(channel);
+    if (known?.name) return { name: known.name, solo: known.solo };
     const cached = this.channelNames.get(channel);
-    if (cached && Date.now() - cached.at < NAMES_TTL_MS) return cached.name;
-    if (!this.relayKey) return "";
+    if (cached && Date.now() - cached.at < NAMES_TTL_MS) return { name: cached.name, solo: known?.solo ?? cached.solo };
+    if (!this.relayKey) return { name: "", solo: known?.solo ?? false };
     const meta = await this.readSome([{ kinds: [KIND_GROUP_METADATA], "#d": [channel], limit: 5 }], "the channel's name");
-    const name = channelInfo(meta, this.relayKey).get(channel)?.name ?? "";
-    this.channelNames.set(channel, { name, at: Date.now() });
+    const read = channelInfo(meta, this.relayKey).get(channel);
+    const name = read?.name ?? "";
+    const solo = read?.solo ?? known?.solo ?? false;
+    this.channelNames.set(channel, { name, solo, at: Date.now() });
     while (this.channelNames.size > NAMES_CACHE_MAX) this.channelNames.delete(this.channelNames.keys().next().value);
-    return name;
+    return { name, solo };
   }
 
   /**
@@ -1231,7 +1238,8 @@ export class RelayListener {
     } else {
       overlay = overlaysFor([event], overlays, { channel }).get(event.id);
     }
-    return { context, overlay, names, channelName: await this.channelName(channel), files: await this.filesOf(event) };
+    const { name: channelName, solo } = await this.channelDetails(channel);
+    return { context, overlay, names, channelName, solo, files: await this.filesOf(event) };
   }
 
   /**
@@ -1323,6 +1331,7 @@ export class RelayListener {
               catchUp,
               channel,
               dm: this.info.get(channel)?.type === "dm",
+              solo: details.solo,
               context: details.context,
               workflowOwner: sender.owner,
               details,

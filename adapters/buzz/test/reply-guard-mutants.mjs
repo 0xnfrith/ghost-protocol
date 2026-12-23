@@ -17,6 +17,10 @@ const pySrc = readFileSync(PY, "utf8");
 
 // [name, [[exact text, replacement], ...]]. A name starting with "sh:" breaks the wrapper.
 const MUTANTS = [
+  ["a Solo chat not known", [['"solo": a.get("solo") == "true"', '"solo": False']]],
+  ["every channel a Solo chat", [['"solo": a.get("solo") == "true"', '"solo": True']]],
+  ["a Solo chat's thread answered in the chat", [['return m["solo"] and not m["thread_id"]', 'return m["solo"]']]],
+  ["a reply elsewhere answers in a Solo chat", [['in_chat(m) and not a["reply"])', "in_chat(m))"]]],
   ["sh: wrapper execs python3", [['python3 "$py" "$@"\nexit 0', 'exec python3 "$py" "$@"']]],
   ["sh: wrapper passes python's exit code", [['python3 "$py" "$@"\nexit 0', 'python3 "$py" "$@"']]],
   ["sh: the off switch is ignored", [["  off | false | no | 0) exit 0 ;;", "  never) exit 0 ;;"]]],

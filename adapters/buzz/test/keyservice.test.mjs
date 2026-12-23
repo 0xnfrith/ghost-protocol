@@ -1209,7 +1209,7 @@ test("end to end: the pipe tells the channel in the key service that it is the i
   const mine = (kind) => relay.stats.events.slice(eventsBefore).filter((x) => x.pubkey === agent.pubkey && x.kind === kind);
   const frames = () => mine(24200).map((x) => JSON.parse(decrypt(x.content, getConversationKey(owner.secret, agent.pubkey))));
   await waitFor(() => mine(20002).length > 0 && frames().some((f) => f.kind === "turn_started"), { what: "the dots and the turn's start" });
-  assert.deepEqual(frames().find((f) => f.kind === "turn_started").payload, { triggeringEventIds: [e.id], threadRootEventId: e.id });
+  assert.deepEqual(frames().find((f) => f.kind === "turn_started").payload, { triggeringEventIds: [e.id] });
   writeFileSync(join(inst, "turn"), "idle p-1\n");
   await waitFor(() => frames().at(-1)?.kind === "turn_completed", { what: "the turn's end" });
   assert.ok(!relay.stats.events.slice(eventsBefore).some((x) => JSON.stringify(x).includes("zebra-canary")), "no message text in anything the agent published");

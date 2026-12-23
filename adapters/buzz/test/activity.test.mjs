@@ -1,6 +1,6 @@
 // Presence, the working dots and the owner's telemetry in the real channel, against the fake relay: on by
 // default for the instance's own session, with the status line off; the dots in the thread of the message
-// that started the work; the turn's frames, which only the owner can read; no telemetry without an owner
+// that started the work, or in the conversation itself when it stands in none; the turn's frames, which only the owner can read; no telemetry without an owner
 // attestation; and nothing from a session that is not the instance's own, or with a setting off. The parts
 // alone are test/activity-unit.test.mjs.
 import assert from "node:assert/strict";
@@ -71,7 +71,7 @@ function room(relay) {
 const ofAgent = (relay, kind) => relay.stats.events.filter((e) => e.pubkey === agent.pubkey && e.kind === kind);
 const frames = (relay) => ofAgent(relay, 24200).map((e) => ({ event: e, frame: JSON.parse(decrypt(e.content, getConversationKey(owner.secret, agent.pubkey))) }));
 
-test("a mention: presence online, the dots in its thread at once, then the turn's frames to the owner, and an end", async () => {
+test("a mention: presence online, the dots in its channel at once, then the turn's frames to the owner, and an end", async () => {
   const relay = await relayWith();
   const C = room(relay);
   const a = await agentChannel(relay);
@@ -81,14 +81,14 @@ test("a mention: presence online, the dots in its thread at once, then the turn'
   const m = message(partner.secret, { channel: C, mention: agent.pubkey, content: "please look zebra-canary" });
   relay.publish(m);
   await waitFor(() => ofAgent(relay, 20002).length > 0, { what: "the dots" });
-  assert.deepEqual(ofAgent(relay, 20002)[0].tags, [["h", C], ["e", m.id, "", "reply"]]);
+  assert.deepEqual(ofAgent(relay, 20002)[0].tags, [["h", C]], "no thread: the message is in none");
   assert.equal(ofAgent(relay, 20002)[0].content, "");
   a.turn("busy");
   await waitFor(() => frames(relay).filter((f) => f.frame.kind === "turn_liveness").length >= 2, { what: "two liveness frames" });
   const [started] = frames(relay);
   assert.equal(started.frame.kind, "turn_started");
   assert.equal(started.frame.channelId, C);
-  assert.deepEqual(started.frame.payload, { triggeringEventIds: [m.id], threadRootEventId: m.id });
+  assert.deepEqual(started.frame.payload, { triggeringEventIds: [m.id] });
   assert.deepEqual(started.event.tags, [["p", owner.pubkey], ["agent", agent.pubkey], ["frame", "telemetry"]]);
   a.turn("idle");
   await waitFor(() => frames(relay).at(-1)?.frame.kind === "turn_completed", { what: "the end" });

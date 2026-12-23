@@ -27,6 +27,15 @@ The text is `path`'s file when `path` is given (then `text` is not read), else
     read, so it cannot be measured. The agent posts a short root with `text`,
     then the file in a reply.
 
+A Solo chat (a person's own chat with the agent) is held at its top level, so an
+answer there may be as long as it needs, as `text` or as a `path`: an over-limit
+root is allowed when the session's transcript shows that the newest message the
+Buzz channel delivered from that channel carried solo="true". The mark is the
+channel's own (from the relay-signed room details), on an entry Claude Code
+wrote; nothing in the call or in a message's text sets it. A limit the operator
+gave that channel in root_limit_channels still holds. Any error, and a
+transcript with no such message in its last SOLO_TAIL bytes, is no Solo chat.
+
 Measured on the text with its leading and trailing whitespace trimmed:
   - lines: the lines that hold anything but whitespace (str.splitlines, so
     every line break Python knows counts, U+2028 among them). A fenced code
@@ -53,7 +62,8 @@ nesting is counted in one pass over the text, so no input makes it slow.
 The limits, in this order:
   1. root_limit_exempt names the channel: allowed.
   2. root_limit_channels gives the channel its own limits: those.
-  3. Else root_limit_lines and root_limit_chars (defaults 5 and 400).
+  3. Else, in a Solo chat: allowed.
+  4. Else root_limit_lines and root_limit_chars (defaults 5 and 400).
 A number that is not a whole number of at least 1 is the default; a
 per-channel entry that does not parse is ignored (and logged).
 
@@ -117,6 +127,12 @@ JSON_TOKEN_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"?|[\[\]{}]', re.S)
 # A \uXXXX escape, which can spell the send tool's name in an input that
 # cannot be parsed (each match is four hex digits, so this is linear too).
 U_ESCAPE_RE = re.compile(r"\\u([0-9A-Fa-f]{4})")
+
+# The channel's own tag, at the very start of a delivered text (as the reply guard reads it).
+HEAD_RE = re.compile(r'<channel source="[^"]*buzz-channel"((?: [a-z_]+="[^"<>]*")*)>')
+ATTR_RE = re.compile(r' ([a-z_]+)="([^"<>]*)"')
+SOLO_TAIL = 32 * 1024 * 1024   # bytes of the transcript searched, from its end
+SOLO_CHUNK = 1024 * 1024
 
 # The operator's pass. Fixed here on purpose: a path from the environment or a
 # plugin option would be one the agent can point at a file of its own.
@@ -345,6 +361,66 @@ def _pass_allows(channel, now, path, owner, top, used_path):
     return True
 
 
+def delivered_attrs(raw):
+    """The attributes of the Buzz channel's delivery in one transcript line, else
+    None: a message that starts a turn (a user entry) or joins one (a
+    queued_command attachment), of the main thread, whose origin is a channel."""
+    d = json.loads(raw)
+    if not isinstance(d, dict) or d.get("isSidechain") is True:
+        return None
+    if d.get("type") == "user":
+        origin, text = d.get("origin"), (d.get("message") or {}).get("content")
+    elif d.get("type") == "attachment" and (d.get("attachment") or {}).get("type") == "queued_command":
+        origin, text = d["attachment"].get("origin"), d["attachment"].get("prompt")
+    else:
+        return None
+    if not isinstance(origin, dict) or origin.get("kind") != "channel" or not isinstance(text, str):
+        return None
+    m = HEAD_RE.match(text)
+    return dict(ATTR_RE.findall(m.group(1))) if m else None
+
+
+def lines_backwards(path):
+    """The file's lines from the last to the first, within its last SOLO_TAIL bytes."""
+    with open(path, "rb") as f:
+        pos = f.seek(0, 2)
+        floor = max(0, pos - SOLO_TAIL)
+        parts = []  # the start of the line cut by the chunk's edge, newest piece first
+        while pos > floor:
+            step = min(SOLO_CHUNK, pos - floor)
+            pos -= step
+            f.seek(pos)
+            head, *rest = f.read(step).split(b"\n")
+            if rest:
+                yield rest.pop() + b"".join(reversed(parts))
+                yield from reversed(rest)
+                parts = []
+            parts.append(head)
+        if pos == 0:
+            yield b"".join(reversed(parts))
+
+
+def in_solo_chat(channel, path):
+    """Whether the newest message delivered from `channel` came from a Solo chat."""
+    try:
+        if not CHANNEL_RE.match(channel) or not isinstance(path, str) or not os.path.isfile(path):
+            return False
+        needle = channel.encode()
+        for raw in lines_backwards(path):
+            if needle not in raw or b"buzz-channel" not in raw:
+                continue
+            try:
+                a = delivered_attrs(raw)
+            except (ValueError, AttributeError, RecursionError):
+                continue
+            # A canvas or note change is no message: it carries no mark either way.
+            if a and a.get("channel_id") == channel and "change" not in a:
+                return a.get("solo") == "true"
+    except Exception:
+        pass
+    return False
+
+
 def deny(reason):
     sys.stdout.write(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -431,7 +507,11 @@ def main():
             max_chars = count_option("root_limit_chars", DEFAULT_CHARS)
             src = "default"
         bad = bad or None
+        solo = lambda: src == "default" and in_solo_chat(channel, data.get("transcript_path"))
         if text_of(inp.get("path")):
+            if solo():
+                log(session, "allow", why="solo", channel=shown, path=1, bad_limits=bad)
+                return 0
             ok = pass_allows(channel, time.time())
             if ok is True:
                 log(session, "allow", why="pass", channel=shown, path=1, bad_limits=bad)
@@ -450,6 +530,9 @@ def main():
         if lines <= max_lines and chars <= max_chars:
             log(session, "allow", why="short", channel=shown, lines=lines, chars=chars, limit=src,
                 bad_limits=bad)
+            return 0
+        if solo():
+            log(session, "allow", why="solo", channel=shown, lines=lines, chars=chars, bad_limits=bad)
             return 0
         ok = pass_allows(channel, time.time())
         if ok is True:

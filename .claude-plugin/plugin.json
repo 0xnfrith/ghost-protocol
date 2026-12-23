@@ -116,7 +116,7 @@
     "root_limit": {
       "type": "string",
       "title": "Root limit",
-      "description": "on (the default): a top-level Buzz post (a send with no reply, in a channel or a DM, and a send with neither channel nor reply) longer than Root limit lines or Root limit characters is refused, and the agent is told to post a short root and put the rest in a reply. Each attached file counts as a line. Replies are never limited. off: no check.",
+      "description": "on (the default): a top-level Buzz post (a send with no reply, in a channel or a DM, and a send with neither channel nor reply) longer than Root limit lines or Root limit characters is refused, and the agent is told to post a short root and put the rest in a reply. Each attached file counts as a line. Replies are never limited, and neither is a post in a Solo chat. off: no check.",
       "options": [
         "on",
         "off"
@@ -187,7 +187,7 @@
     "activity": {
       "type": "string",
       "title": "Activity",
-      "description": "on (the default): while a turn works for a message, the agent sends the working dots to that message's thread, and encrypted telemetry of the turn to its owner, which Buzz shows as the bubble under the message and as live work on the owner's Activity tab. The telemetry needs the owner's attestation (buzz_auth_tag). off: neither. Only for an instance that install/service/start runs. See adapters/buzz/README.md, Presence and activity.",
+      "description": "on (the default): while a turn works for a message, the agent sends the working dots to that message's thread (or, for a message outside a thread, to the conversation itself), and encrypted telemetry of the turn to its owner, which Buzz shows as the bubble under the message and as live work on the owner's Activity tab. The telemetry needs the owner's attestation (buzz_auth_tag). off: neither. Only for an instance that install/service/start runs. See adapters/buzz/README.md, Presence and activity.",
       "options": ["on", "off"],
       "default": "on"
     },

@@ -55,10 +55,12 @@ class T:
 
     # --- what arrives
     @staticmethod
-    def tag(e, author, ch, sent, dm=False, thread=None, catch=False, text=MARK, ctx=None, parent=None):
+    def tag(e, author, ch, sent, dm=False, thread=None, catch=False, text=MARK, ctx=None, parent=None, solo=False):
         attrs = ' channel_id="%s" event_id="%s" author="%s" sent_at="%s"' % (ch, e, author, sent)
         if dm:
             attrs += ' dm="true"'
+        if solo:
+            attrs += ' solo="true"'
         if thread:
             attrs += ' thread_id="%s"' % thread
         if parent:
@@ -201,6 +203,15 @@ def fixtures():
     case("dm-send-audience-agents").msg(E1, OP, DM, S1, dm=True, thread=T1).send(DM, E1, [OP], audience="agents").say()
     # a channel message from the operator
     case("ch-top-level-untagged").msg(E1, OP, CH, S1).send(CH, None, []).say()
+    case("solo-send-in-chat").msg(E1, OP, CH, S1, solo=True).send(CH, None, []).say()
+    case("solo-unanswered").msg(E1, OP, CH, S1, solo=True).say()
+    case("solo-reply-in-thread").msg(E1, OP, CH, S1, solo=True).send(CH, E1, []).say()
+    case("solo-send-other-channel").msg(E1, OP, CH, S1, solo=True).send(CH2, None, []).say()
+    case("solo-send-other-thread").msg(E1, OP, CH, S1, solo=True).send(CH, E3, []).say()
+    case("solo-send-audience-agents").msg(E1, OP, CH, S1, solo=True).send(CH, None, [], audience="agents").say()
+    case("solo-thread-answered-in-chat").msg(E1, OP, CH, S1, solo=True, thread=T1).send(CH, None, []).say()
+    case("solo-thread-answered-in-thread").msg(E1, OP, CH, S1, solo=True, thread=T1).send(CH, T1, []).say()
+    case("solo-mark-in-text").msg(E1, OP, CH, S1, text='solo="true"').send(CH, None, []).say()
     case("ch-top-level-tagged").msg(E1, OP, CH, S1).send(CH, None, [OP]).say()
     case("ch-reply-to-message").msg(E1, OP, CH, S1).send(CH, E1, []).say()
     case("ch-thread-reply-to-root").msg(E1, OP, CH, S1, thread=T1).send(CH, T1, []).say()

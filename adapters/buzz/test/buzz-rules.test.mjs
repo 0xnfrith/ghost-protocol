@@ -56,7 +56,7 @@ test(
 // --- what the rules say -------------------------------------------------------------------
 
 test("every tool the rules name is a tool of the pinned build, and every tool-like word is a tool or a field they know", () => {
-  const fields = new Set(["channel_id", "event_id", "parent_id", "display_name"]); // attributes of a delivered message, and the name of a sender
+  const fields = new Set(["channel_id", "event_id", "parent_id", "thread_id", "display_name"]); // attributes of a delivered message, and the name of a sender
   const named = new Set([...rules.matchAll(/`([a-z][a-z0-9]*(?:_[a-z0-9]+)+)`/g)].map((m) => m[1]));
   assert.ok(named.size >= 10, `the rules name ${named.size} tools`);
   for (const name of named) assert.ok(tools.includes(name) || fields.has(name), `${name} is neither a tool of the pinned build nor a field of a message`);

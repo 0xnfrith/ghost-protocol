@@ -128,6 +128,19 @@ check("dm-send-audience-agents", false, "block", "unanswered", E1);
 // a channel message from the operator
 check("ch-top-level-untagged", false, "block", "unanswered", E1, `channel="${CH}"`, `reply="${E1}"`);
 check("ch-top-level-tagged", false, "allow", "answered");
+// a Solo chat: answered in the chat itself, and a message in one of its threads in that thread
+check("solo-send-in-chat", false, "allow", "answered");
+test("solo-unanswered: the reason gives a send in the chat, with no reply and no tag", () => {
+  const reason = verdict(run(join(FIX, "solo-unanswered.jsonl")), "block", "unanswered", E1, "Solo chat", `send(channel="${CH}", request="${E1}", audience=`);
+  assert.ok(!reason.includes("reply=") && !reason.includes("mentions="), reason);
+});
+check("solo-reply-in-thread", false, "allow", "answered");
+check("solo-send-other-channel", false, "block", "unanswered", E1);
+check("solo-send-other-thread", false, "block", "unanswered", E1);
+check("solo-send-audience-agents", false, "block", "unanswered", E1);
+check("solo-thread-answered-in-chat", false, "block", "unanswered", E1, `reply="${E1}"`);
+check("solo-thread-answered-in-thread", false, "allow", "answered");
+check("solo-mark-in-text", false, "block", "unanswered", E1);
 check("ch-reply-to-message", false, "allow", "answered");
 check("ch-thread-reply-to-root", false, "allow", "answered");
 check("ch-thread-reply-to-context-id", false, "allow", "answered");

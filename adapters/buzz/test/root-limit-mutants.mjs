@@ -17,6 +17,15 @@ const pySrc = readFileSync(PY, "utf8");
 
 // [name, [[exact text, replacement], ...]]. A name starting with "sh:" breaks the wrapper.
 const MUTANTS = [
+  ["a Solo chat limited", [['return a.get("solo") == "true"', "return False"]]],
+  ["every channel a Solo chat", [['return a.get("solo") == "true"', "return True"]]],
+  ["another channel's Solo mark counts", [['if a and a.get("channel_id") == channel and "change" not in a:', 'if a and "change" not in a:'], ["if needle not in raw or", "if"]]],
+  ["a change hides the Solo mark", [[' and "change" not in a:', ":"]]],
+  ["the oldest message decides", [["for raw in lines_backwards(path):", "for raw in reversed(list(lines_backwards(path))):"]]],
+  ["a subagent's delivery counts", [['if not isinstance(d, dict) or d.get("isSidechain") is True:', "if not isinstance(d, dict):"]]],
+  ["a delivery's origin unchecked", [['if not isinstance(origin, dict) or origin.get("kind") != "channel" or not isinstance(text, str):', "if not isinstance(text, str):"]]],
+  ["the operator's own limit ignored in a Solo chat", [['src == "default" and in_solo_chat', "in_solo_chat"]]],
+  ["a line cut by a piece's edge is lost", [['yield rest.pop() + b"".join(reversed(parts))', "yield rest.pop()"]]],
   ["sh: wrapper execs python3", [['python3 "$py" "$@"\nexit 0', 'exec python3 "$py" "$@"']]],
   ["sh: wrapper passes python's exit code", [['python3 "$py" "$@"\nexit 0', 'python3 "$py" "$@"']]],
   ["sh: the off switch is ignored", [["  off | false | no | 0) exit 0 ;;", "  never) exit 0 ;;"]]],
@@ -29,7 +38,7 @@ const MUTANTS = [
   ["UTF-16 units, not characters", [['return sum(1 for ln in t.splitlines() if ln.strip()), len(weigh_links(t))', 'return sum(1 for ln in t.splitlines() if ln.strip()), len(weigh_links(t).encode("utf-16-le")) // 2']]],
   ["blank lines counted", [["return sum(1 for ln in t.splitlines() if ln.strip()), len(", "return len(t.splitlines()), len("]]],
   ["only \\n splits lines", [["return sum(1 for ln in t.splitlines() if ln.strip()), len(", 'return sum(1 for ln in t.split("\\n") if ln.strip()), len(']]],
-  ["path not refused", [['        if text_of(inp.get("path")):\n            ok = pass_allows', "        if False:\n            ok = pass_allows"]]],
+  ["path not refused", [['        if text_of(inp.get("path")):\n            if solo():', "        if False:\n            if solo():"]]],
   ["exemptions ignored", [['if channel and channel in channel_list("root_limit_exempt"):', "if False:"]]],
   ["per-channel limits ignored", [["        if channel in limits:\n", "        if False:\n"]]],
   ["root_limit_lines ignored", [['max_lines = count_option("root_limit_lines", DEFAULT_LINES)', "max_lines = DEFAULT_LINES"]]],

@@ -15,7 +15,7 @@ channel, structure only):
   - A message that starts a turn: {"type":"user","isMeta":true,
     "origin":{"kind":"channel","server":"plugin:ghost-protocol:buzz-channel"},
     "message":{"role":"user","content":"<channel source=... channel_id=...
-    event_id=... author=... sent_at=... [dm=] [thread_id=] [parent_id=] [catch_up=]>..."}}.
+    event_id=... author=... sent_at=... [dm=] [solo=] [thread_id=] [parent_id=] [catch_up=]>..."}}.
   - A message delivered while a turn runs (absorbed mid-turn):
     {"type":"attachment","attachment":{"type":"queued_command",
     "commandMode":"prompt","origin":{"kind":"channel",...},"prompt":"<channel ...>..."}}.
@@ -316,7 +316,8 @@ def parse_delivery(text):
     th = a.get("thread_id", "").lower()
     pa = a.get("parent_id", "").lower()
     msg = {"event_id": ev, "channel_id": ch, "author": au, "sent_at": a.get("sent_at", ""),
-           "dm": a.get("dm") == "true", "thread_id": th if HEX64_RE.match(th) else "",
+           "dm": a.get("dm") == "true", "solo": a.get("solo") == "true",
+           "thread_id": th if HEX64_RE.match(th) else "",
            # The message a subthread reply sits under (only with a thread): a reply_in_subthread under it is in the thread.
            "parent_id": pa if HEX64_RE.match(pa) and HEX64_RE.match(th) else "",
            "catch_up": a.get("catch_up") == "true", "ctx": None}
@@ -503,8 +504,8 @@ def answered(m, acts, failed, texts, roots, ops, names):
 
 def sends_answer(a, m, root, roots, ops, names):
     """A send answers m when it lands in m's channel and tags the operator (in
-    mentions, or inline as nostr:npub or @Name), replies in m's thread, or is in
-    his DM."""
+    mentions, or inline as nostr:npub or @Name), replies in m's thread, is in
+    his DM, or stands in the Solo chat itself (no reply) where m does too."""
     if a.get("audience") == "agents":
         return False  # marked for agents only
     in_thread = bool(a["reply"]) and roots.get(a["reply"], a["reply"]) == root
@@ -512,7 +513,13 @@ def sends_answer(a, m, root, roots, ops, names):
         return False
     if not a["channel"]:
         return in_thread  # no channel: the reply says where it lands
-    return in_thread or bool(a["mentions"] & ops) or at_names(a["text"], names) or m["dm"]
+    return in_thread or bool(a["mentions"] & ops) or at_names(a["text"], names) or m["dm"] or (
+        in_chat(m) and not a["reply"])
+
+
+def in_chat(m):
+    """Whether m stands in a Solo chat itself, outside any thread: it is answered there, with no reply and no tag."""
+    return m["solo"] and not m["thread_id"]
 
 
 def at_names(text, names):
@@ -655,13 +662,15 @@ MAX_NAMED = 3
 
 def describe(m):
     """One message and the ready call that answers it."""
-    where = "DM" if m["dm"] else "channel"
+    where = "DM" if m["dm"] else "Solo chat" if m["solo"] else "channel"
     if m["thread_id"] and m["thread_id"] != m["event_id"]:
         where += ", thread " + m["thread_id"][:12]
     if m["catch_up"]:
         where += ", catch-up"
     send = ('send(channel="%s", reply="%s", mentions=["%s"], audience="everyone", text=...)'
             % (m["channel_id"], m["event_id"], m["author"]))
+    if in_chat(m):
+        send = 'send(channel="%s", request="%s", audience="everyone", text=...)' % (m["channel_id"], m["event_id"])
     return "Message %s (%s): %s, or react on %s." % (m["event_id"], where, send, m["event_id"])
 
 

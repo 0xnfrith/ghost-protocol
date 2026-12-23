@@ -1,7 +1,7 @@
 // The agent's activity, as Buzz shows it for its own agents:
 //
-//   the working dots   a typing pulse (kind 20002, no content, tags h and the
-//                      thread's e root and reply) signed by the agent every
+//   the working dots   a typing pulse (kind 20002, no content, tags h and, for
+//                      a message in a thread, its e root and reply) signed by the agent every
 //                      3 seconds while a turn works for a message, which Buzz's
 //                      clients show for 8 seconds after the last one;
 //   the bubble and     the turn's telemetry (kind 24200), JSON encrypted to the
@@ -19,8 +19,9 @@
 // attestation, for that owner only, so the owner is the attestation's.
 //
 // Inputs, all local, as the status line's: a message delivered to the session
-// (delivered(): its channel, its id and its thread's root, ids and nothing of
-// its text), and the turn marker (turn(): "busy" or "idle"). A message starts the
+// (delivered(): its channel, its id and, when it is in a thread, the thread's
+// root, ids and nothing of its text; without a root the dots and the turn name no
+// thread, and Buzz shows them, and its Stop button, in the conversation itself), and the turn marker (turn(): "busy" or "idle"). A message starts the
 // dots at once; the turn marker, a second or so later, starts the turn. If no
 // turn follows within graceMs the dots stop. Nothing here takes a message's text.
 import { randomUUID } from "node:crypto";
@@ -37,7 +38,7 @@ const TRIGGERS_MAX = 16;
 const HEX64 = /^[0-9a-f]{64}$/;
 const CHANNEL = /^[a-zA-Z0-9_-]{1,128}$/;
 
-/** The typing pulse for a channel and a thread: the root only when it is not the message itself, as Buzz's own harness builds it. */
+/** The typing pulse for a channel and a thread: the root only when it is not the message itself, and no thread at all without a parent, as Buzz's own harness builds it. */
 export function typingTemplate({ channel, root, parent, at }) {
   const tags = [["h", channel]];
   if (parent) {
@@ -80,7 +81,7 @@ export class Activity {
     Object.assign(this, { sendTemplate: send, signer, agent, owner, typing, telemetry, own, log, clock, typingMs, livenessMs, graceMs, turnMaxMs, ids });
     this.live = false;
     this.stopped = false;
-    this.pending = []; // deliveries no turn has taken yet: { channel, event, root }
+    this.pending = []; // deliveries no turn has taken yet: { channel, event, root (null outside a thread) }
     this.turn = null; // { id, channel, root, triggers, startedAt }
     this.dots = null; // { channel, root, parent }
     this.typingTimer = null;
@@ -104,16 +105,17 @@ export class Activity {
     this.live = false;
   }
 
-  /** A message was delivered to the session. */
+  /** A message was delivered to the session; `root` only when it is in a thread. */
   delivered({ channel, event, root }) {
     if (this.stopped) return;
     if (!CHANNEL.test(String(channel)) || !HEX64.test(String(event))) return;
-    const d = { channel, event, root: HEX64.test(String(root)) ? root : event };
+    const d = { channel, event, root: HEX64.test(String(root)) ? root : null };
     if (this.turn) {
       // It joins the turn that is running (Claude Code takes it into the turn, or answers it next).
       if (!this.turn.triggers.includes(event) && this.turn.triggers.length < TRIGGERS_MAX) {
         this.turn.triggers.push(event);
-        this.frame("turn_steered", { triggeringEventIds: [event], threadRootEventId: d.root });
+        // Buzz moves the whole turn to a root it is given: only one of the turn's own channel, never another room's thread.
+        this.frame("turn_steered", { triggeringEventIds: [event], ...(d.root && d.channel === this.turn.channel ? { threadRootEventId: d.root } : {}) });
       }
       this.startDots(d);
       return;
@@ -140,14 +142,14 @@ export class Activity {
     const last = this.pending.at(-1) ?? null;
     this.turn = { id: this.ids(), channel: last?.channel ?? null, root: last?.root ?? null, triggers: this.pending.map((p) => p.event), startedAt: this.clock.now() };
     this.pending = [];
-    this.frame("turn_started", { triggeringEventIds: this.turn.triggers, ...(last ? { threadRootEventId: last.root } : {}) });
+    this.frame("turn_started", { triggeringEventIds: this.turn.triggers, ...(last?.root ? { threadRootEventId: last.root } : {}) });
     this.clock.clearInterval(this.livenessTimer);
     this.livenessTimer = this.clock.setInterval(() => this.frame("turn_liveness", {}), this.livenessMs);
     this.livenessTimer?.unref?.();
     this.clock.clearTimeout(this.maxTimer);
     this.maxTimer = this.clock.setTimeout(() => this.end("terminated"), this.turnMaxMs);
     this.maxTimer?.unref?.();
-    // A turn the marker started with no message of ours behind it has no thread to show dots in.
+    // A turn the marker started with no message of ours behind it has no place to show dots in.
     if (last && !this.dots) this.startDots(last);
   }
 
@@ -187,7 +189,7 @@ export class Activity {
 
   startDots(d) {
     if (!this.typing) return;
-    this.dots = { channel: d.channel, root: d.root, parent: d.event };
+    this.dots = { channel: d.channel, root: d.root, parent: d.root ? d.event : null };
     this.clock.clearInterval(this.typingTimer);
     this.typingTimer = this.clock.setInterval(() => this.pulse(), this.typingMs);
     this.typingTimer?.unref?.();

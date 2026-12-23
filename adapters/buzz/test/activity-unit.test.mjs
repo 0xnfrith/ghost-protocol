@@ -86,7 +86,7 @@ function harness({ owner: ownerKey = owner.pubkey, typing = true, telemetry = tr
   return h;
 }
 
-const msg = (event = E1, channel = CH, root = event) => ({ channel, event, root });
+const msg = (event = E1, channel = CH, root = undefined) => ({ channel, event, root });
 
 // --- the dots -----------------------------------------------------------------------
 
@@ -108,10 +108,11 @@ test("dots: a message starts them at once, then one pulse every 3 s, in the mess
   }
 });
 
-test("dots: a message at the top level has only the reply tag; a thread's root is its own message's id", async () => {
+test("dots: a message outside a thread names no thread; a pulse for a thread's root itself has only the reply tag", async () => {
   const h = harness();
   h.activity.delivered(msg(E1));
-  assert.deepEqual(h.pulses()[0].tags, [["h", CH], ["e", E1, "", "reply"]]);
+  assert.deepEqual(h.pulses()[0].tags, [["h", CH]]);
+  assert.ok(appTakesTyping(h.pulses()[0]));
   assert.deepEqual(typingTemplate({ channel: CH, root: R1, parent: R1, at: 1 }).tags, [["h", CH], ["e", R1, "", "reply"]]);
   assert.deepEqual(typingTemplate({ channel: CH, at: 1 }).tags, [["h", CH]], "a pulse for the channel only, the form Buzz's harness sends with no message");
   assert.ok(appTakesTyping({ ...typingTemplate({ channel: CH, at: 1 }) }));
@@ -139,13 +140,13 @@ test("dots: an idle marker with no turn (an earlier turn's end, seen late) does 
   assert.ok(h.pulses().length >= 3, `${h.pulses().length} pulses`);
 });
 
-test("dots: a message that joins a running turn moves them to its thread; a bad id or channel is no message", async () => {
+test("dots: a message that joins a running turn moves them to where it is; a bad id or channel is no message", async () => {
   const h = harness();
   h.activity.delivered(msg(E1, CH, R1));
   h.activity.turnMarker("busy");
-  h.activity.delivered(msg(E2, CH2, E2));
+  h.activity.delivered(msg(E2, CH2));
   const last = h.pulses().at(-1);
-  assert.deepEqual(last.tags, [["h", CH2], ["e", E2, "", "reply"]]);
+  assert.deepEqual(last.tags, [["h", CH2]]);
   const n = h.sent.length;
   for (const bad of [msg("zz"), msg(E1, "has space"), msg(E1, ""), { channel: CH }, { channel: CH, event: undefined, root: undefined }, { event: E1 }]) h.activity.delivered(bad);
   assert.equal(h.sent.length, n, "nothing is sent for a message that is not one");
@@ -175,6 +176,28 @@ test("dots: off with typing off; only while connected; none when this is not the
 });
 
 // --- the telemetry ------------------------------------------------------------------------
+
+test("telemetry: a turn for a message outside a thread names no root, in its start and in a steer", async () => {
+  const h = harness();
+  h.activity.delivered(msg(E1));
+  h.activity.turnMarker("busy");
+  h.activity.delivered(msg(E2));
+  await settle();
+  assert.deepEqual(h.frames().map((f) => f.frame.payload), [{ triggeringEventIds: [E1] }, { triggeringEventIds: [E2] }]);
+  assert.ok(h.frames().every((f) => f.frame.channelId === CH && appTakesFrame(f.frame, f.at)));
+});
+
+test("telemetry: a steer names a thread of the turn's own channel, and never another room's", async () => {
+  const h = harness();
+  h.activity.delivered(msg(E1));
+  h.activity.turnMarker("busy");
+  h.activity.delivered(msg(E2, CH2, R1));
+  const E3 = "33".repeat(32);
+  h.activity.delivered(msg(E3, CH, R1));
+  await settle();
+  assert.deepEqual(h.frames()[1].frame.payload, { triggeringEventIds: [E2] }, "the turn stays where its owner sees it");
+  assert.deepEqual(h.frames()[2].frame.payload, { triggeringEventIds: [E3], threadRootEventId: R1 });
+});
 
 test("telemetry: turn_started names the messages and the thread, liveness every 10 s, and turn_completed at the end", async () => {
   const h = harness();

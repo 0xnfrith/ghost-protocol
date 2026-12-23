@@ -19,7 +19,7 @@
 //
 // In the instance's own session it also publishes the agent's presence (on by
 // default: BUZZ_PRESENCE) and its activity (on by default: BUZZ_ACTIVITY): the
-// working dots in the thread it works for, and the turn's telemetry to its
+// working dots in the thread or the conversation it works for, and the turn's telemetry to its
 // owner (src/status.mjs, src/activity.mjs; README.md, "Presence and activity").
 // With BUZZ_STATUS=on (off by default) it publishes the agent's status
 // line too (README.md, "Status line"), and serves two tools: `status`, with which the agent names its task or what it
@@ -463,7 +463,8 @@ const listener = new RelayListener({
     const meta = notification.params.meta;
     status?.delivered(meta.thread_id ?? meta.event_id, { public: room?.public === true });
     // Only ids go to the dots and the telemetry: where the message is, never what it says.
-    activity?.delivered({ channel: meta.channel_id, event: meta.event_id, root: meta.thread_id ?? meta.event_id });
+    // A message outside a thread has no root there: Buzz shows its bubble and its Stop button in the conversation only for a turn without one.
+    activity?.delivered({ channel: meta.channel_id, event: meta.event_id, root: meta.thread_id });
     return mcp.notification(notification);
   },
   onLive: () => {

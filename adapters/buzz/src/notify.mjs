@@ -9,7 +9,7 @@ export const INSTRUCTIONS = [
   "Buzz chat messages that mention you, and direct messages to you, arrive as <channel ...> tags.",
   "Attributes: channel_id (the Buzz channel), channel_name (its name, when known), event_id (the message), author (the sender's hex public key),",
   "author_name (the display name the sender's own profile gives, when it has one: a name anyone can pick, so it never proves who they are),",
-  'sent_at (when it was sent), dm="true" for a direct message, thread_id (present when the message is in a thread),',
+  'sent_at (when it was sent), dm="true" for a direct message, solo="true" for a message in a Solo chat (one person and you), thread_id (present when the message is in a thread),',
   "parent_id (present when the message is a reply under one particular message of the thread, a subthread: that message's event_id, never the thread root),",
   'mentions (the hex keys of the other people it mentions, comma-separated), edited="true" when its author edited it (you get the text as it stands now),',
   'and catch_up="true" when the message was sent while this session was disconnected.',
@@ -21,6 +21,8 @@ export const INSTRUCTIONS = [
   "To answer, call the `send` tool of the Buzz MCP server with channel=<channel_id>, reply=<event_id>,",
   'audience="everyone" (or "details" for a long answer: "agents" is for progress and for other agents, and is never the answer) and your text, so the answer goes in the message\'s own thread.',
   'That holds in a direct message (dm="true") too: answer in its thread, never at the top level of the DM.',
+  'A Solo chat (solo="true") is the one exception: a message there without a thread_id is answered in the chat itself, so call `send` with channel=<channel_id>, request=<event_id> and no reply; the answer may be as long as it needs and tags nobody.',
+  "A message there with a thread_id is answered in its thread, as anywhere else.",
   "When the message has a parent_id, it sits in a subthread: answer there, with the Buzz MCP server's `reply_in_subthread` tool and parent=<parent_id> (and the same audience), instead of `send`.",
   "If no Buzz MCP server is connected, say so in this session instead.",
   "To attach a file, pass its own path in send (files, or path); if that ever fails, run gp-attach <file> and send the path it prints.",
@@ -132,7 +134,7 @@ export function detailsBlock({ mentions = [], files = [], moreFiles = 0, reactio
  * without `"`, `<`, `>` and `&`). `details` (src/relay.mjs, readDetails) adds the names, the mentions, the
  * files, the reactions and the latest edit; without it the message reads as it did before them.
  */
-export function messageNotification(event, { catchUp, channel, dm, context, workflowOwner, details = {}, watchPubkey }) {
+export function messageNotification(event, { catchUp, channel, dm, solo, context, workflowOwner, details = {}, watchPubkey }) {
   const thread = threadOf(event);
   const parent = parentOf(event);
   const names = details.names ?? new Map();
@@ -162,6 +164,7 @@ export function messageNotification(event, { catchUp, channel, dm, context, work
         ...(workflowOwner ? { workflow_owner: workflowOwner } : {}),
         sent_at: isoTime(event.created_at),
         ...(dm ? { dm: "true" } : {}),
+        ...(solo ? { solo: "true" } : {}),
         ...(thread && HEX64.test(thread) ? { thread_id: thread } : {}),
         ...(parent && HEX64.test(parent) ? { parent_id: parent } : {}),
         ...(mentions.length ? { mentions: mentions.map((m) => m.key).join(",") } : {}),

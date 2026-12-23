@@ -458,11 +458,12 @@ export async function startFakeRelay({
       this.publish(finalizeEvent({ kind: 39002, created_at: nextTime(), content: "", tags }, signer));
     },
     /** Publishes a channel's metadata (kind 39000), signed by the relay unless `signer` is given. */
-    metadata(channel, { type = "stream", members = [], archived = false, visibility, name = "test room", signer = relaySecret } = {}) {
+    metadata(channel, { type = "stream", members = [], archived = false, visibility, name = "test room", labels = [], signer = relaySecret } = {}) {
       const tags = [
         ["d", channel],
         ["name", name],
         ["t", type],
+        ...labels.map((l) => ["t", l]),
         ...(visibility ? [[visibility]] : []),
         ...(archived ? [["archived"]] : []),
         ...members.map((m) => ["p", m]),

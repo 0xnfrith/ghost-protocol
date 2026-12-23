@@ -49,6 +49,23 @@ test("a channel is public only when its metadata says [\"public\"] and not [\"pr
   assert.deepEqual(open, { open: true, closed: false, unsaid: false, both: false, forged: false });
 });
 
+test("a Solo chat is a stream the relay labels buzz.solo, wherever the label stands among its t tags", () => {
+  const of = (id, tags, secret = relay.secret) => sign(secret, 39000, [["d", id], ...tags]);
+  const info = channelInfo(
+    [
+      of("solo", [["t", "stream"], ["t", "buzz.solo"], ["private"]]),
+      of("first", [["t", "buzz.solo"], ["t", "stream"]]),
+      of("other-label", [["t", "stream"], ["t", "buzz.session.named"]]),
+      of("plain", [["t", "stream"]]),
+      of("dm", [["t", "dm"], ["t", "buzz.solo"]]),
+      of("forged", [["t", "stream"], ["t", "buzz.solo"]], other.secret),
+    ],
+    relay.pubkey,
+  );
+  const seen = Object.fromEntries([...info].map(([id, m]) => [id, `${m.type} ${m.solo}`]));
+  assert.deepEqual(seen, { solo: "stream true", first: "stream true", "other-label": "stream false", plain: "stream false", dm: "dm false" });
+});
+
 test("a DM is one-to-one only with exactly two members, one of them the agent", () => {
   const third = identity();
   const info = channelInfo(
