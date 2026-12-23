@@ -14,7 +14,6 @@ import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 import { pluginOptions, slugOf } from "./setup.mjs";
-import { readOwner } from "./owner.mjs";
 import { candidateDir, flagged as managedBaseline, prepare as prepareBaseline } from "./managed.mjs";
 import { verifyAuthTag } from "./nipoa.mjs";
 import { adapter } from "./paths.mjs";
@@ -175,13 +174,13 @@ async function boot(env, { fetchImpl, lookup }) {
 
 /**
  * A box with the managed baseline (managed.mjs) keeps the plugin's options there, so a pull that changed one (the relay, the owner's keys) has to reach the root helper and the session:
- * the baseline is made again, from the config and the owner's settings (gp owner) as setup makes it, and, when it changed, the agent's session is restarted by the existing restart path (agentctl restartAgent), which loads it. A session that is in a turn
+ * the baseline is made again, from the config as setup makes it, and, when it changed, the agent's session is restarted by the existing restart path (agentctl restartAgent), which loads it. A session that is in a turn
  * or has work running is left, and the restart is owed (a file) until the next look finds it quiet, so that a config change never ends a turn. Returns what it did, for the log.
  */
 export async function refreshBaseline({ env = process.env, restart = null, busy = (e) => busyReasons({ env: e }) } = {}) {
   if (!managedBaseline(env)) return "off";
   const owed = join(candidateDir(), "restart-owed");
-  const got = await prepareBaseline(pluginOptions(readJson(L.config), readOwner()), { env });
+  const got = await prepareBaseline(pluginOptions(readJson(L.config)), { env });
   const running = /^running\b/.test(existsSync(L.agentState) ? readFileSync(L.agentState, "utf8") : "");
   if (got === "installed" && running) writeFileAtomic(owed, "1\n", 0o644);
   if (!existsSync(owed)) return got;

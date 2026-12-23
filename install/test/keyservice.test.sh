@@ -411,46 +411,18 @@ setup
 echo "BUZZ_RELAY_URL=http://plain.example.com" >"$SETTINGS"; echo "BUZZ_CHANNELS=abc" >>"$SETTINGS"
 install_ks
 refused "a relay that is not https or wss" "BUZZ_RELAY_URL must be https:// or wss://"
-setup
-echo "BUZZ_TASK_ROOTS=yes" >>"$SETTINGS"
-install_ks
-refused "a task roots setting that is not on or off" "BUZZ_TASK_ROOTS must be on or off"
-setup
-echo "BUZZ_TASK_OPEN_EMOJI=Open,Loop" >>"$SETTINGS"
-install_ks
-refused "a task emoji of the wrong form" "BUZZ_TASK_OPEN_EMOJI must be a custom emoji's name"
-setup
-echo "BUZZ_TASK_OPEN_EMOJI=open-loop" >>"$SETTINGS"
-install_ks
-refused "a custom task emoji without its image" "BUZZ_TASK_OPEN_EMOJI names a custom emoji: give its image as BUZZ_TASK_OPEN_EMOJI_URL"
-setup
-echo "BUZZ_TASK_DONE_EMOJI_URL=http://media.example.com/done.gif" >>"$SETTINGS"
-install_ks
-refused "a task emoji image that is not https" "BUZZ_TASK_DONE_EMOJI_URL must be an https:// URL"
-setup
-echo "BUZZ_TASK_EMERGENCY_EMOJI=fire-alarm" >>"$SETTINGS"
-install_ks
-refused "a custom emergency emoji without its image" "BUZZ_TASK_EMERGENCY_EMOJI names a custom emoji: give its image as BUZZ_TASK_EMERGENCY_EMOJI_URL"
-setup
-printf 'BUZZ_TASK_ROOTS=on\nBUZZ_TASK_OPEN_EMOJI=open-loop\nBUZZ_TASK_OPEN_EMOJI_URL=https://media.example.com/open.gif\nBUZZ_TASK_DONE_EMOJI=✅\nBUZZ_TASK_EMERGENCY_EMOJI=fire-alarm\nBUZZ_TASK_EMERGENCY_EMOJI_URL=https://media.example.com/fire.gif\n' >>"$SETTINGS"
-printf '%s\n' "$STANDIN" >"$T/key-in"
-ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"
-check "the DM task roots settings: a dry run, READY" sh -c "[ $RC = 0 ] && grep -q '^READY\$' '$OUT'"
-check "the DM task roots settings: accepted, and in buzz.env" sh -c "grep -q '| BUZZ_TASK_ROOTS=on' '$OUT' && grep -q '| BUZZ_TASK_OPEN_EMOJI_URL=https://media.example.com/open.gif' '$OUT' && grep -q '| BUZZ_TASK_DONE_EMOJI=✅' '$OUT' && grep -q '| BUZZ_TASK_EMERGENCY_EMOJI_URL=https://media.example.com/fire.gif' '$OUT'"
-setup
-echo "BUZZ_TASK_CHANNEL=a/b" >>"$SETTINGS"
-install_ks
-refused "a task channel that is not a channel id" "BUZZ_TASK_CHANNEL must be one channel id"
-setup
-echo "BUZZ_TASK_ASSIGNEE_LABEL=Owner:" >>"$SETTINGS"
-install_ks
-refused "a task assignee label of the wrong form" "BUZZ_TASK_ASSIGNEE_LABEL must be 1 to 32 letters"
-setup
-printf 'BUZZ_TASK_CHANNEL=c89a3185-29c5-40db-8284-054536d98b09\nBUZZ_TASK_ASSIGNEE_LABEL=Owner\n' >>"$SETTINGS"
-printf '%s\n' "$STANDIN" >"$T/key-in"
-ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"
-check "the task_open settings: a dry run, READY" sh -c "[ $RC = 0 ] && grep -q '^READY\$' '$OUT'"
-check "the task_open settings: accepted, and in buzz.env" sh -c "grep -q '| BUZZ_TASK_CHANNEL=c89a3185-29c5-40db-8284-054536d98b09' '$OUT' && grep -q '| BUZZ_TASK_ASSIGNEE_LABEL=Owner' '$OUT'"
+# The settings an earlier release had: every one of them, good or bad, is left out of buzz.env, and one line names them.
+OLD_KEYS="BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL BUZZ_TASK_EMERGENCY_EMOJI BUZZ_TASK_EMERGENCY_EMOJI_URL BUZZ_TASK_CHANNEL BUZZ_TASK_ASSIGNEE_LABEL"
+for old in on "a bad value-canary" ""; do
+    setup
+    for k in $OLD_KEYS; do printf '%s=%s\n' "$k" "$old"; done >>"$SETTINGS"
+    printf '%s\n' "$STANDIN" >"$T/key-in"
+    ks --settings "$SETTINGS" --key-from-stdin <"$T/key-in"
+    check "old task settings ('$old'): a dry run, READY" sh -c "[ $RC = 0 ] && grep -q '^READY\$' '$OUT'"
+    check "old task settings ('$old'): none in buzz.env" sh -c "! grep -q '| BUZZ_TASK_' '$OUT' && grep -q '| BUZZ_RELAY_URL=' '$OUT'"
+    check "old task settings ('$old'): one line names each, and no value" \
+        sh -c "[ \$(grep -c 'BUZZ_TASK_' '$OUT') = 1 ] && grep -q \"the settings still have $(printf '%s' "$OLD_KEYS" | sed 's/ /, /g'): no longer used, and left out\" '$OUT' && ! grep -q value-canary '$OUT'"
+done
 setup
 echo "BUZZ_STATUS=on" >>"$SETTINGS"
 printf '%s\n' "$STANDIN" >"$T/key-in"
@@ -1127,7 +1099,11 @@ check "rollback with nothing installed: refused" rc_is 1
 setup
 install_ks
 C2="$(next_commit two)"
+# The installed settings still have every old task setting, as an earlier release wrote them: the update goes through and takes them out.
+for k in $OLD_KEYS; do printf '%s=on\n' "$k"; done >>"$ETC_GP/buzz.env"
 ks --update --apply
+check "update, old task settings installed: exit 0" rc_is 0
+check "update, old task settings installed: said once, and gone from buzz.env" sh -c "[ \$(grep -c 'no longer used, and left out' '$OUT') = 1 ] && ! grep -q '^BUZZ_TASK_' '$ETC_GP/buzz.env' && grep -q '^BUZZ_RELAY_URL=' '$ETC_GP/buzz.env'"
 printf '// changed\n' >>"$OPT/$C1/adapters/buzz/src/launch.mjs"
 : >"$T/state/calls"
 ks --rollback --apply

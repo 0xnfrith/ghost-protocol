@@ -27,31 +27,12 @@ channel, structure only):
   - The agent's answers are assistant tool_use blocks: the Buzz MCP `send`
     (channel, reply, mentions, audience, text), `reply_in_subthread` (parent,
     mentions, audience, text: it counts as a send whose reply is its parent) and
-    `react` (id, emoji, off),
-    the buzz channel's `task` (channel, id, state), its `task_open` (channel,
-    else the plugin option task_channel, and mentions: it counts as a top-level
-    send in that channel, tagging only its mentions, which are on its first
-    reply; the channel makes no mention of an @Name in its text),
-    or a Bash command running
+    `react` (id, emoji, off), or a Bash command running
     one of the reaction helpers named in reply_guard_helpers, as <helper> <id>
     [<state>]. Each is paired with its tool_result; an is_error result is not
     an answer, and a helper call counts only when its result holds a success
     line for that id: the id's first 8 hex, ": ", and "<old> -> <new>" (not to
     "none") or "+ <reaction>".
-
-DM task roots (the plugin option task_roots, off by default): when on, a
-message from the operator in a DM is answered only by a send in its thread
-(a tag, @Name or a top-level send in the DM no longer counts), or, in a
-thread, a reaction on it. A top-level DM from the operator is a task root
-and needs two things: a state on it (the `task` tool with a state other than
-none, or a reaction helper's success line; the Buzz react tool alone is no
-state; a `task` call must name the root's own channel, and counts, like a
-helper call, only when its result holds the success line for that id) and a
-send in its thread. A short root (one or two words and at most 40
-characters; a mention like @Name or nostr:npub1... is not a word) only opens
-a topic and needs the state alone, unless it was set done: an answered ask
-needs its answer in the thread. A catch-up root whose thread shows the agent
-spoke there after it (as for a catch-up message below) has its answer.
 
 The transcript can lag the session: Claude Code may write the last tool calls
 of a turn to the file only after its Stop hooks have run, so a send that went
@@ -119,10 +100,6 @@ def helper_names():
 HELPERS = helper_names()
 
 
-def task_roots_on():
-    """The plugin option task_roots: on, or off (the default)."""
-    return option("task_roots").lower() == "on"
-
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 # The channel's own tag, matched only at the very start of the delivered text
 # (re.match). A tag written inside a message (or quoted in a thread) never is.
@@ -131,21 +108,8 @@ ATTR_RE = re.compile(r' ([a-z_]+)="([^"<>]*)"')
 # The channel's thread context: the LAST block, closing right before </channel>.
 CTX_RE = re.compile(r'<thread_context thread_id="([0-9a-f]{64})"((?: [a-z_]+="[^"<>]*")*)>([^<]*(?:<(?!/?thread_context)[^<]*)*)</thread_context>\s*</channel>\s*\Z')
 CTX_MSG_RE = re.compile(r'<thread_message event_id="([0-9a-f]{64})"')
-# The channel's <message_details> block on a top-level message: the last one, at the very end of the text.
-DETAILS_RE = re.compile(r'\n\n<message_details>\n(?:<[a-z_]+(?: [a-z_]+="[^"<>]*")*/>\n)*</message_details>\s*\Z')
 SEND_RE = re.compile(r"^mcp__.*buzz__(send|reply_in_subthread)$")
 REACT_RE = re.compile(r"^mcp__.*buzz__react$")
-# The buzz channel's own tool that sets a task root's state (src/task.mjs).
-TASK_RE = re.compile(r"^mcp__.*buzz-channel__task$")
-# The buzz channel's task_open: a new root in its channel (else the task channel), and a
-# first reply in the root's own thread, with the mentions. An answer as a top-level send is.
-TASK_OPEN_RE = re.compile(r"^mcp__.*buzz-channel__task_open$")
-TASK_STATES = ("open", "done", "emergency")
-# A top-level DM root of at most this many words, and characters (mentions
-# left out), only opens a topic: it needs a state only, no reply, unless it
-# was set done.
-ROOT_WORDS = 2
-ROOT_CHARS = 40
 # A reaction helper's call (reply_guard_helpers): <helper> <64hex> [<state>], by its
 # name or a path ending in it.
 HELPER_RE = re.compile(r"""(?:^|[\s/;&|(`'"])(%s)['"]?\s+['"]?([0-9a-fA-F]{64})['"]?(?:\s+['"]?([A-Za-z]+))?"""
@@ -355,15 +319,7 @@ def parse_delivery(text):
            "dm": a.get("dm") == "true", "thread_id": th if HEX64_RE.match(th) else "",
            # The message a subthread reply sits under (only with a thread): a reply_in_subthread under it is in the thread.
            "parent_id": pa if HEX64_RE.match(pa) and HEX64_RE.match(th) else "",
-           "catch_up": a.get("catch_up") == "true", "ctx": None, "words": None, "chars": None}
-    if not msg["thread_id"]:
-        # A top-level message: its words, for a DM task root (a mention is no word).
-        body = text[m.end():]
-        body = body[:body.rfind("</channel>")] if "</channel>" in body else body
-        # The channel's own <message_details> block (mentions, files, reactions) ends the text; it is no word.
-        body = DETAILS_RE.sub("", body)
-        words = [w for w in body.split() if not w.startswith("@") and not w.lower().startswith("nostr:")]
-        msg["words"], msg["chars"] = len(words), sum(len(w) for w in words)
+           "catch_up": a.get("catch_up") == "true", "ctx": None}
     # The channel adds its block only to a message in a thread, as the last one;
     # text inside it is escaped, so the last "<thread_context " is never one
     # written into the message. On a top-level message any block is sender text.
@@ -410,23 +366,6 @@ def answers_in(d):
             if inp.get("off") is True:
                 continue
             out.append({"kind": "react", "id": tid, "event": str(inp.get("id") or "").lower(), "helper": None})
-        elif TASK_OPEN_RE.match(name):
-            # Only `mentions` tag anyone: the channel turns no @Name or nostr: in the text into one.
-            ments = inp.get("mentions") if isinstance(inp.get("mentions"), list) else []
-            tagged = set(k for k in (parse_key(str(x)) for x in ments) if k)
-            channel = inp.get("channel") if isinstance(inp.get("channel"), str) and inp.get("channel").strip() else option("task_channel")
-            out.append({"kind": "send", "id": tid,
-                        "channel": channel.strip().lower(),
-                        "reply": "",
-                        "mentions": tagged,
-                        "text": "",
-                        "audience": None})
-        elif TASK_RE.match(name):
-            if inp.get("state") not in TASK_STATES:
-                continue  # none is a removal, not a state
-            # It counts only with its success line in the result (line), as a helper's does.
-            out.append({"kind": "task", "id": tid, "event": str(inp.get("id") or "").lower(), "helper": None,
-                        "channel": str(inp.get("channel") or "").lower(), "state": inp.get("state"), "line": True})
         elif name == "Bash" and HELPERS:
             cmd = inp.get("command")
             if not isinstance(cmd, str):
@@ -461,7 +400,7 @@ def results_in(d, want):
 
 
 # --- The check --------------------------------------------------------------------
-NEEDLES = (b'"kind":"channel"', b"buzz__send", b"buzz__reply_in_subthread", b"buzz__react", b"buzz-channel__task",
+NEEDLES = (b'"kind":"channel"', b"buzz__send", b"buzz__reply_in_subthread", b"buzz__react",
            b'"is_error":true') + tuple(n.encode() for n in HELPERS)
 
 
@@ -498,7 +437,7 @@ def scan(lines, base=0):
         for a in answers_in(d):
             a["idx"] = i
             acts.append(a)
-            if (a.get("helper") or a.get("line")) and a["id"] not in want:
+            if a.get("helper") and a["id"] not in want:
                 want.add(a["id"])
                 want_b.append(a["id"].encode())
         f, t = results_in(d, want)
@@ -547,58 +486,31 @@ def after(a, m, failed):
     return a["id"] not in failed  # the tool said it failed: it never reached him
 
 
-def answered(m, acts, failed, texts, roots, ops, names, strict=False):
-    """Whether an action answers m. strict (a DM with task roots on): only a
-    send in m's thread, or a reaction on m in a thread, counts."""
+def answered(m, acts, failed, texts, roots, ops, names):
+    """Whether an action answers m."""
     root = m["thread_id"] or m["event_id"]
     for a in acts:
         if not after(a, m, failed):
             continue
-        if a["kind"] in ("react", "task"):
-            if strict and not m["thread_id"]:
-                continue  # a top-level task root's state is checked apart
-            if a["event"] == m["event_id"] and (not (a["helper"] or a.get("line")) or helper_ok(a, texts)):
+        if a["kind"] == "react":
+            if a["event"] == m["event_id"] and (not a["helper"] or helper_ok(a, texts)):
                 return True
             continue
-        if sends_answer(a, m, root, roots, ops, names, strict):
+        if sends_answer(a, m, root, roots, ops, names):
             return True
     return False
 
 
-def stated(m, acts, failed, texts):
-    """The states m, a DM task root, was given: the `task` tool on it, in its
-    channel, with its success line (a call recorded at PostToolUse was checked
-    then), or a reaction helper's success line for it. The Buzz react tool is
-    no state. Each is "done" or "open" (any other state); empty when none."""
-    out = set()
-    for a in acts:
-        if a["kind"] == "send" or a["event"] != m["event_id"] or not after(a, m, failed):
-            continue
-        if a["kind"] == "task" and a.get("channel") == m["channel_id"] and (not a.get("line") or helper_ok(a, texts)):
-            out.add("done" if a.get("state") == "done" else "open")
-        elif a["kind"] == "react" and a["helper"] and helper_ok(a, texts):
-            out.add("done" if helper_done(a, texts) else "open")
-    return out
-
-
-def helper_done(a, texts):
-    """Whether a helper's success line sets a done state (its new reaction
-    names done, or is the adapter's default ✅)."""
-    hm = re.search(r"^%s: (?:\S+ -> (\S+)|\+ (\S+))" % re.escape(a["event"][:8]), texts.get(a["id"], ""), re.M | re.I)
-    new = (hm.group(1) or hm.group(2) or "") if hm else ""
-    return "done" in new.lower() or new == "\u2705"
-
-
-def sends_answer(a, m, root, roots, ops, names, strict=False):
+def sends_answer(a, m, root, roots, ops, names):
     """A send answers m when it lands in m's channel and tags the operator (in
     mentions, or inline as nostr:npub or @Name), replies in m's thread, or is in
-    his DM. strict (a DM with task roots on): only a reply in m's thread."""
+    his DM."""
     if a.get("audience") == "agents":
         return False  # marked for agents only
     in_thread = bool(a["reply"]) and roots.get(a["reply"], a["reply"]) == root
     if a["channel"] and a["channel"] != m["channel_id"]:
         return False
-    if not a["channel"] or strict:
+    if not a["channel"]:
         return in_thread  # no channel: the reply says where it lands
     return in_thread or bool(a["mentions"] & ops) or at_names(a["text"], names) or m["dm"]
 
@@ -642,7 +554,7 @@ def record_path(session):
 
 
 def record(data):
-    """PostToolUse on a Buzz send or react, or the channel's task or task_open tool: append the call to the session's
+    """PostToolUse on a Buzz send or react: append the call to the session's
     record. Claude Code runs PostToolUse only for a call that succeeded (a
     failed one runs PostToolUseFailure), before the next model call. Only the
     main thread's calls, as in the transcript check. Returns why, for the log."""
@@ -658,19 +570,14 @@ def record(data):
     if not acts:
         return "not-buzz"
     a = acts[0]
-    if a["kind"] == "task" and not re.search(HELPER_OK % re.escape(a["event"][:8]),
-                                             response_text(data.get("tool_response")), re.M | re.I):
-        return "task-no-line"  # a refusal: no state was set
     rec = {"ts": now_ms(), "id": tid, "kind": a["kind"]}
     tp = data.get("transcript_path")
     if isinstance(tp, str) and tp and os.path.isfile(tp):
         # What the transcript held when the call was recorded: the messages the
         # agent had seen by then are in it, a message delivered later is not.
         rec["off"] = os.path.getsize(tp)
-    if a["kind"] in ("react", "task"):
+    if a["kind"] == "react":
         rec["event"] = a["event"]
-        if a["kind"] == "task":
-            rec["channel"], rec["state"] = a["channel"], a["state"]
     else:
         # The operator names the text tags, as @Name: the names, never the text.
         names = operator_keys()[1]
@@ -702,16 +609,6 @@ def record(data):
     return a["kind"]
 
 
-def response_text(r):
-    """A PostToolUse tool_response as text: a string, a list of text blocks,
-    or an object holding either as content."""
-    if isinstance(r, dict):
-        r = r.get("content", r.get("text", ""))
-    if isinstance(r, list):
-        r = "\n".join(x.get("text", "") for x in r if isinstance(x, dict) and isinstance(x.get("text"), str))
-    return r if isinstance(r, str) else ""
-
-
 def recorded(session, shown):
     """The session's recorded Buzz calls as actions (idx None, with their time),
     leaving out the ones in `shown`, the tool call ids this turn's transcript
@@ -739,9 +636,8 @@ def recorded(session, shown):
         a = {"id": r["id"], "ts": r["ts"], "idx": None,
              "off": off if isinstance(off, int) and not isinstance(off, bool) and off >= 0 else None}
         if r.get("kind") in ("react", "task"):
-            # A task call's success line was checked when it was recorded.
-            a.update({"kind": r["kind"], "event": str(r.get("event") or "").lower(), "helper": None,
-                      "channel": str(r.get("channel") or "").lower(), "state": r.get("state"), "line": False})
+            # "task": a call that a release before this one recorded (its tool is gone); it answered as a reaction does.
+            a.update({"kind": "react", "event": str(r.get("event") or "").lower(), "helper": None})
         elif r.get("kind") == "send":
             ments = r.get("mentions") if isinstance(r.get("mentions"), list) else []
             a.update({"kind": "send", "channel": str(r.get("channel") or "").lower(),
@@ -757,9 +653,8 @@ def recorded(session, shown):
 MAX_NAMED = 3
 
 
-def describe(m, need=None):
-    """One message and the ready call that answers it. need, for a DM task
-    root: (it needs a state, it needs a send in its thread)."""
+def describe(m):
+    """One message and the ready call that answers it."""
     where = "DM" if m["dm"] else "channel"
     if m["thread_id"] and m["thread_id"] != m["event_id"]:
         where += ", thread " + m["thread_id"][:12]
@@ -767,16 +662,7 @@ def describe(m, need=None):
         where += ", catch-up"
     send = ('send(channel="%s", reply="%s", mentions=["%s"], audience="everyone", text=...)'
             % (m["channel_id"], m["event_id"], m["author"]))
-    if need is None:
-        return "Message %s (%s): %s, or react on %s." % (m["event_id"], where, send, m["event_id"])
-    task = 'task(channel="%s", id="%s", state="open")' % (m["channel_id"], m["event_id"])
-    if need[0] and need[1]:
-        what = "set its state with the buzz channel's %s, and answer in its thread: %s." % (task, send)
-    elif need[0]:
-        what = "set its state with the buzz channel's %s." % task
-    else:
-        what = "answer in its thread: %s." % send
-    return "Message %s (%s, a task root): %s" % (m["event_id"], where, what)
+    return "Message %s (%s): %s, or react on %s." % (m["event_id"], where, send, m["event_id"])
 
 
 def block(reason):
@@ -827,39 +713,11 @@ def main(mode="stop"):
             mine.append(m)
         # Calls the transcript does not show yet (see the top): the record's.
         recs = recorded(session, set(a["id"] for a in acts)) if mine else []
-        task_roots = task_roots_on()
-        open_msgs, earlier, late, need = [], [], [], {}
+        open_msgs, earlier, late = [], [], []
         for m in mine:
-            strict = task_roots and m["dm"]
-            if strict and not m["thread_id"]:
-                # A DM task root: a state, and a send in its thread unless it is
-                # one or two words.
-                states = stated(m, acts, failed, texts)
-                rec_states = stated(m, recs, failed, texts) if recs else set()
-                has_state = bool(states)
-                used_recs = False
-                if not has_state and rec_states:
-                    has_state = used_recs = True
-                # A short root only opens a topic: no reply, unless it was set
-                # done (an answered ask needs its answer in the thread).
-                short = m["words"] is not None and m["words"] <= ROOT_WORDS and m["chars"] <= ROOT_CHARS
-                has_reply = short and "done" not in (states | rec_states)
-                has_reply = has_reply or answered(m, acts, failed, texts, roots, ops, names, True)
-                # A root delivered again after the session was away, which its
-                # thread shows the agent already answered (answered_before).
-                has_reply = has_reply or answered_before(m, msgs)
-                if recs and not has_reply and answered(m, recs, failed, texts, roots, ops, names, True):
-                    has_reply = used_recs = True
-                if has_state and has_reply:
-                    if used_recs:
-                        late.append(m)
-                    continue
-                need[m["event_id"]] = (not has_state, not has_reply)
-                open_msgs.append(m)
+            if answered(m, acts, failed, texts, roots, ops, names):
                 continue
-            if answered(m, acts, failed, texts, roots, ops, names, strict):
-                continue
-            if recs and answered(m, recs, failed, texts, roots, ops, names, strict):
+            if recs and answered(m, recs, failed, texts, roots, ops, names):
                 late.append(m)
                 continue
             if answered_before(m, msgs):
@@ -879,25 +737,16 @@ def main(mode="stop"):
             return 0
         shown, more = open_msgs[:MAX_NAMED], len(open_msgs) - MAX_NAMED
         parts = ["Reply guard: your operator messaged you on Buzz and has no answer there yet; terminal text"
-                 " does not reach them.", " ".join(describe(m, need.get(m["event_id"])) for m in shown)]
+                 " does not reach them.", " ".join(describe(m) for m in shown)]
         if more > 0:
             parts.append("+%d more." % more)
-        if any(m["event_id"] not in need for m in open_msgs):
-            parts.append("A reaction counts too: the Buzz react tool"
-                         + (", or one of your reaction helpers (%s) as <helper> <id> <state>" % ", ".join(HELPERS)
-                            if HELPERS else "") + ".")
-        if task_roots and any(m["dm"] for m in open_msgs):
-            parts.append("In a DM (task_roots on), reply to the message itself or to its thread's root, never"
-                         " to a message of your own and never at the top level.")
-        if need:
-            parts.append("A task root (a top-level DM from your operator, with task_roots on) is answered in its"
-                         " thread, never at the top level"
-                         + ("; one of your reaction helpers (%s) as <helper> <id> <state> also sets its state"
-                            % ", ".join(HELPERS) if HELPERS else "") + ".")
+        parts.append("A reaction counts too: the Buzz react tool"
+                     + (", or one of your reaction helpers (%s) as <helper> <id> <state>" % ", ".join(HELPERS)
+                        if HELPERS else "") + ".")
         parts.append("Then stop.")
         reason = " ".join(parts)
         log(session, "block", why="unanswered", open=ids(open_msgs),
-            roots=[i[:12] for i in need], ms=ms())
+            ms=ms())
         block(reason)
         return 0
     except Exception as e:

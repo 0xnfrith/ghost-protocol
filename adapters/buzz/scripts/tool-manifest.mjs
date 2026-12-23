@@ -9,7 +9,7 @@
 //                                               after you have read a skill's human line against its changed body and it is
 //                                               still true (or you made it so): sets the file's human_stamp to its body now
 //
-// The tools come from the servers' own lists, never a hand-typed one: the Buzz channel's src/channel-tools.mjs (all seven,
+// The tools come from the servers' own lists, never a hand-typed one: the Buzz channel's src/channel-tools.mjs (all three,
 // whatever features are on: `listed` says when each one is) and gp-profile's docker/gp/profiletool.mjs and storagetool.mjs. Each
 // tool's skill is the skill file its server serves. A tool's eval cases are the `claude plugin eval` cases under skill-evals/
 // (skill-evals/<server>/<case>/prompt.md and graders/<grader>.md) whose tool_used graders name it; a tool with none shows an
@@ -145,7 +145,7 @@ export async function manifest({ evalsDir = EVALS } = {}) {
 }
 
 // The chat's message-link scheme followed by :// is a word the public scan refuses in a file (the code spells it in parts,
-// src/task-index.mjs SCHEME). A tool's own words name such a link, so the manifest writes the two slashes as \u002f: the same
+// src/message-link.mjs). A tool's own words name such a link, so the manifest writes the two slashes as \u002f: the same
 // JSON value when parsed, and no such word in the file.
 const SCHEME_LINK = new RegExp(`${["bu", "zz"].join("")}://`, "g");
 export const render = (m) => `${JSON.stringify(m, null, 2).replace(SCHEME_LINK, (w) => `${w.slice(0, -2)}\\u002f\\u002f`)}\n`;

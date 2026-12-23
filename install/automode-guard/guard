@@ -78,12 +78,6 @@
 # settings file, the snapshot or the ledger unreadable or not what it should
 # be), and one more when it runs again.
 #
-# With BUZZ_TASK_OPEN_EMOJI set, each question and each message that the
-# check can't run is a task root: once it is sent and on record, the guard
-# puts the open state on it through the adapter's one-shot task (`launch.mjs
-# task set`). Best effort: a failure is logged, and the message still counts
-# as sent. The all-clear and the guard's replies in a thread get no state.
-#
 # The installer (install/lib/service.sh, step 14) copies this script and the
 # Buzz adapter into a root-owned folder,
 # /usr/local/lib/ghost-protocol/<name>/automode-guard/, so the instance's user
@@ -153,8 +147,7 @@
 # Buzz channel), GP_GUARD_MENTIONS (public keys, space-separated; the owner
 # is always one), GP_GUARD_SEND_PATH (the adapter's PATH, for the key
 # command; default /usr/local/bin:/usr/bin:/bin), and the adapter's own
-# BUZZ_RELAY_URL and BUZZ_KEY_COMMAND, and BUZZ_TASK_OPEN_EMOJI with its
-# BUZZ_TASK_OPEN_EMOJI_URL (empty: no state). The guard itself runs /bin/bash,
+# BUZZ_RELAY_URL and BUZZ_KEY_COMMAND. The guard itself runs /bin/bash,
 # /usr/bin/python3 and /usr/bin/git, with PATH=/usr/bin:/bin; only the
 # adapter's process gets GP_GUARD_SEND_PATH.
 #
@@ -177,7 +170,7 @@
 #       on an error it did not plan for (the log names its type only).
 #
 # Tests only (GP_TEST=1): GP_GUARD_SEND (a command that stands in for
-# `node launch.mjs`: it gets `send …`, `thread …` or `task …`), GP_GUARD_RETRY_SECS
+# `node launch.mjs`: it gets `send …` or `thread …`), GP_GUARD_RETRY_SECS
 # (default 5), GP_GUARD_STATE (the dry run's state folder), GP_GUARD_NOW (the
 # time, for expiry dates), GP_GUARD_FAULT (one fault point: classify raises;
 # settings-changed and settings-replaced change the settings file between its
@@ -241,9 +234,6 @@ NODE = E.get("GP_GUARD_NODE", "")
 CHANNEL = E.get("GP_GUARD_CHANNEL", "")
 MENTIONS = E.get("GP_GUARD_MENTIONS", "").split()
 ADAPTER_STUB = E.get("GP_GUARD_SEND", "") if TEST else ""
-# The reaction that marks an alert open (a task root), from the unit (the
-# manifest's buzz_task_open_emoji); empty: alerts get no state.
-TASK_EMOJI = E.get("BUZZ_TASK_OPEN_EMOJI", "")
 RETRY_SECS = float(E.get("GP_GUARD_RETRY_SECS", "5")) if TEST else 5.0
 NOW = int(E["GP_GUARD_NOW"]) if TEST and re.fullmatch(r"[0-9]{1,12}", E.get("GP_GUARD_NOW", "")) else int(time.time())
 FAULT = E.get("GP_GUARD_FAULT", "") if TEST else ""   # a test's fault point (see the head)
@@ -906,28 +896,6 @@ def send(text, reply=None, mention=True):
     return m.group(1)
 
 
-def mark_open(event_id):
-    """Best effort, once an alert went out and its state is written: the open
-    state on it, so the alert is a task root (the Buzz adapter's one-shot
-    task, src/task.mjs). Only with BUZZ_TASK_OPEN_EMOJI set, and never on a
-    dry run. It never raises, and can't change whether the alert counts as
-    sent (that is already written): a failure is logged, never retried."""
-    if not TASK_EMOJI or DRY:
-        return
-    if not event_id:
-        log("alert NOT marked open: the send printed no event id")
-        return
-    try:
-        rc, _ = adapter(["task", "set", "--channel", CHANNEL, "--id", event_id, "--state", "open"], timeout=60)
-    except Exception as e:   # anything: the alert went out, and must not be sent again
-        log(f"alert NOT marked open: {type(e).__name__}")
-        return
-    if rc == 0:
-        log("alert marked open (a task root)")
-    else:
-        log("alert NOT marked open: " + (f"the task tool exited {rc}" if rc != -1 else "the task tool did not run"))
-
-
 def read_replies(alerts):
     """The replies in the open messages' threads: {root: [reply, ...]}, or None when the read failed."""
     roots = sorted({a["id"] for a in alerts.values()})
@@ -1248,8 +1216,6 @@ def ask(state, view):
         # A new message replaces the old one, whose thread is no longer read.
         state["alerts"][kind] = {"id": eid, "rules": sorted(current), "handled": [], "posted": NOW}
         write_state(state)
-        # Only now, with the question on record: its open state.
-        mark_open(eid)   # guard:markopen
     return posted, ok
 
 
@@ -1290,7 +1256,6 @@ def main():
         state["check"] = now
         write_state(state)
         log("the check is broken; reported")
-        mark_open(eid)   # guard:markopen
         return 1
     c = view["classes"]
     log(f"rules not on record: {len(c['unmade'])}; rules on record that are gone: {len(c['gone'])}; "
@@ -1339,7 +1304,6 @@ def report_failure(e):
                 state["check"] = now
                 write_state(state)
                 log("the check is broken; reported")
-                mark_open(eid)   # guard:markopen
     except Exception as e2:
         log(f"the failure could not be reported either ({type(e2).__name__})")
     return 1

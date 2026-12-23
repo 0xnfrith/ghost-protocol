@@ -151,7 +151,7 @@ test("a tool the machine does not use, or one on no list, is refused even when t
 
 test("what is not a Buzz tool call gets nothing from it", () => {
   const guard = join(WORK, "no-such-file.json");
-  for (const stdin of [call("Bash"), call("mcp__other__delete"), call("mcp__plugin_ghost-protocol_chrome__task_open")]) {
+  for (const stdin of [call("Bash"), call("mcp__other__delete"), call("mcp__plugin_ghost-protocol_chrome__status")]) {
     const r = run(stdin, { guard });
     verdict(r, "allow");
     assert.equal(r.log, "", stdin);
@@ -219,7 +219,7 @@ test("destructive-deny, the operator's opt-in deny list, stands aside for a host
   assert.equal(existsSync(join(WORK, `data${runs}`, "hooks", "destructive-deny.log")), false, "it logged a decision that hosted-guard's is");
 });
 
-test("the buzz channel's own tools are checked on a list of their own: task_open, task_update and the rest pass, any other is refused", () => {
+test("the buzz channel's own tools are checked on a list of their own: each passes, any other is refused", () => {
   const guard = keep(sign("/allow all"));
   for (const tool of CHANNEL_SAFE) {
     for (const name of [`${CHANNEL}${tool}`, `mcp__buzz-channel__${tool}`]) {
@@ -229,7 +229,7 @@ test("the buzz channel's own tools are checked on a list of their own: task_open
     }
   }
   // A channel tool on no list is off, even with every destructive tool allowed, and a Buzz tool's name does not open it.
-  for (const tool of ["something_new", "send", "delete", "task_delete", "Task_open"]) {
+  for (const tool of ["something_new", "send", "delete", "Status", "task", "task_open", "task_update", "task_list"]) {
     const r = run(call(`${CHANNEL}${tool}`), { guard });
     const reason = verdict(r, "deny", `\`${tool}\``, "not one this machine uses");
     assert.ok(!reason.includes("/allow"), `${tool}: the owner cannot turn it on, so the reason does not say how`);
@@ -237,7 +237,12 @@ test("the buzz channel's own tools are checked on a list of their own: task_open
   // Not hosted: nothing.
   verdict(run(call(`${CHANNEL}something_new`)), "allow");
   // Without node the wrapper refuses them too: they are not among the five that let the agent say so.
-  verdict(run(call(`${CHANNEL}task_open`), { guard, path: bin, shell: "bash" }), "deny", "owner guard could not run");
+  verdict(run(call(`${CHANNEL}status`), { guard, path: bin, shell: "bash" }), "deny", "owner guard could not run");
+});
+
+test("every tool the channel can list is on the guard's list of the channel's tools", async () => {
+  const { ALL_TOOLS } = await import("../src/channel-tools.mjs");
+  assert.deepEqual(ALL_TOOLS.map((t) => t.tool.name).sort(), [...CHANNEL_SAFE].sort(), "a new channel tool must be classified in src/owner-guard.mjs");
 });
 
 test("hooks.json wires it for every Buzz tool and every tool of the buzz channel, and for no tool of another server", () => {
@@ -250,5 +255,5 @@ test("hooks.json wires it for every Buzz tool and every tool of the buzz channel
   for (const tool of [...DESTRUCTIVE, ...SAFE, ...OFF, "something_new"]) assert.ok(re.test(`${PLUGIN}${tool}`) && re.test(`mcp__buzz__${tool}`), tool);
   for (const tool of ["send2", "Delete", "delete-it"]) assert.ok(re.test(`${PLUGIN}${tool}`), `${tool}: a name that is on no list still reaches the hook, which refuses it`);
   for (const tool of [...CHANNEL_SAFE, "something_new"]) assert.ok(re.test(`${CHANNEL}${tool}`) && re.test(`mcp__buzz-channel__${tool}`), tool);
-  for (const name of ["Bash", "mcp__plugin_ghost-protocol_buzz-chan__task", "mcp__other__send", "mcp__claude-in-chrome__navigate", "buzz__send", "buzz-channel__task_open"]) assert.ok(!re.test(name), name);
+  for (const name of ["Bash", "mcp__plugin_ghost-protocol_buzz-chan__status", "mcp__other__send", "mcp__claude-in-chrome__navigate", "buzz__send", "buzz-channel__status"]) assert.ok(!re.test(name), name);
 });

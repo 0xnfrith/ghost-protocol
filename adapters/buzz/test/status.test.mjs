@@ -88,7 +88,7 @@ function room(relay, { type = "stream", visibility = type === "dm" ? "private" :
   return id;
 }
 
-test("the line is off by default: no line, only the task tools; presence is its own setting, on by default", async () => {
+test("the line is off by default: no line, no tool of it; presence is its own setting, on by default", async () => {
   const relay = await relayWith();
   const D = room(relay, { type: "dm" });
   const a = await agentChannel(relay, { status: null, env: { BUZZ_DM_MESSAGES: "all", BUZZ_TRUSTED_PUBKEYS: partner.npub } });
@@ -99,7 +99,7 @@ test("the line is off by default: no line, only the task tools; presence is its 
   await pause(800);
   assert.equal(ofAgent(relay, 30315).length, 0, "no line");
   assert.equal(relay.presence().get(agent.pubkey), "online", "presence, with no status line");
-  assert.deepEqual(await toolNames(a.ch), ["task", "task_list", "task_open", "task_update"]);
+  assert.deepEqual(await toolNames(a.ch), []);
   assert.doesNotMatch(a.log(), /status line on/);
   assert.match(a.log(), /presence on/);
 });
@@ -135,7 +135,7 @@ test("on, but not an instance's session (no GP_INSTANCE_NAME): nothing published
   await pause(800);
   assert.deepEqual([ofAgent(relay, 30315).length, ofAgent(relay, 20001).length], [0, 0]);
   assert.match(a.log(), /not an instance that install\/service\/start runs/);
-  assert.deepEqual(await toolNames(a.ch), ["task", "task_list", "task_open", "task_update", "agent_status"], "the read still works");
+  assert.deepEqual(await toolNames(a.ch), ["agent_status"], "the read still works");
 });
 
 test("on, in a session that is not the instance's own claude: nothing published, and said once", async () => {
@@ -254,7 +254,7 @@ test("the status tool names the task and the wait; agent_status and `launch.mjs 
   const relay = await relayWith();
   const a = await agentChannel(relay, { env: { BUZZ_STATUS_AGENTS: reader.npub } });
   await waitLine(relay, "idle");
-  assert.deepEqual(await toolNames(a.ch), ["task", "task_list", "task_open", "task_update", "status", "agent_status"]);
+  assert.deepEqual(await toolNames(a.ch), ["status", "agent_status"]);
   const tool = (await a.ch.client.listTools()).tools.find((t) => t.name === "status");
   for (const rule of ["issue id", "customer's name", "an address", "a secret", "a path under a customer's tenant", "every member of the relay"]) {
     assert.ok(tool.description.includes(rule), `the description says: ${rule}`);
@@ -309,22 +309,12 @@ test("the status tool names the task and the wait; agent_status and `launch.mjs 
   assert.match(usage.stderr, /usage: status read/);
 });
 
-test("a task set done clears the task and its wait; a clean stop sends presence offline", async () => {
+test("a clean stop sends presence offline", async () => {
   const relay = await relayWith();
-  const C = room(relay);
   const a = await agentChannel(relay);
   await waitLine(relay, "idle");
-  await waitFor(() => relay.latestSubscription()?.mentions.includes(C), { what: "the room" });
-  const m = message(partner.secret, { channel: C, mention: agent.pubkey, content: "a task" });
-  relay.publish(m);
-  a.turn("busy");
-  await waitLine(relay, `working | task: task ${m.id.slice(0, 8)}`);
   await callTool(a.ch, "status", { task: "#9 tidy", waits_on: "a review" });
-  a.turn("idle");
   await waitLine(relay, "waiting | task: #9 tidy | waits on: a review");
-  const done = await callTool(a.ch, "task", { channel: C, id: m.id, state: "done" });
-  assert.equal(done.isError, undefined, JSON.stringify(done));
-  await waitLine(relay, "idle", "idle after done");
   await a.ch.close();
   await waitFor(() => ofAgent(relay, 20001).some((e) => e.content === "offline"), { what: "presence offline" });
   await waitFor(() => !relay.presence().has(agent.pubkey), { what: "no presence held" });

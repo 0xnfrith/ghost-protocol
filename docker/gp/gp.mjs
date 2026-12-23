@@ -22,7 +22,7 @@
 //   gp chrome start|mcp            the agent's one shared Chrome on the machine's desktop, and the browser tools for claude (chrome.mjs)
 //   gp order call POST <path> ...  one signed call of a hosted agent to its order service: media links and reel counts (order.mjs)
 //   gp brand status|name|create|wait|look|join|media|posted|sync|watch  the brand's Buzz git repository: made or joined with the owner's yes, and saved by itself (brand.mjs)
-//   gp owner show|set|unset|add|remove   what the owner decided about their agent: the decisions they keep, how they read, task roots, id patterns (owner.mjs)
+//   gp owner show|set|unset|add|remove   what the owner decided about their agent: the decisions they keep, how they read, id patterns (owner.mjs)
 //   gp managed show|install        the managed baseline drop-in of a box with a root helper: what is installed, and the helper's check and install of the agent's candidate (managed.mjs)
 //   gp backup status|list|pack|unpack  the agent packed for a backup, encrypted on the machine to the order service's backup recipient, and a backup unpacked into a new folder (backup.mjs)
 //   gp bridge                      the Desktop bridge's container end, for an agent whose key Buzz Desktop holds: JSON lines on stdin and stdout (bridge.mjs)

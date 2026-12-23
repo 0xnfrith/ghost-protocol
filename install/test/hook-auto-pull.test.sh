@@ -231,6 +231,26 @@ sed 's#^dir = .*#dir = "~/single"#' "$FIX/manifests/good-v0-under-root.toml" >"$
 gp_case "repos/: a single-folder instance (no root) leaves repos/ alone" nopull "gh pr merge 3 -R example/tools" "$T"
 git -C "$I" checkout -q -- .ghost-protocol/instance.toml
 
+# --- keys an earlier release's manifest had: every hook that reads the manifest works as before, and says it once
+OLDLOG="$DATA/hooks/old-settings-instance.log"
+[ ! -e "$OLDLOG" ] && ok "no old key: nothing said" || bad "no old key, and said: $(cat "$OLDLOG")"
+{ cat "$FIX/manifests/good-v1.toml"; printf '\n[automode_guard]\nenabled = "false"\nbuzz_task_open_emoji = "open-loop"\nbuzz_task_open_emoji_url = ""\n\n[memory_backup]\nenabled = "false"\nbuzz_task_open_emoji = "a bad value"\nbuzz_task_open_emoji_url = "nor this"\n'; } >"$I/.ghost-protocol/instance.toml"
+git -C "$I" update-index --assume-unchanged .ghost-protocol/instance.toml
+case_ "old keys in the manifest: the hook still pulls" pull Bash "gh pr merge 12 --squash" "$I"
+case_ "old keys in the manifest: and again" pull Bash "gh pr merge 12 --squash" "$I"
+for h in automode-drift chrome-guard load-proof; do
+    HOOK_WAS="$HOOK"; HOOK="$SRC/hooks/$h"
+    hook "$(jq -cn --arg cwd "$I" '{session_id:"s", source:"startup", cwd:$cwd, tool_name:"mcp__claude-in-chrome__navigate", tool_input:{}}')"
+    quiet_rc0 && ok "old keys in the manifest: $h exits 0, no error" || bad "old keys in the manifest: $h (exit $(cat "$T/rc")): $(head -c 200 "$T/err")"
+    HOOK="$HOOK_WAS"
+done
+[ "$(wc -l <"$OLDLOG" | tr -d ' ')" = 1 ] && ok "old keys in the manifest: one log line, however many hooks ran" || bad "old keys: the log: $(cat "$OLDLOG" 2>&1)"
+grep -q 'automode_guard.buzz_task_open_emoji, automode_guard.buzz_task_open_emoji_url, memory_backup.buzz_task_open_emoji, memory_backup.buzz_task_open_emoji_url: no longer used' "$OLDLOG" \
+    && ok "  it names each key" || bad "  it does not name each key"
+grep -q 'bad value\|nor this' "$OLDLOG" && bad "  it has a value" || ok "  and no value"
+git -C "$I" update-index --no-assume-unchanged .ghost-protocol/instance.toml
+git -C "$I" checkout -q -- .ghost-protocol/instance.toml
+
 # --- a fast-forward that stops PART-WAY is told to the agent (a required
 # smudge filter fails after a.txt is already written, like a failed Git LFS download)
 printf '*.bin filter=bad\n' >"$T/gpseed/.gitattributes"; echo a >"$T/gpseed/a.txt"

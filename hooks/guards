@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# guards: a Claude Code PreToolUse hook on Bash, on Write, Edit, MultiEdit and NotebookEdit, and on the Buzz tools that post text (send, reply_in_subthread, edit, and the channel's
-# task_open). It holds the general manners of a personal agent that a check can see, for every owner alike, and refuses a call that breaks
+# guards: a Claude Code PreToolUse hook on Bash, on Write, Edit, MultiEdit and NotebookEdit, and on the Buzz tools that post text (send, reply_in_subthread, edit).
+# It holds the general manners of a personal agent that a check can see, for every owner alike, and refuses a call that breaks
 # one, saying what is wrong and what to write instead. The guards, each by its name:
 #   secrets        a message that holds a secret (a key, a token, a private key, a password-manager reference) or a card number
 #   environment    a shell command that prints the environment, or the value of a setting that looks like a secret;

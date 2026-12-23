@@ -6,8 +6,6 @@
 //   node launch.mjs buzz-mcp   Block's buzz-mcp, for replies (built by scripts/build-buzz-mcp.sh)
 //   node launch.mjs send …     one message, then exit (src/send.mjs; the
 //                              arguments after `send` and stdin go to it)
-//   node launch.mjs task …     one task root's state set, or the open ones
-//                              listed, then exit (src/task-cli.mjs)
 //   node launch.mjs status read [--agent <key>]…
 //                              the agents' status lines and presence, one
 //                              JSON line each, then exit (src/status-cli.mjs;
@@ -40,7 +38,7 @@
 //       an MCP initialize, and the server's answer. It prints the server's
 //       name, or why there was no answer, and exits 0 only when it answered.
 //       install/keyservice/setup runs it as the instance's user.
-//   node launch.mjs serve channel|buzz-mcp|send|task|git …
+//   node launch.mjs serve channel|buzz-mcp|send|git …
 //       the key service's side, run by systemd as the key's user, one
 //       process per connection. It takes the key from the file descriptor
 //       systemd opened for it (OpenFile=…:buzz-key), sets it from inside
@@ -180,7 +178,6 @@ const scripts = {
   channel: () => join(ROOT, "src", "channel.mjs"),
   "buzz-mcp": buzzMcpScript,
   send: () => join(ROOT, "src", "send.mjs"),
-  task: () => join(ROOT, "src", "task-cli.mjs"),
   thread: () => join(ROOT, "src", "thread.mjs"),
   status: () => join(ROOT, "src", "status-cli.mjs"),
   git: () => join(ROOT, "src", "git-auth.mjs"),
@@ -188,13 +185,13 @@ const scripts = {
 // The key service runs only these; the one-shot thread read is the guard's,
 // which never runs with a key service, and the status line is not served
 // there (yet).
-const SERVED = new Set(["channel", "buzz-mcp", "send", "task", "git"]);
+const SERVED = new Set(["channel", "buzz-mcp", "send", "git"]);
 
 /** Today's way: the key from BUZZ_KEY_COMMAND, handed to the server in its own environment. */
 async function launch(target) {
   // The git sign-in runs only on the key service's side (serve git).
   if (!Object.hasOwn(scripts, target) || target === "git") {
-    fail("usage: launch.mjs channel|buzz-mcp|send|task|thread|status, or launch.mjs serve channel|buzz-mcp|send|task|git");
+    fail("usage: launch.mjs channel|buzz-mcp|send|thread|status, or launch.mjs serve channel|buzz-mcp|send|git");
   }
 
   ensureDeps();
@@ -228,9 +225,6 @@ async function launch(target) {
 async function pipeTo(target, folder) {
   if (target === "send") {
     fail("BUZZ_KEY_SOCKET is set, but the one-shot send has no socket: run it on the key service's side (launch.mjs serve send)");
-  }
-  if (target === "task") {
-    fail("BUZZ_KEY_SOCKET is set, but the one-shot task has no socket: use the channel's task tools, or run it on the key service's side (launch.mjs serve task)");
   }
   if (target === "thread") fail("BUZZ_KEY_SOCKET is set, but the one-shot thread read has no socket and no key service side");
   if (target === "status") fail("BUZZ_KEY_SOCKET is set, but the one-shot status read has no socket and no key service side");
@@ -445,7 +439,7 @@ function mcpRootProblem() {
  * key is never in an environment the kernel shows in /proc/<pid>/environ.
  */
 async function serve(target) {
-  if (!SERVED.has(target)) fail("usage: launch.mjs serve channel|buzz-mcp|send|task|git");
+  if (!SERVED.has(target)) fail("usage: launch.mjs serve channel|buzz-mcp|send|git");
   // 1. Nothing may run in this process before the server: no node options
   //    (but --disable-sigusr1) and no loader settings.
   if (process.execArgv.some((option) => !ALLOWED_NODE_OPTIONS.has(option))) {
@@ -518,7 +512,7 @@ async function serve(target) {
   if (target === "buzz-mcp") {
     // One process per connection: when the connection ends, so does buzz-mcp,
     // whatever it still has open. (The channel already stops at the end of
-    // its input; the send reads its text from stdin; the task tool exits.)
+    // its input; the send reads its text from stdin.)
     const quit = () => process.exit(0);
     process.stdin.once("end", quit);
     process.stdin.once("close", quit);

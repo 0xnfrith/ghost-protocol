@@ -355,7 +355,9 @@ ag_world() {   # what changes between C1 and C2
     { cat "$FIX/manifests/good-v1.toml"; printf '\n[automode_guard]\n'
       printf 'snapshot = "config/automode.json"\nbuzz_relay_url = "https://relay.example.com"\n'
       printf 'buzz_key_command = "~/bin/key"\nbuzz_channel = "%s"\nbuzz_mentions = ["%s"]\n' "$CHAN" "$KEY"
-      printf 'read_paths = ["~/bin/key"]\n'; } >"$h/.ghost-protocol/instance.toml"
+      printf 'read_paths = ["~/bin/key"]\n'
+      # Two keys an earlier release had: known, ignored and said.
+      printf 'buzz_task_open_emoji = "open-loop"\nbuzz_task_open_emoji_url = "not a url"\n'; } >"$h/.ghost-protocol/instance.toml"
     mkdir -p "$h/config"; printf '{"allow": [], "hard_deny": [], "soft_deny": []}\n' >"$h/config/automode.json"
     git -C "$h" add -A && git -C "$h" commit -q -m "the auto-mode guard"
     mkdir -p "$T/home/.claude" "$T/home/bin"; printf '{"autoMode": {}}\n' >"$T/home/.claude/settings.json"
@@ -374,6 +376,7 @@ if [ -x /usr/bin/python3 ] && [ -x /usr/bin/git ] && [ "$(id -u)" != 0 ]; then
     ag_world lock; t_stub npm
     ag_update
     check "guard, lockfile changed: exit 0" rc_is 0
+    check "guard, lockfile changed: the manifest's old keys are said, and change nothing" out_has 'note: the manifest still has automode_guard.buzz_task_open_emoji, automode_guard.buzz_task_open_emoji_url: no longer used'
     check "guard, lockfile changed: DONE automode" out_has 'DONE +automode +installed, the timer running'
     check "guard, lockfile changed: the root-owned guard is the new commit's" cmp -s "$LIBD/guard" "$GP/install/automode-guard/guard"
     check "guard, lockfile changed: with the adapter's new dependencies" sh -c "[ -f '$LIBD/buzz/node_modules/nostr-tools/package.json' ] && [ ! -e '$LIBD/buzz/node_modules/some-package' ]"

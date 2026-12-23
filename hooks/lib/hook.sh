@@ -50,6 +50,15 @@ hook_state_dir() {
     fi
 }
 
+# hook_say_old: says once, in a log of its own, which old keys this instance's manifest still has. The file is made only when it is not
+# there (noclobber), so hooks that run side by side say it once too; a folder that cannot be written costs only the line.
+hook_say_old() {
+    local dir
+    dir="$(hook_state_dir)"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    ( set -C; printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(manifest_old_line)" >"$dir/old-settings-$M_NAME.log" ) 2>/dev/null || :
+}
+
 # hook_instance DIR: the instance a session in DIR belongs to, from the
 # manifest (.ghost-protocol/instance.toml) at the top of DIR's git checkout,
 # read and checked as the installer reads it (install/lib/instance.sh).
@@ -75,6 +84,7 @@ hook_instance() {
     . "$GP_DIR/install/lib/instance.sh"
     manifest_load "$top/.ghost-protocol/instance.toml" >/dev/null 2>&1 || return 1
     HOOK_NAME="$M_NAME"
+    [ -z "$MANIFEST_OLD" ] || hook_say_old
     if [ -n "$M_ROOT_DIR" ]; then
         HOOK_ROOT="$(phys "$M_ROOT_DIR")"
         HOOK_HOME="$(phys "$HOOK_ROOT/$M_NAME")"

@@ -28,7 +28,7 @@ test("the committed manifest is what the generator prints: run node scripts/tool
 
 test("it lists every tool each server can serve, from the server's own list, whatever features are on", async () => {
   const [channel, profile] = built.servers;
-  assert.deepEqual(channel.tools.map((t) => t.tool), ["task", "task_list", "task_open", "task_update", "senders", "status", "agent_status"]);
+  assert.deepEqual(channel.tools.map((t) => t.tool), ["senders", "status", "agent_status"]);
   assert.deepEqual(channel.tools.map((t) => t.tool), ALL_TOOLS.map((t) => t.tool.name), "the channel's own list");
   assert.deepEqual(profile.tools.map((t) => t.tool), ["profile_update", "uploadStorage", "downloadStorage"]);
   const st = await import("../../../docker/gp/storagetool.mjs");
@@ -172,9 +172,9 @@ test("the channel serves the skill of each tool it lists, as a resource and a pr
     assert.equal(h.getPrompt(n).messages[0].content.text, text);
   }
   assert.throws(() => h.readResource("skill://buzz-channel/other"), /no resource/);
-  assert.throws(() => skillHandlers(["task"]).readResource(uriOf("status")), /no resource/, "only the skills of the tools listed");
-  const gap = skillHandlers(["task", "no_such_tool"]);
-  assert.deepEqual([gap.missing, gap.listResources().resources.map((r) => r.uri)], [["no_such_tool"], [uriOf("task")]], "a skill that cannot be read is left out and named, and the rest are served");
+  assert.throws(() => skillHandlers(["senders"]).readResource(uriOf("status")), /no resource/, "only the skills of the tools listed");
+  const gap = skillHandlers(["senders", "no_such_tool"]);
+  assert.deepEqual([gap.missing, gap.listResources().resources.map((r) => r.uri)], [["no_such_tool"], [uriOf("senders")]], "a skill that cannot be read is left out and named, and the rest are served");
 });
 
 test("gp-profile serves profile_update's skill always, and the storage skills with storage on", async () => {
@@ -201,14 +201,14 @@ after(async () => {
 test("over stdio, the channel lists its skills as resources and prompts, and its instructions send the agent to them", async () => {
   const dir = tempDir("tool-manifest");
   const reqs = relay.stats.reqs.length;
-  const ch = await startChannel({ relayUrl: relay.url, key: identity(), env: { BUZZ_CHANNELS: "*", BUZZ_STATE_DIR: join(dir, "state"), BUZZ_LOG_FILE: join(dir, "channel.log") } });
+  const ch = await startChannel({ relayUrl: relay.url, key: identity(), env: { BUZZ_CHANNELS: "*", BUZZ_STATUS: "on", GP_INSTANCE_NAME: "t-agent", BUZZ_STATE_DIR: join(dir, "state"), BUZZ_LOG_FILE: join(dir, "channel.log") } });
   await waitFor(() => relay.stats.reqs.slice(reqs).length > 0, { what: "the channel's first request" });
   const tools = (await ch.client.listTools()).tools.map((t) => t.name);
-  assert.deepEqual(tools, ["task", "task_list", "task_open", "task_update"]);
+  assert.deepEqual(tools, ["status", "agent_status"]);
   assert.deepEqual((await ch.client.listResources()).resources.map((r) => r.uri), tools.map(uriOf), "the skills of the tools listed, and no other");
   assert.deepEqual((await ch.client.listPrompts()).prompts.map((p) => p.name), tools);
-  const read = await ch.client.readResource({ uri: uriOf("task_open") });
-  assert.equal(read.contents[0].text, readFileSync(join(REPO, "adapters/buzz/skills/task_open.md"), "utf8"));
-  assert.match(ch.client.getInstructions(), /skill:\/\/buzz-channel\/<tool> \(task, task_list, task_open, task_update\)/);
-  await assert.rejects(ch.client.readResource({ uri: uriOf("status") }), "status is not listed, so neither is its skill");
+  const read = await ch.client.readResource({ uri: uriOf("status") });
+  assert.equal(read.contents[0].text, readFileSync(join(REPO, "adapters/buzz/skills/status.md"), "utf8"));
+  assert.match(ch.client.getInstructions(), /skill:\/\/buzz-channel\/<tool> \(status, agent_status\)/);
+  await assert.rejects(ch.client.readResource({ uri: uriOf("senders") }), "senders is not listed, so neither is its skill");
 });

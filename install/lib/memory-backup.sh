@@ -131,8 +131,6 @@ mb_settings() {
             "$MB_NODE" "$M_MEMORY_BACKUP_CHANNEL" "$M_MEMORY_BACKUP_RELAY_URL" "$M_MEMORY_BACKUP_KEY_COMMAND" \
             "$MB_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
         [ -z "$M_MEMORY_BACKUP_MENTIONS" ] || printf 'MENTIONS=%s\n' "$(printf '%s' "$M_MEMORY_BACKUP_MENTIONS" | tr '\n' ' ' | sed 's/ $//')"
-        [ -z "$M_MEMORY_BACKUP_TASK_EMOJI" ] || printf 'TASK_EMOJI=%s\n' "$M_MEMORY_BACKUP_TASK_EMOJI"
-        [ -z "$M_MEMORY_BACKUP_TASK_EMOJI_URL" ] || printf 'TASK_EMOJI_URL=%s\n' "$M_MEMORY_BACKUP_TASK_EMOJI_URL"
     fi
 }
 

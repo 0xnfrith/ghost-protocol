@@ -23,9 +23,7 @@
 #                          quotes): BUZZ_RELAY_URL and BUZZ_CHANNELS, and any of
 #                          BUZZ_CHANNEL, BUZZ_WATCH_PUBKEY, BUZZ_DM_MESSAGES,
 #                          BUZZ_TRUSTED_PUBKEYS, BUZZ_ALLOWED_PUBKEYS,
-#                          BUZZ_ALLOWLIST_FILE, BUZZ_CATCHUP_MAX_AGE, and the DM
-#                          task roots' BUZZ_TASK_ROOTS, BUZZ_TASK_OPEN_EMOJI,
-#                          BUZZ_TASK_DONE_EMOJI and their _URL settings. Needed
+#                          BUZZ_ALLOWLIST_FILE, BUZZ_CATCHUP_MAX_AGE. Needed
 #                          the first time; afterwards the installed buzz.env is kept
 #                          unless this is given again
 #   --key-from-stdin       the relay private key on stdin (64 hex or nsec1), for

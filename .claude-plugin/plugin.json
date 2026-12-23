@@ -170,64 +170,6 @@
       ],
       "default": "on"
     },
-    "task_roots": {
-      "type": "string",
-      "title": "DM task roots",
-      "description": "off (the default): no task states, and the agent still answers a DM in its own thread. on: every top-level direct message from your operator is a task root. The agent sets its state with the Buzz channel's task tool (open, then done when nothing is left), answers only in its thread, and gives a new topic its own root; the reply guard checks the state and the in-thread answer. Needs Direct messages set to all, with the operator in Trusted people, or a top-level DM without a mention never reaches the agent. With a key service, also set BUZZ_TASK_ROOTS (and the emoji) in its settings: the channel reads them there, the reply guard reads this setting.",
-      "options": [
-        "on",
-        "off"
-      ],
-      "default": "off"
-    },
-    "task_channel": {
-      "type": "string",
-      "title": "Task channel",
-      "description": "The channel id where the Buzz channel's task_open tool posts a new task root when the agent names no channel. Empty (the default): task_open needs a channel named in each call. No tool sets or changes it. The root limit reads it too, to hold task_open's roots to that channel's limits. With a key service, also set BUZZ_TASK_CHANNEL in its settings: the channel reads it there.",
-      "default": ""
-    },
-    "task_assignee_label": {
-      "type": "string",
-      "title": "Task assignee label",
-      "description": "The word before the assignee on a task root's second line, which task_open writes as '<label>: <assignee> (reviewer: <reviewer>), <runs_on>': 1 to 32 letters, digits, spaces, _ and -. Empty (the default): Assignee. With a key service, also set BUZZ_TASK_ASSIGNEE_LABEL in its settings.",
-      "default": ""
-    },
-    "task_open_emoji": {
-      "type": "string",
-      "title": "Task open emoji",
-      "description": "The reaction that marks a task root open: a plain emoji, or the name of your workspace's custom emoji (lower-case letters, digits, _ and -), which then needs its image's URL below. Empty (the default): ⭕.",
-      "default": ""
-    },
-    "task_open_emoji_url": {
-      "type": "string",
-      "title": "Task open emoji image",
-      "description": "Only for a custom Task open emoji: its image's https:// address, which the reaction carries (without it, Buzz shows the name as text). Empty (the default) for a plain emoji.",
-      "default": ""
-    },
-    "task_done_emoji": {
-      "type": "string",
-      "title": "Task done emoji",
-      "description": "The reaction that marks a task root done: a plain emoji, or the name of your workspace's custom emoji (lower-case letters, digits, _ and -), which then needs its image's URL below. Empty (the default): ✅.",
-      "default": ""
-    },
-    "task_done_emoji_url": {
-      "type": "string",
-      "title": "Task done emoji image",
-      "description": "Only for a custom Task done emoji: its image's https:// address, which the reaction carries (without it, Buzz shows the name as text). Empty (the default) for a plain emoji.",
-      "default": ""
-    },
-    "task_emergency_emoji": {
-      "type": "string",
-      "title": "Task emergency emoji",
-      "description": "The reaction that marks a task root an emergency: a plain emoji, or the name of your workspace's custom emoji (lower-case letters, digits, _ and -), which then needs its image's URL below. It must differ from the open and done emoji. Empty (the default): 🚨.",
-      "default": ""
-    },
-    "task_emergency_emoji_url": {
-      "type": "string",
-      "title": "Task emergency emoji image",
-      "description": "Only for a custom Task emergency emoji: its image's https:// address, which the reaction carries (without it, Buzz shows the name as text). Empty (the default) for a plain emoji.",
-      "default": ""
-    },
     "status_line": {
       "type": "string",
       "title": "Status line",

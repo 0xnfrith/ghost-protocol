@@ -9,7 +9,7 @@
 // one channel that mentions the watched identity (or a DM from a trusted person), never the agent's own, from a sender
 // the allowlist admits. So the plugin can hand over nothing the channel would not deliver itself.
 //
-// What the channel does with its key is not here: presence, the working dots, the status line and the task tools all
+// What the channel does with its key is not here: presence, the working dots and the status line all
 // sign their own events, and Desktop signs nothing for them. The agent's Buzz tools (src/bridge-mcp.mjs) still work.
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -123,7 +123,7 @@ async function main() {
     { name: "buzz-channel", version: VERSION },
     { capabilities: { experimental: { "claude/channel": {} }, tools: {} }, instructions: INSTRUCTIONS },
   );
-  // The task tools sign their own reactions, so they are not offered here (README.md, "Desktop bridge").
+  // The channel's own tools need its key, so none is offered here (README.md, "Desktop bridge").
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
   mcp.setRequestHandler(CallToolRequestSchema, async (request) => ({
     content: [{ type: "text", text: `no tool named ${String(request.params.name).slice(0, 40)}: the channel's own tools are off in the Desktop bridge` }],

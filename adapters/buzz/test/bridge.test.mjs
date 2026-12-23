@@ -392,7 +392,7 @@ test("the launcher in the Desktop bridge: it reads no key, runs no key command, 
       if (input) child.stdin.end(input);
       else child.stdin.end();
     });
-  for (const target of ["send", "task", "thread", "status", "git"]) {
+  for (const target of ["send", "thread", "status", "git"]) {
     const r = await run([target]);
     assert.equal(r.code, 2, target);
     assert.match(r.err, /only channel and buzz-mcp run here/, target);

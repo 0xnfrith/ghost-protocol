@@ -31,7 +31,7 @@ import { CORE_MEMORY_MD, PROMPT_MAX, givenParts, systemPrompt } from "./prompt.m
 import { addLocal, ensureAllowlist } from "./allow.mjs";
 import { currentFolders, foldersText } from "./folders.mjs";
 import { DEFAULT_PROFILE_SERVER, profileFromPlugin, profileServerName, retireProfileTool, setProfileTool } from "./mcpentry.mjs";
-import { OWNER_OPTION_NAMES, ownerOptions, readOwner } from "./owner.mjs";
+import { OLD_OPTIONS, readOwner } from "./owner.mjs";
 import { syncRules } from "./rules.mjs";
 import { checkClient, clientCandidatePath, dropCopies, flagged as managedBaseline, installedSha, managedDir, managedLock, managedSetsModel, CLIENT, stage as stageBaseline, stageClient, waitInstalled } from "./managed.mjs";
 
@@ -85,7 +85,7 @@ export function seedFromEnv(env) {
 /** Whether the volume is a Desktop bridge agent's: Buzz Desktop holds its key (init --agent; adapters/buzz/README.md, "Desktop bridge"). */
 export const bridged = (cfg) => cfg.bridge === true && /^[0-9a-f]{64}$/.test(cfg.agent ?? "");
 
-export function pluginOptions(cfg, owner = {}) {
+export function pluginOptions(cfg) {
   return {
     buzz_relay_url: cfg.relay_url,
     // A bridged agent has no key here: the adapter's launcher runs the bridge forms of the channel and the Buzz tools,
@@ -104,19 +104,17 @@ export function pluginOptions(cfg, owner = {}) {
     unattended: "on",
     load_proof: "off",
     status_line: cfg.status_line === "on" ? "on" : "off",
-    // Task roots and their reactions, as the owner set them (gp owner): none of them when the owner set none, so the plugin's defaults hold.
-    ...ownerOptions(owner),
   };
 }
 
 /**
- * The user's settings' plugin options (the free build's place for them) with the owner's task settings as they are now: each one the owner set is there, and each one setup wrote
- * at an earlier start that the owner has since unset is taken out. One the owner wrote there by hand, and setup never did, stays. Returns the names setup wrote, for the record.
+ * Takes out of the plugin options in the user's settings the ones an earlier release's setup wrote and the plugin has no more (`wrote`, its record). One the owner
+ * wrote there by hand stays: Claude Code passes over an option the plugin does not have. Returns the names it took out.
  */
-export function ownerOptionsInto(options, owner, before = []) {
-  const now = ownerOptions(owner);
-  for (const n of OWNER_OPTION_NAMES) if (!(n in now) && before.includes(n)) delete options[n];
-  return Object.keys(now);
+export function dropOldOptions(options, wrote) {
+  const gone = OLD_OPTIONS.filter((n) => Array.isArray(wrote) && wrote.includes(n) && n in options);
+  for (const n of gone) delete options[n];
+  return gone;
 }
 
 export function manifestText() {
@@ -381,16 +379,15 @@ export function setup(env = process.env) {
   if (profileFromPlugin(env)) {
     for (const name of new Set([DEFAULT_PROFILE_SERVER, profileServerName(env, note)])) if (retireProfileTool(name)) note(`the profile tool comes from a plugin: the user-level entry ${name} is taken out`);
   } else setProfileTool(true, { name: profileServerName(env, note) });
-  const owner = readOwner({ note });
-  const opts = pluginOptions(cfg, owner);
+  const opts = pluginOptions(cfg);
   const s = readJson(L.claudeSettings);
   // A box with the root helper (GP_MANAGED_BASELINE=1) keeps the plugin's options and the Buzz tools' allow in the managed baseline (managed.mjs), once; any other agent keeps them here.
   const managed = managedBaseline(env);
   if (!managed) {
     s.pluginConfigs ??= {};
     s.pluginConfigs[PLUGIN_ID] = { ...(s.pluginConfigs[PLUGIN_ID] ?? {}), options: { ...(s.pluginConfigs[PLUGIN_ID]?.options ?? {}), ...opts } };
-    const wroteOwner = ownerOptionsInto(s.pluginConfigs[PLUGIN_ID].options, owner, readJson(L.ownerOptions).names ?? []);
-    writeJson(L.ownerOptions, { names: wroteOwner });
+    const gone = dropOldOptions(s.pluginConfigs[PLUGIN_ID].options, readJson(L.ownerOptions).names);
+    if (gone.length) note(`plugin options no longer used, taken out: ${gone.join(", ")}`);
     s.permissions ??= {};
     s.permissions.allow = [...new Set([...(s.permissions.allow ?? []), "mcp__plugin_ghost-protocol_buzz", "mcp__plugin_ghost-protocol_buzz-channel"])].sort();
   } else s.permissions ??= {};
@@ -402,6 +399,7 @@ export function setup(env = process.env) {
   const managedModel = managedSetsModel();
   const defaults = claudeDefaults(s, new Date(), { managedModel });
   writeJson(L.claudeSettings, s);
+  if (!managed) rmSync(L.ownerOptions, { force: true });
   if (defaults.seen) writeJson(L.claudeDefaults, defaults.seen);
   for (const k of defaults.removed) note(`a managed drop-in sets the model: the ${k} the image set in the user's settings is taken out`);
   if (managed && managedModel) stagedClient = migrateOwnerChoice();
@@ -448,7 +446,7 @@ export function setup(env = process.env) {
   for (const line of lay.log.split("\n")) if (line.trim()) note(`layout: ${line.trim()}`);
   if (lay.bad || lay.hook === "not" || lay.dirs === "not") note(`layout: not all of it is in place (folders ${lay.bad ? "in the way" : "ok"}, worktree hook ${lay.hook}, shared folders ${lay.dirs}); the start goes on`);
   // GHOST Protocol's rules files, and the one made from the owner's settings (rules.mjs): Claude Code loads them as user rules, outside the system prompt.
-  const rules = syncRules({ owner });
+  const rules = syncRules({ owner: readOwner({ note }) });
   if (rules.state === "refused") note(`rules: ${rules.why}; the rules files are not put in place`);
   else if (rules.state === "changed") note(`rules: wrote ${rules.wrote.join(", ") || "none"}; took out ${rules.removed.join(", ") || "none"}`);
   for (const n of rules.kept) note(`rules: ${n} in the rules folder is not one GHOST Protocol wrote: kept, and the shipped one is not put`);

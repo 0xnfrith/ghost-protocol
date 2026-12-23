@@ -217,10 +217,9 @@ KEYS = {
     "SEND_PATH": f"{PLAIN}(:{PLAIN})*",
     "MAX_FILE_KB": r"[1-9][0-9]{0,6}",
     "MAX_REMOVED_PERCENT": r"[1-9][0-9]?|100",
-    # The reaction that marks an alert open (a task root): a custom emoji's
-    # name with its image's URL, or one plain emoji. Unset: alerts get no state.
-    "TASK_EMOJI": r"[a-z0-9_-]{1,64}|[^\x00-\x7f\s]{1,64}",
-    "TASK_EMOJI_URL": r"https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]+",
+    # Two settings an earlier release wrote, which marked an alert with a reaction: known still, whatever they hold, and not used.
+    "TASK_EMOJI": r".*",
+    "TASK_EMOJI_URL": r".*",
 }
 REQUIRED = ("NAME", "FOLDER", "REMOTE", "BRANCH", "STATE")
 
@@ -559,7 +558,7 @@ def launcher():
 
 
 def run_launcher(args, text, timeout):
-    """Runs the launcher with args (text on stdin, or none), in the send's
+    """Runs the launcher with args (text on stdin), in the send's
     environment: the credentials, the relay settings, its own XDG folders,
     all gone again afterwards. Returns the completed process; raises as
     subprocess.run does."""
@@ -570,7 +569,6 @@ def run_launcher(args, text, timeout):
     env = {k: v for k, v in E.items() if not k.startswith("GP_MB_")}
     env["PATH"] = SEND_PATH
     env.update({"BUZZ_RELAY_URL": S.get("RELAY_URL", ""), "BUZZ_KEY_COMMAND": S.get("KEY_COMMAND", "")})
-    env.update({"BUZZ_TASK_OPEN_EMOJI": S.get("TASK_EMOJI", ""), "BUZZ_TASK_OPEN_EMOJI_URL": S.get("TASK_EMOJI_URL", "")})
     for sub in ("config", "cache", "data", "state"):
         p = os.path.join(scratch, sub)
         os.mkdir(p, 0o700)
@@ -578,40 +576,17 @@ def run_launcher(args, text, timeout):
     try:
         for var, value in credentials():
             env[var] = value
-        if text is None:
-            return subprocess.run(base + args, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=timeout, env=env, cwd="/")
         return subprocess.run(base + args, input=text, capture_output=True, text=True, timeout=timeout, env=env, cwd="/")
     finally:
         env.clear()
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def mark_open(event_id):
-    """Best effort, once an alert went out and its state is written: the open
-    state on it, so the alert is a task root (the Buzz adapter's one-shot
-    task, src/task.mjs). Only with TASK_EMOJI in the settings. It never
-    raises, and can't change whether the alert counts as sent (that is
-    already written): a failure is logged, never retried."""
-    if not S.get("TASK_EMOJI") or not CHANNEL:
-        return
-    if not event_id:
-        log("alert NOT marked open: the send printed no event id")
-        return
-    try:
-        r = run_launcher(["task", "set", "--channel", CHANNEL, "--id", event_id, "--state", "open"], None, 60)
-    except Exception as e:   # anything: the alert went out, and must not be sent again
-        log(f"alert NOT marked open: {type(e).__name__}")
-        return
-    log("alert marked open (a task root)" if r.returncode == 0 else f"alert NOT marked open: the task tool exited {r.returncode}")
-
-
 def send(text):
-    """(True, the event id or None) when the message went out (or there is
-    nowhere to send it), else (False, None)."""
+    """True when the message went out (or there is nowhere to send it)."""
     if not CHANNEL:
         log("alert (no Buzz channel in the settings; logged only): " + text.splitlines()[0])
-        return True, None
+        return True
     args = ["send", "--channel", CHANNEL]
     for m in MENTIONS:
         args += ["--mention", m]
@@ -620,13 +595,12 @@ def send(text):
     except (subprocess.TimeoutExpired, OSError) as e:
         if str(e) != "no launcher":
             log(f"alert NOT sent: {type(e).__name__}")
-        return False, None
+        return False
     if r.returncode != 0:
         log(f"alert NOT sent: the send exited {r.returncode}")
-        return False, None
+        return False
     log("alert sent")
-    m = re.search(r"^sent ([0-9a-f]{64})$", r.stdout or "", re.M)
-    return True, (m.group(1) if m else None)
+    return True
 
 
 def alert(which, now, text, clear_text):
@@ -642,11 +616,10 @@ def alert(which, now, text, clear_text):
         if now != "clean":
             log(f"{which}: already reported, nothing sent")
         return True
-    sent = None
     if now == "clean" and last != "clean":
-        ok, sent = send(clear_text)
+        ok = send(clear_text)
     elif now != "clean":
-        ok, sent = send(text)
+        ok = send(text)
     else:
         ok = True
     if ok:
@@ -654,10 +627,6 @@ def alert(which, now, text, clear_text):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(now + "\n")
         os.replace(tmp, path)
-        # Only now, with the alert recorded as sent: its open state (the
-        # all-clear gets none).
-        if now != "clean":   # guard:markwhen
-            mark_open(sent)   # guard:markopen
     return ok
 
 

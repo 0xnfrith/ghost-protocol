@@ -96,10 +96,10 @@ test("rules: the image's own rules/ folder holds only rules files a session can 
   for (const [n, text] of Object.entries(shipped)) assert.ok(!/\{\{|\}\}/.test(text), `${n} has a placeholder, which nothing fills`);
 });
 
-test("rules: the README's table has all 33 rules, each in a place that holds it, and no rule, auto-mode rule or skill is shipped outside it", async () => {
+test("rules: the README's table has all 34 rules, each in a place that holds it, and no rule, auto-mode rule or skill is shipped outside it", async () => {
   const dir = R.shippedDir();
   const table = readFileSync(join(dir, "README.md"), "utf8").split("\n").filter((l) => /^\| \d+ \|/.test(l)).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
-  assert.deepEqual(table.map(([n]) => Number(n)), Array.from({ length: 33 }, (_, i) => i + 1));
+  assert.deepEqual(table.map(([n]) => Number(n)), Array.from({ length: 34 }, (_, i) => i + 1));
   const { NAMES } = await import(join(GP_ROOT, "hooks", "guards.mjs"));
   const auto = JSON.parse(readFileSync(M.automodePath(), "utf8"));
   const autoNames = [...auto.hard_deny, ...auto.soft_deny].map((r) => r.match(/^([^:[]+?)(?: \[[^\]]+\])?:/)[1]);
@@ -148,7 +148,6 @@ test("owner: the settings' check takes the typed shape and refuses each wrong va
     schema: 1,
     keeps: ["spending money", "anything sent to a customer"],
     reading: { phone: true, colours: "red-green" },
-    tasks: { roots: "on", open_emoji: "🟡", done_emoji: "done-mark", done_emoji_url: "https://img.example.com/done.png" },
     ids: ["TK", "OPS"],
     guards: { agent_marker: "[agent]", owner_marker: "[agent, from the owner]", approval_marker: "Approval needed:", approval_kinds: ["money"], secret_shapes: [{ what: "a door code", pattern: "\\bdoor-\\d{6}\\b" }] },
   };
@@ -159,10 +158,6 @@ test("owner: the settings' check takes the typed shape and refuses each wrong va
     [{ ...good, keeps: ["a", "a"] }, "twice"],
     [{ ...good, reading: { phone: "yes" } }, "reading.phone"],
     [{ ...good, reading: { colours: "purple" } }, "reading.colours"],
-    [{ ...good, tasks: { roots: "maybe" } }, "tasks.roots"],
-    [{ ...good, tasks: { open_emoji: "an emoji with spaces" } }, "tasks.open_emoji"],
-    [{ ...good, tasks: { done_emoji_url: "http://img.example.com/x.png" } }, "tasks.done_emoji_url"],
-    [{ ...good, tasks: { model: "x" } }, "tasks.model is not allowed"],
     [{ ...good, ids: ["TK-"] }, "each of ids must be a prefix"],
     [{ ...good, ids: ["TK", "tk"] }, "the same prefix twice"],
     [{ ...good, guards: { agent_marker: "" } }, "guards.agent_marker"],
@@ -188,12 +183,11 @@ test("owner: a file that fails the check is read as no settings at all, and said
   assert.match(said[0], /refused \(keeps must be a list/);
 });
 
-test("owner: gp owner sets, adds, removes and unsets; each change writes owner.md at once, and a task setting says the agent needs a restart", async () => {
+test("owner: gp owner sets, adds, removes and unsets; each change writes owner.md at once", async () => {
   volume();
   let r = await run(["add", "keeps", "spending money"]);
   assert.equal(r.code, 0, r.so);
   assert.match(r.so, /^GP_OWNER_RULES=changed$/m);
-  assert.ok(!/GP_OWNER_RESTART/.test(r.so));
   let md = readFileSync(join(L.rules, "ghost-protocol-owner.md"), "utf8");
   assert.match(md, /^## Decisions your owner keeps$/m);
   assert.match(md, /^- spending money$/m);
@@ -203,8 +197,6 @@ test("owner: gp owner sets, adds, removes and unsets; each change writes owner.m
   md = readFileSync(join(L.rules, "ghost-protocol-owner.md"), "utf8");
   assert.match(md, /reads on a phone/);
   assert.match(md, /cannot tell red from green apart/);
-  r = await run(["set", "tasks.roots", "on"]);
-  assert.match(r.so, /^GP_OWNER_RESTART=needed$/m);
   assert.equal((await run(["add", "ids", "tk"])).code, 0);
   assert.deepEqual(readJson(L.owner).ids, ["TK"]);
   assert.match(readFileSync(join(L.rules, "ghost-protocol-owner.md"), "utf8"), /Ids that start TK- name things/);
@@ -223,7 +215,7 @@ test("owner: gp owner sets, adds, removes and unsets; each change writes owner.m
   assert.deepEqual(readJson(L.owner).reading, { phone: true, colours: "red-green" }, "a refused change writes nothing");
   r = await run(["show"]);
   assert.deepEqual(JSON.parse(r.so.match(/^GP_OWNER=(.*)$/m)[1]).keeps, ["spending money"]);
-  for (const k of ["keeps", "reading", "ids", "tasks", "guards"]) assert.equal((await run(["unset", k])).code, 0);
+  for (const k of ["keeps", "reading", "ids", "guards"]) assert.equal((await run(["unset", k])).code, 0);
   assert.deepEqual(readJson(L.owner), { schema: 1 });
   assert.ok(!existsSync(join(L.rules, "ghost-protocol-owner.md")), "owner.md goes once the owner decided nothing it speaks of");
   assert.equal((await run(["set", "keeps", "x"])).code, 2, "a list is added to, not set");
@@ -288,67 +280,76 @@ test("auto mode, managed baseline: it carries exactly the image's rules, and the
   assert.deepEqual(M.checkBaseline(b, { autoMode: null }), ["autoMode is not allowed: this image ships no auto-mode rules"]);
 });
 
-// ---- the settings: task roots and the owner's choices, on both builds
+// ---- the settings an earlier release had (tasks: task roots and their reactions), on both builds
 
-test("settings, managed baseline: task roots and their reactions are options it may carry, with the same rules as the owner's settings", () => {
-  const o = { ...S.pluginOptions({ relay_url: "wss://relay.example.com", owner: OWNER }), task_roots: "on", task_open_emoji: "🟡", task_done_emoji: "done-mark", task_done_emoji_url: "https://img.example.com/d.png" };
-  assert.deepEqual(M.checkBaseline(M.baseline(o)), []);
-  for (const [k, v] of [["task_roots", "yes"], ["task_open_emoji", "two words"], ["task_done_emoji_url", "http://img.example.com/d.png"]]) {
-    assert.deepEqual(M.checkBaseline(M.baseline({ ...o, [k]: v })), [`option ${k} has a value this file may not carry`]);
+const OLD_TASKS = [{ roots: "on", open_emoji: "🟡", done_emoji: "done-mark", done_emoji_url: "https://img.example.com/done.png" }, { roots: "maybe", model: 1 }, "on", null];
+
+test("owner: old task settings, whatever they hold, are ignored and said once, and every other setting still counts", async () => {
+  for (const tasks of OLD_TASKS) {
+    fresh();
+    mkdirSync(join(data, ".gp"), { recursive: true });
+    writeFileSync(L.owner, JSON.stringify({ schema: 1, keeps: ["spending money"], tasks }));
+    const said = [];
+    assert.deepEqual(O.readOwner({ note: (l) => said.push(l) }), { schema: 1, keeps: ["spending money"] });
+    assert.equal(said.length, 1, said.join());
+    assert.match(said[0], /still has tasks .*no longer used, and ignored/);
   }
 });
 
-test("settings, free build: setup puts the owner's task settings in the user's settings, and takes back one the owner unset, but never one the owner wrote there by hand", () => {
+test("owner: gp owner still works on a file with old task settings: the next change takes them out, unset is no error, and a set says what to use", async () => {
   volume();
-  writeJson(L.owner, { schema: 1, tasks: { roots: "on", open_emoji: "🟡" }, keeps: ["spending money"] });
-  assert.equal(S.setup({}), "ok");
-  assert.equal(opts().task_roots, "on");
-  assert.equal(opts().task_open_emoji, "🟡");
-  assert.equal(readJson(L.settings).pluginConfigs[PLUGIN_ID].options.task_roots, "on", "the instance's settings file too");
-  assert.match(readFileSync(join(L.rules, "ghost-protocol-owner.md"), "utf8"), /^- spending money$/m, "setup writes owner.md too");
-  // The owner's own option, by hand, and the owner unsets the open emoji.
-  const s = readJson(L.claudeSettings);
-  s.pluginConfigs[PLUGIN_ID].options.task_emergency_emoji = "🔥";
-  writeJson(L.claudeSettings, s);
-  writeJson(L.owner, { schema: 1, tasks: { roots: "on" } });
-  assert.equal(S.setup({}), "ok");
-  assert.equal(opts().task_roots, "on");
-  assert.ok(!("task_open_emoji" in opts()), "the one the owner unset is taken back");
-  assert.equal(opts().task_emergency_emoji, "🔥", "the owner's own stays");
-  assert.ok(!existsSync(join(L.rules, "ghost-protocol-owner.md")));
+  writeJson(L.owner, { schema: 1, keeps: ["spending money"], tasks: { roots: "on" } });
+  const r = await run(["set", "tasks.roots", "on"]);
+  assert.equal(r.code, 2);
+  assert.match(r.so, /^GP_ERROR=gone$/m);
+  for (const k of ["tasks", "tasks.roots"]) assert.equal((await run(["unset", k])).code, 0);
+  assert.equal((await run(["set", "reading.phone", "yes"])).code, 0);
+  assert.deepEqual(readJson(L.owner), { schema: 1, keeps: ["spending money"], reading: { phone: true } });
 });
 
-test("settings, managed baseline: the owner's task settings go in the baseline the agent asks for, and the user's settings get no copy", () => {
-  volume();
-  writeJson(L.owner, { schema: 1, tasks: { roots: "on", done_emoji: "✔️" } });
-  assert.equal(S.setup({ GP_MANAGED_BASELINE: "1" }), "ok");
-  const cand = JSON.parse(readFileSync(M.candidatePath(), "utf8"));
-  assert.deepEqual(M.checkBaseline(cand), []);
-  assert.equal(cand.pluginConfigs[PLUGIN_ID].options.task_roots, "on");
-  assert.equal(cand.pluginConfigs[PLUGIN_ID].options.task_done_emoji, "✔️");
-  assert.ok(!("task_roots" in opts()));
+test("settings, free build: old task settings start the agent; the options an earlier release's setup wrote are taken back, one the owner wrote by hand stays", () => {
+  for (const tasks of OLD_TASKS) {
+    volume();
+    assert.equal(S.setup({}), "ok");
+    writeJson(L.owner, { schema: 1, tasks, keeps: ["spending money"] });
+    const s = readJson(L.claudeSettings);
+    Object.assign(s.pluginConfigs[PLUGIN_ID].options, { task_roots: "on", task_open_emoji: "🟡", task_emergency_emoji: "🔥" });
+    writeJson(L.claudeSettings, s);
+    writeJson(L.ownerOptions, { names: ["task_roots", "task_open_emoji"] });
+    assert.equal(S.setup({}), "ok");
+    assert.ok(!("task_roots" in opts()) && !("task_open_emoji" in opts()), "what setup wrote is taken back");
+    assert.equal(opts().task_emergency_emoji, "🔥", "the owner's own stays");
+    assert.ok(!existsSync(L.ownerOptions), "the record goes with them");
+    assert.match(readFileSync(join(L.rules, "ghost-protocol-owner.md"), "utf8"), /^- spending money$/m, "the owner's other settings still count");
+    assert.equal(S.setup({}), "ok", "and the next start");
+  }
 });
 
-test("settings, managed baseline: a pull after a start keeps the owner's task settings and restarts nothing, and a change of them reaches the baseline at the next pull", async () => {
+test("settings, managed baseline: old options an earlier release put there are still accepted by the root helper's check, a new baseline has none, and it settles after one change", async () => {
   const { refreshBaseline } = await import("../hosted.mjs");
   volume();
   writeJson(L.owner, { schema: 1, tasks: { roots: "on", done_emoji: "✔️" } });
   const env = { GP_MANAGED_BASELINE: "1", GP_MANAGED_WAIT_S: "0.05", GP_MANAGED_DIR: process.env.GP_MANAGED_DIR };
   assert.equal(S.setup(env), "ok");
-  const installed = () => JSON.parse(readFileSync(join(M.managedDir(), M.NAME), "utf8")).pluginConfigs[PLUGIN_ID].options;
+  const cand = JSON.parse(readFileSync(M.candidatePath(), "utf8"));
+  assert.deepEqual(M.checkBaseline(cand), []);
+  assert.deepEqual(Object.keys(cand.pluginConfigs[PLUGIN_ID].options).filter((k) => k.startsWith("task_")), []);
+  // The drop-in as the earlier release wrote it: still a good one, and replaced once.
+  const old = structuredClone(cand);
+  Object.assign(old.pluginConfigs[PLUGIN_ID].options, { task_roots: "on", task_done_emoji: "✔️", task_done_emoji_url: "https://img.example.com/d.png" });
+  assert.deepEqual(M.checkBaseline(old), []);
+  const file = join(M.managedDir(), M.NAME);
+  writeJson(M.candidatePath(), old);
   M.install();
-  assert.equal(installed().task_roots, "on");
-  writeFileSync(L.agentState, "running\n");
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).pluginConfigs[PLUGIN_ID].options.task_roots, "on");
   let restarts = 0;
   const pull = () => refreshBaseline({ env, restart: () => (restarts += 1), busy: () => [] });
+  assert.equal(await pull(), "pending");
+  M.install();
+  assert.ok(!("task_roots" in JSON.parse(readFileSync(file, "utf8")).pluginConfigs[PLUGIN_ID].options));
   assert.equal(await pull(), "unchanged");
   assert.equal(await pull(), "unchanged");
   assert.equal(restarts, 0);
-  writeJson(L.owner, { schema: 1, tasks: { roots: "off" } });
-  assert.equal(await pull(), "pending", "a change is asked for, and the helper has not put it in place yet");
-  M.install();
-  assert.equal(installed().task_roots, "off");
-  assert.ok(!("task_done_emoji" in installed()));
 });
 
 test("setup puts the image's rules files in place on both builds", () => {

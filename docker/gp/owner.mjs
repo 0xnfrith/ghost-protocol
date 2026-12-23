@@ -2,14 +2,13 @@
 //   keeps            the decisions the owner keeps for themselves: the agent asks first, and waits for their word
 //   reading.phone    the owner reads on a phone (true or false)
 //   reading.colours  colours the owner cannot tell apart: red-green, blue-yellow or all (none: unset)
-//   tasks.*          task roots (on or off) and their reactions: the plugin's task_roots and task_*_emoji(_url) options, set at the next start
 //   ids              the id prefixes of the owner's own systems (ABC for ABC-12), which the bare-ids guard (hooks/guards) holds to their plain names
 //   guards.*         what the guards take from the owner: the markers of a message for someone else (agent_marker, owner_marker), the approval
 //                    ask's title marker and the kinds of decision it names (approval_marker, approval_kinds), and secret shapes of their own
 //                    (secret_shapes, [{what, pattern}])
 //
 //   gp owner show                          the settings, one GP_OWNER line of JSON
-//   gp owner set <key> <value>             a single value (reading.phone, reading.colours, tasks.*)
+//   gp owner set <key> <value>             a single value (reading.phone, reading.colours, guards.*)
 //   gp owner add keeps <decision>          one decision kept; gp owner remove keeps <decision>
 //   gp owner add ids <prefix>              one id prefix; gp owner remove ids <prefix>
 //   gp owner add guards.approval_kinds <kind>, gp owner add guards.secret_shapes <what> <pattern>, and remove for each
@@ -17,7 +16,9 @@
 //
 // The file is data that a page (an agent's settings in Buzz, say) may write later: checkOwner is the one check of its shape, used on every read and every
 // write, and it fails closed (a file that fails it is read as no settings at all, and said). Each change also writes the rules file the agent reads
-// (rules.mjs, owner.md), so it reaches the next turn; the plugin options reach the session at its next start.
+// (rules.mjs, owner.md), so it reaches the next turn.
+//
+// `tasks` was a setting of earlier releases (task roots and their reactions). A file that still has it is good: whatever it holds is left out, and said.
 import { existsSync } from "node:fs";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
@@ -27,17 +28,12 @@ export const SCHEMA = 1;
 export const COLOURS = ["red-green", "blue-yellow", "all"];
 export const LIMITS = { keeps: 20, keep: 200, ids: 20, marker: 60, kinds: 10, kind: 40, shapes: 20, what: 80, pattern: 200 };
 export const GUARD_KEYS = ["agent_marker", "owner_marker", "approval_marker", "approval_kinds", "secret_shapes"];
-export const TASK_KEYS = ["roots", "open_emoji", "open_emoji_url", "done_emoji", "done_emoji_url", "emergency_emoji", "emergency_emoji_url"];
-// A plain emoji (no ASCII, no space, at most 64 bytes) or a custom emoji's name, as the channel's own check (adapters/buzz/src/task.mjs) reads them.
-const EMOJI = (v) => typeof v === "string" && (/^:?[a-z0-9_-]{1,64}:?$/.test(v) || (/^[^\s\x00-\x7f]+$/u.test(v) && Buffer.byteLength(v) <= 64));
-const URL_OK = (v) => typeof v === "string" && /^https:\/\/[^\s\u0000-\u001f\u007f]{1,2040}$/.test(v);
+/** The plugin's options that `tasks` gave until the plugin had them no more: setup takes back the ones it wrote, and the managed baseline still knows them. */
+export const OLD_OPTIONS = ["task_roots", "task_open_emoji", "task_open_emoji_url", "task_done_emoji", "task_done_emoji_url", "task_emergency_emoji", "task_emergency_emoji_url"];
 const ONE_LINE = /^[^\u0000-\u001f\u007f\u2028\u2029]+$/u;
 const ID_PREFIX = /^[A-Za-z][A-Za-z0-9]{0,9}$/;
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-
-/** The rule of each task key, by its name under tasks. */
-export const TASK_RULES = Object.fromEntries(TASK_KEYS.map((k) => [k, k === "roots" ? (v) => v === "on" || v === "off" : k.endsWith("_url") ? URL_OK : EMOJI]));
 
 /** Whether a pattern is one a guard can use: a JavaScript regular expression of at most LIMITS.pattern characters that matches no empty text. */
 export function patternOk(p) {
@@ -53,7 +49,7 @@ export function patternOk(p) {
 export function checkOwner(v) {
   if (!isObject(v)) return ["not a JSON object"];
   const bad = [];
-  for (const k of Object.keys(v)) if (!["schema", "keeps", "reading", "tasks", "ids", "guards"].includes(k)) bad.push(`key ${k} is not allowed`);
+  for (const k of Object.keys(v)) if (!["schema", "keeps", "reading", "ids", "guards"].includes(k)) bad.push(`key ${k} is not allowed`);
   if ("schema" in v && v.schema !== SCHEMA) bad.push(`schema must be ${SCHEMA}`);
   if ("keeps" in v) {
     const ks = v.keeps;
@@ -71,15 +67,6 @@ export function checkOwner(v) {
       if ("phone" in r && typeof r.phone !== "boolean") bad.push("reading.phone must be true or false");
       if ("colours" in r && !COLOURS.includes(r.colours)) bad.push(`reading.colours must be one of ${COLOURS.join(", ")}`);
     }
-  }
-  if ("tasks" in v) {
-    const t = v.tasks;
-    if (!isObject(t)) bad.push("tasks must be an object");
-    else
-      for (const [k, val] of Object.entries(t)) {
-        if (!Object.hasOwn(TASK_RULES, k)) bad.push(`tasks.${k} is not allowed`);
-        else if (!TASK_RULES[k](val)) bad.push(`tasks.${k} has a value it may not have`);
-      }
   }
   if ("ids" in v) {
     const ids = v.ids;
@@ -125,6 +112,10 @@ export function readOwner({ path = L.owner, note = () => {} } = {}) {
     note(`${path} is not a JSON object: no owner settings are used`);
     return {};
   }
+  if (isObject(v) && "tasks" in v) {
+    delete v.tasks;
+    note(`${path} still has tasks (task roots and their reactions): no longer used, and ignored`);
+  }
   const bad = checkOwner(v);
   if (bad.length) {
     note(`${path} is refused (${bad.join("; ")}): no owner settings are used`);
@@ -137,23 +128,13 @@ export function readOwner({ path = L.owner, note = () => {} } = {}) {
 export function writeOwner(v, path = L.owner) {
   const o = { ...v, schema: SCHEMA };
   if (isObject(o.guards)) for (const k of ["approval_kinds", "secret_shapes"]) if (Array.isArray(o.guards[k]) && !o.guards[k].length) delete o.guards[k];
-  for (const k of ["reading", "tasks", "guards"]) if (isObject(o[k]) && !Object.keys(o[k]).length) delete o[k];
+  for (const k of ["reading", "guards"]) if (isObject(o[k]) && !Object.keys(o[k]).length) delete o[k];
   for (const k of ["keeps", "ids"]) if (Array.isArray(o[k]) && !o[k].length) delete o[k];
   const bad = checkOwner(o);
   if (bad.length) throw new GpError("bad-owner", `those settings cannot be kept: ${bad.join("; ")}`, 2);
   writeJson(path, o, 0o644);
   return o;
 }
-
-/** The plugin options the owner's settings give: task_roots and the task reactions, by the plugin's own names. */
-export function ownerOptions(o) {
-  const out = {};
-  if (isObject(o.tasks)) for (const [k, v] of Object.entries(o.tasks)) out[k === "roots" ? "task_roots" : `task_${k}`] = v;
-  return out;
-}
-
-/** The plugin options ownerOptions may give, by name: what setup takes back when the owner unset one. */
-export const OWNER_OPTION_NAMES = TASK_KEYS.map((k) => (k === "roots" ? "task_roots" : `task_${k}`));
 
 /**
  * The rules file made from the settings (rules.mjs puts it in the rules folder as owner.md), or "" when the owner decided nothing it speaks of. Facts only:
@@ -187,7 +168,7 @@ export function ownerRules(o) {
   return ["# What your owner decided", "", "GHOST Protocol writes this file from your owner's settings (`gp owner`); an edit here is replaced at the next change or start.", "", ...lines].join("\n");
 }
 
-const KEYS = ["reading.phone", "reading.colours", ...TASK_KEYS.map((k) => `tasks.${k}`), "guards.agent_marker", "guards.owner_marker", "guards.approval_marker"];
+const KEYS = ["reading.phone", "reading.colours", "guards.agent_marker", "guards.owner_marker", "guards.approval_marker"];
 const LISTS = ["keeps", "ids", "guards.approval_kinds", "guards.secret_shapes"];
 const parseValue = (key, raw) => (key === "reading.phone" ? ({ true: true, yes: true, on: true, false: false, no: false, off: false })[String(raw).toLowerCase()] ?? raw : raw);
 
@@ -197,8 +178,13 @@ export function change(o, [verb, key, ...rest]) {
   const usage = () => {
     throw new GpError("usage", "usage: gp owner show | set <key> <value> | unset <key> | add|remove keeps <decision> | add|remove ids <prefix> | add|remove guards.approval_kinds <kind> | add guards.secret_shapes <what> <pattern> | remove guards.secret_shapes <what>", 2);
   };
+  if (typeof key === "string" && /^tasks(\.|$)/.test(key)) {
+    // Nothing is left to change: unset is done already, and a set would do nothing, so it says so.
+    if (verb === "unset") return v;
+    throw new GpError("gone", "task roots and their reactions are gone: the agent marks a thread with a plain reaction, ⭕ when the work starts and ✅ when it is done", 2);
+  }
   if (verb === "set" || verb === "unset") {
-    if (!KEYS.includes(key) && !(verb === "unset" && [...LISTS, "reading", "tasks", "guards"].includes(key))) usage();
+    if (!KEYS.includes(key) && !(verb === "unset" && [...LISTS, "reading", "guards"].includes(key))) usage();
     if (verb === "set" && rest.length !== 1) usage();
     if (verb === "unset" && rest.length) usage();
     const [top, sub] = key.split(".");
@@ -246,10 +232,5 @@ export async function owner(argv, out) {
   const r = syncRules({ owner: next });
   out.kv("OWNER", JSON.stringify(next));
   out.kv("OWNER_RULES", r.state);
-  const before = JSON.stringify(ownerOptions(have));
-  if (JSON.stringify(ownerOptions(next)) !== before) {
-    out.kv("OWNER_RESTART", "needed");
-    out.log("the task settings reach the agent at its next start");
-  }
   return 0;
 }

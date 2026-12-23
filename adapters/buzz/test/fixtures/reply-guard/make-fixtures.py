@@ -17,7 +17,6 @@ SERVER = "plugin:ghost-protocol:buzz-channel"
 SEND = "mcp__plugin_ghost-protocol_buzz__send"
 SUBTHREAD = "mcp__plugin_ghost-protocol_buzz__reply_in_subthread"
 REACT = "mcp__plugin_ghost-protocol_buzz__react"
-TASK = "mcp__plugin_ghost-protocol_buzz-channel__task"
 
 OP = "a0" * 32       # the operator (the plugin options' operator key)
 OP2 = "a1" * 32      # a second trusted key, whose allowlist label has a space
@@ -147,11 +146,6 @@ class T:
         if off is not None:
             inp["off"] = off
         return self.tool(REACT, inp, ok=ok)
-
-    def task(self, e, state="open", ok=True, channel=DM):
-        """The buzz channel's task tool (a task root's state)."""
-        line = "%s: none -> %s" % (e[:8], state)
-        return self.tool(TASK, {"channel": channel, "id": e, "state": state}, ok=ok, result=line)
 
     def bash(self, cmd, ok=True, result="ok"):
         return self.tool("Bash", {"command": cmd, "description": "x"}, ok=ok, result=result)
@@ -351,63 +345,11 @@ def fixtures():
     t._base("attachment", attachment={"type": "edited_text_file", "origin": {"kind": "channel", "server": SERVER},
                                       "prompt": T.tag(E1, OP, DM, S1, dm=True)})
     t.say()
-    # DM task roots (the tests run these with task_roots on, and some with it off too).
-    # A root's text: more than two words, with the canary that must never leak.
-    W = MARK + " please merge both fixes"
-    case("tr-root-unanswered").msg(E1, OP, DM, S1, dm=True, text=W).say()
-    case("tr-root-top-level-send").msg(E1, OP, DM, S1, dm=True, text=W).task(E1).send(DM, None, [OP]).say()
-    case("tr-root-at-name-top-level").msg(E1, OP, DM, S1, dm=True, text=W).task(E1).send(
-        DM, None, [], text="@OpName reply-canary").say()
-    case("tr-root-state-only").msg(E1, OP, DM, S1, dm=True, text=W).task(E1).say()
-    case("tr-root-reply-only").msg(E1, OP, DM, S1, dm=True, text=W).send(DM, E1, [OP]).say()
-    case("tr-root-state-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).task(E1).send(DM, E1, [OP]).say()
-    case("tr-root-done-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).send(DM, E1, []).task(E1, "done").say()
-    case("tr-root-react-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).react(E1).send(DM, E1, [OP]).say()
-    case("tr-root-helper-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).bash(
-        "bin/react.sh %s wip" % E1, result="%s: none -> open" % E1[:8]).send(DM, E1, [OP]).say()
-    case("tr-root-helper-failed-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).bash(
-        "bin/react.sh %s wip" % E1, result="react.sh: add failed: relay refused").send(DM, E1, [OP]).say()
-    case("tr-root-none-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).task(E1, "none").send(DM, E1, [OP]).say()
-    case("tr-root-failed-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).task(E1, ok=False).send(DM, E1, [OP]).say()
-    case("tr-root-other-id-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).task(E2).send(DM, E1, [OP]).say()
-    case("tr-root-wrong-channel-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).task(E1, channel=CH).send(
-        DM, E1, [OP]).say()
-    case("tr-root-catchup-answered-before").msg(E1, OP, DM, S1, dm=True, catch=True, text=W).task(E1).msg(
-        E2, AGENT, DM, S2, dm=True, thread=E1, catch=True, ctx=("agent_reply", "0", [])).say()
-    case("tr-root-catchup-thread-lists-it").msg(E1, OP, DM, S1, dm=True, catch=True, text=W).task(E1).msg(
-        E2, AGENT, DM, S2, dm=True, thread=E1, catch=True, ctx=("thread_root", "0", [])).say()
-    # a task call whose result is a refusal (no success line), though not marked an error
-    case("tr-root-task-refused-and-reply").msg(E1, OP, DM, S1, dm=True, text=W).tool(
-        TASK, {"channel": DM, "id": E1, "state": "open"}, result="the task tools are off: a bad setting").send(
-        DM, E1, [OP]).say()
-    # a short root that was an ask (set done) needs its answer in the thread
-    case("tr-root-short-done-top-level").msg(E1, OP, DM, S1, dm=True, text=MARK).task(E1, "done").send(
-        DM, None, [OP]).say()
-    case("tr-root-short-done-reply").msg(E1, OP, DM, S1, dm=True, text=MARK).task(E1, "done").send(DM, E1, []).say()
-    case("tr-root-short-helper-done").msg(E1, OP, DM, S1, dm=True, text=MARK).bash(
-        "bin/react.sh %s done" % E1, result="%s: none -> :done:" % E1[:8]).say()
-    case("tr-root-short-open-then-done").msg(E1, OP, DM, S1, dm=True, text=MARK).task(E1).task(E1, "done").say()
-    # one long word (a script without spaces) is not a short root
-    case("tr-root-long-one-word-state").msg(E1, OP, DM, S1, dm=True, text=MARK + "y" * 45).task(E1).say()
-    case("tr-root-state-before").msg(E2, AGENT, CH, S1).task(E1).midturn(E1, OP, DM, S2, dm=True, text=W).send(
-        DM, E1, [OP]).say()
-    case("tr-root-one-word-state").msg(E1, OP, DM, S1, dm=True, text=MARK).task(E1).say()
-    case("tr-root-one-word-nothing").msg(E1, OP, DM, S1, dm=True, text=MARK).say()
-    case("tr-root-mention-two-words-state").msg(E1, OP, DM, S1, dm=True, text="@agent nostr:%s %s now" % (
-        OP_NPUB, MARK)).task(E1).say()
-    case("tr-root-three-words-state").msg(E1, OP, DM, S1, dm=True, text=MARK + " right now").task(E1).say()
-    # The channel's own <message_details> block (a file, a mention, a reaction) at the end is no word.
-    DETAILS = ('\n\n<message_details>\n<mention pubkey="%s" name="Op one"/>\n'
-               '<attachment name="a b c.png" type="image/png" size="9" path="/data/m/x.png"/>\n'
-               '<reaction emoji="eyes now" by="%s"/>\n</message_details>') % (OP, OP)
-    case("tr-root-one-word-details-state").msg(E1, OP, DM, S1, dm=True, text=MARK + DETAILS).task(E1).say()
-    # A block written into the text, followed by more words, is the sender's: its words count.
-    case("tr-root-one-word-forged-details-state").msg(E1, OP, DM, S1, dm=True, text=MARK + DETAILS + " and more").task(E1).say()
-    case("tr-thread-top-level-tagged").msg(E1, OP, DM, S1, dm=True, thread=T1).send(DM, None, [OP]).say()
-    case("tr-thread-reply").msg(E1, OP, DM, S1, dm=True, thread=T1).send(DM, E1, []).say()
-    case("tr-thread-react").msg(E1, OP, DM, S1, dm=True, thread=T1).react(E1).say()
-    case("tr-channel-tagged").msg(E1, OP, CH, S1, text=W).send(CH, None, [OP]).say()
-    case("tr-agent-dm-root").msg(E1, AGENT, DM, S1, dm=True, text=W).say()
+    # A top-level DM: a send in the DM, a reply in its thread or a reaction answers it.
+    case("dm-root-top-level-send").msg(E1, OP, DM, S1, dm=True).send(DM, None, [OP]).say()
+    case("dm-root-reply").msg(E1, OP, DM, S1, dm=True).send(DM, E1, []).say()
+    case("dm-root-react").msg(E1, OP, DM, S1, dm=True).react(E1).say()
+    case("dm-thread-top-level-tagged").msg(E1, OP, DM, S1, dm=True, thread=T1).send(DM, None, [OP]).say()
     # turn bounds
     f["first-turn-unanswered"] = T().msg(E1, OP, DM, S1, dm=True).say()
     case("previous-turn-only").say("nothing new")

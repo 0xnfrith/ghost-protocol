@@ -479,7 +479,6 @@ ag_render() {   # template dest
     AGR_CHANNEL="$M_AUTOMODE_GUARD_CHANNEL" AGR_RELAY="$M_AUTOMODE_GUARD_RELAY_URL" \
     AGR_KEY="$M_AUTOMODE_GUARD_KEY_COMMAND" AGR_READ="$AG_READ" \
     AGR_LEDGER="$AG_LEDGER" AGR_LEDGER_LINE="$AG_LEDGER_LINE" AGR_OWNER="$M_AUTOMODE_GUARD_OWNER" \
-    AGR_TASK_EMOJI="$M_AUTOMODE_GUARD_TASK_EMOJI" AGR_TASK_EMOJI_URL="$M_AUTOMODE_GUARD_TASK_EMOJI_URL" \
     AGR_MENTIONS="$(printf '%s' "$M_AUTOMODE_GUARD_MENTIONS" | tr '\n' ' ' | sed 's/ $//')" \
     awk '
         $0 == "@READ_PATHS@" { if (ENVIRON["AGR_READ"] != "") print ENVIRON["AGR_READ"]; next }
@@ -493,7 +492,6 @@ ag_render() {   # template dest
             gsub(/@RELAY_URL@/, ENVIRON["AGR_RELAY"], line); gsub(/@KEY_COMMAND@/, ENVIRON["AGR_KEY"], line)
             gsub(/@MENTIONS@/, ENVIRON["AGR_MENTIONS"], line); gsub(/@REPO@/, ENVIRON["AGR_REPO"], line)
             gsub(/@LEDGER@/, ENVIRON["AGR_LEDGER"], line); gsub(/@OWNER@/, ENVIRON["AGR_OWNER"], line)
-            gsub(/@TASK_EMOJI_URL@/, ENVIRON["AGR_TASK_EMOJI_URL"], line); gsub(/@TASK_EMOJI@/, ENVIRON["AGR_TASK_EMOJI"], line)
             print line
         }' "$1" >"$2" || return 1
     ! grep -q '@[A-Z_]*@' "$2"

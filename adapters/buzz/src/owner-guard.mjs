@@ -28,11 +28,10 @@ export const OFF = [
 ];
 
 /**
- * The buzz channel's own tools (src/channel.mjs), which the hook sees as `buzz-channel__<tool>`: none deletes anything. `task_open` posts a root and a reply (as `send` does),
- * `task_update` edits the agent's own root (as `edit` does), `task` sets a state reaction, `senders` changes who the agent listens to only on the owner's own signed message, which
+ * The buzz channel's own tools (src/channel.mjs), which the hook sees as `buzz-channel__<tool>`: none deletes anything. `senders` changes who the agent listens to only on the owner's own signed message, which
  * it checks itself (src/senders.mjs), and the rest read or set the agent's own status line. A channel tool on no list is off.
  */
-export const CHANNEL_SAFE = ["task", "task_list", "task_open", "task_update", "status", "agent_status", "senders"];
+export const CHANNEL_SAFE = ["status", "agent_status", "senders"];
 
 /** `destructive` (the owner's word is needed), `safe`, or `off`: a tool that is on no list is off. `channel` is true for the buzz channel's own tools. */
 export const classify = (tool, channel = false) =>

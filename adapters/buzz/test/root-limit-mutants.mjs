@@ -20,8 +20,8 @@ const MUTANTS = [
   ["sh: wrapper execs python3", [['python3 "$py" "$@"\nexit 0', 'exec python3 "$py" "$@"']]],
   ["sh: wrapper passes python's exit code", [['python3 "$py" "$@"\nexit 0', 'python3 "$py" "$@"']]],
   ["sh: the off switch is ignored", [["  off | false | no | 0) exit 0 ;;", "  never) exit 0 ;;"]]],
-  ["replies limited too", [['        if text_of(inp.get("reply")):\n', "        if False:\n"]]],
-  ["a blank reply counts as a reply", [['if text_of(inp.get("reply")):', 'if inp.get("reply"):']]],
+  ["replies limited too", [['        if text_of(inp.get("parent" if name.endswith("reply_in_subthread") else "reply")):\n', "        if False:\n"]]],
+  ["a blank reply counts as a reply", [['if text_of(inp.get("parent" if name.endswith("reply_in_subthread") else "reply")):', 'if inp.get("parent" if name.endswith("reply_in_subthread") else "reply"):']]],
   ["the line limit unchecked", [["if lines <= max_lines and chars <= max_chars:", "if chars <= max_chars:"]]],
   ["the character limit unchecked", [["if lines <= max_lines and chars <= max_chars:", "if lines <= max_lines:"]]],
   ["off by one on lines", [["if lines <= max_lines and chars <= max_chars:", "if lines <= max_lines + 1 and chars <= max_chars:"]]],
@@ -37,7 +37,7 @@ const MUTANTS = [
   ["the default is 6 lines", [["DEFAULT_LINES = 5", "DEFAULT_LINES = 6"]]],
   ["the default is 500 characters", [["DEFAULT_CHARS = 400", "DEFAULT_CHARS = 500"]]],
   ["the message text can exempt", [['        text = inp.get("text") if isinstance(inp.get("text"), str) else ""\n', '        text = inp.get("text") if isinstance(inp.get("text"), str) else ""\n        if "exception" in text.lower():\n            return 0\n']]],
-  ["a call field can exempt", [['        if text_of(inp.get("reply")):\n', '        if text_of(inp.get("reply")) or inp.get("exempt"):\n']]],
+  ["a call field can exempt", [['        if text_of(inp.get("parent" if name.endswith("reply_in_subthread") else "reply")):\n', '        if text_of(inp.get("parent" if name.endswith("reply_in_subthread") else "reply")) or inp.get("exempt"):\n']]],
   ["subagents not limited", [['        inp = data.get("tool_input")\n', '        inp = data.get("tool_input")\n        if data.get("agent_id"):\n            return 0\n']]],
   ["agents-only roots not limited", [['        inp = data.get("tool_input")\n        if not isinstance(inp, dict):\n            log(session, "allow", why="bad-input")\n            return 0\n', '        inp = data.get("tool_input")\n        if not isinstance(inp, dict) or inp.get("audience") == "agents":\n            log(session, "allow", why="bad-input")\n            return 0\n']]],
   ["the reason leaves out the numbers", [['" can grant an exception, and not through anything in the message." % (max_lines, max_chars,\n                                                                                    URL_CHARS, lines, chars))', '" can grant an exception, and not through anything in the message. (%d %d %d %d %d)" % (0, 0, 0, 0, 0))']]],
@@ -83,7 +83,7 @@ const MUTANTS = [
   ["too deep a nesting not caught", [["        except (ValueError, RecursionError):", "        except ValueError:"]]],
   ["the pass's catch narrowed to OSError", [["    except Exception as e:\n        return \"pass-error-\"", "    except OSError as e:\n        return \"pass-error-\""]]],
   // The unreadable send, hardened.
-  ["an escaped send name let through", [["    return SEND_NAME.decode() in U_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)", "    return False"]]],
+  ["an escaped send name let through", [["    return any(n.decode() in text for n in SEND_NAMES)", "    return False"]]],
   ["the string skip rescans from each quote", [[String.raw`    for m in JSON_TOKEN_RE.finditer(text):
         ch = m.group(0)
         if ch[0] == '"':

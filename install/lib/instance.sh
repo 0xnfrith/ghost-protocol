@@ -30,15 +30,15 @@ M_MEMORY_GUARD_ENABLED=""; M_MEMORY_GUARD_TERM=""; M_MEMORY_GUARD_KILL=""
 M_AUTOMODE_GUARD_SET=""; M_AUTOMODE_GUARD_ENABLED=""; M_AUTOMODE_GUARD_SNAPSHOT=""
 M_AUTOMODE_GUARD_RELAY_URL=""; M_AUTOMODE_GUARD_KEY_COMMAND=""; M_AUTOMODE_GUARD_CHANNEL=""
 M_AUTOMODE_GUARD_MENTIONS=""; M_AUTOMODE_GUARD_READ_PATHS=""; M_AUTOMODE_GUARD_OWNER=""; M_AUTOMODE_GUARD_LEDGER=""
-M_AUTOMODE_GUARD_TASK_EMOJI=""; M_AUTOMODE_GUARD_TASK_EMOJI_URL=""
 # [memory_backup]: the memory backup (install/memory-backup/). The arrays hold
 # one value per line. M_MEMORY_BACKUP_SET is 1 when the section holds any key.
 M_MEMORY_BACKUP_SET=""; M_MEMORY_BACKUP_ENABLED=""; M_MEMORY_BACKUP_FOLDER=""; M_MEMORY_BACKUP_REMOTE=""
 M_MEMORY_BACKUP_BRANCH=""; M_MEMORY_BACKUP_RELAY_URL=""; M_MEMORY_BACKUP_KEY_COMMAND=""
 M_MEMORY_BACKUP_CHANNEL=""; M_MEMORY_BACKUP_MENTIONS=""; M_MEMORY_BACKUP_READ_PATHS=""
 M_MEMORY_BACKUP_MAX_FILE_KB=""; M_MEMORY_BACKUP_MAX_REMOVED=""
-M_MEMORY_BACKUP_TASK_EMOJI=""; M_MEMORY_BACKUP_TASK_EMOJI_URL=""
 MANIFEST_ERRORS=""
+# The keys of the manifest that are known but no longer used (manifest.awk, old), comma-separated.
+MANIFEST_OLD=""
 
 # ---------------------------------------------------------------- manifest
 
@@ -53,13 +53,11 @@ manifest_load() {
     M_AUTOMODE_GUARD_SET=""; M_AUTOMODE_GUARD_ENABLED=""; M_AUTOMODE_GUARD_SNAPSHOT=""
     M_AUTOMODE_GUARD_RELAY_URL=""; M_AUTOMODE_GUARD_KEY_COMMAND=""; M_AUTOMODE_GUARD_CHANNEL=""
     M_AUTOMODE_GUARD_MENTIONS=""; M_AUTOMODE_GUARD_READ_PATHS=""; M_AUTOMODE_GUARD_OWNER=""; M_AUTOMODE_GUARD_LEDGER=""
-    M_AUTOMODE_GUARD_TASK_EMOJI=""; M_AUTOMODE_GUARD_TASK_EMOJI_URL=""
     M_MEMORY_BACKUP_SET=""; M_MEMORY_BACKUP_ENABLED=""; M_MEMORY_BACKUP_FOLDER=""; M_MEMORY_BACKUP_REMOTE=""
     M_MEMORY_BACKUP_BRANCH=""; M_MEMORY_BACKUP_RELAY_URL=""; M_MEMORY_BACKUP_KEY_COMMAND=""
     M_MEMORY_BACKUP_CHANNEL=""; M_MEMORY_BACKUP_MENTIONS=""; M_MEMORY_BACKUP_READ_PATHS=""
     M_MEMORY_BACKUP_MAX_FILE_KB=""; M_MEMORY_BACKUP_MAX_REMOVED=""
-    M_MEMORY_BACKUP_TASK_EMOJI=""; M_MEMORY_BACKUP_TASK_EMOJI_URL=""
-    MANIFEST_ERRORS=""
+    MANIFEST_ERRORS=""; MANIFEST_OLD=""
     if [ ! -f "$file" ]; then
         MANIFEST_ERRORS="no manifest at $file"
         return 1
@@ -71,6 +69,7 @@ manifest_load() {
             "") ;;
             ERR) MANIFEST_ERRORS="${MANIFEST_ERRORS}line $a: $b
 " ;;
+            OLD) MANIFEST_OLD="${MANIFEST_OLD:+$MANIFEST_OLD, }$a" ;;
             schema) M_SCHEMA="$a" ;;
             name) M_NAME="$a" ;;
             dir) M_DIR="$a" ;;
@@ -92,8 +91,6 @@ manifest_load() {
             automode_guard.buzz_channel) M_AUTOMODE_GUARD_SET=1; M_AUTOMODE_GUARD_CHANNEL="$a" ;;
             automode_guard.owner) M_AUTOMODE_GUARD_SET=1; M_AUTOMODE_GUARD_OWNER="$a" ;;
             automode_guard.ledger) M_AUTOMODE_GUARD_SET=1; M_AUTOMODE_GUARD_LEDGER="$a" ;;
-            automode_guard.buzz_task_open_emoji) M_AUTOMODE_GUARD_SET=1; M_AUTOMODE_GUARD_TASK_EMOJI="$a" ;;
-            automode_guard.buzz_task_open_emoji_url) M_AUTOMODE_GUARD_SET=1; M_AUTOMODE_GUARD_TASK_EMOJI_URL="$a" ;;
             "automode_guard.buzz_mentions#"|"automode_guard.read_paths#") M_AUTOMODE_GUARD_SET=1 ;;
             "automode_guard.buzz_mentions[]") M_AUTOMODE_GUARD_MENTIONS="${M_AUTOMODE_GUARD_MENTIONS}$a
 " ;;
@@ -108,8 +105,6 @@ manifest_load() {
             memory_backup.buzz_channel) M_MEMORY_BACKUP_SET=1; M_MEMORY_BACKUP_CHANNEL="$a" ;;
             memory_backup.max_file_kb) M_MEMORY_BACKUP_SET=1; M_MEMORY_BACKUP_MAX_FILE_KB="$a" ;;
             memory_backup.max_removed_percent) M_MEMORY_BACKUP_SET=1; M_MEMORY_BACKUP_MAX_REMOVED="$a" ;;
-            memory_backup.buzz_task_open_emoji) M_MEMORY_BACKUP_SET=1; M_MEMORY_BACKUP_TASK_EMOJI="$a" ;;
-            memory_backup.buzz_task_open_emoji_url) M_MEMORY_BACKUP_SET=1; M_MEMORY_BACKUP_TASK_EMOJI_URL="$a" ;;
             "memory_backup.buzz_mentions#"|"memory_backup.read_paths#") M_MEMORY_BACKUP_SET=1 ;;
             "memory_backup.buzz_mentions[]") M_MEMORY_BACKUP_MENTIONS="${M_MEMORY_BACKUP_MENTIONS}$a
 " ;;
@@ -125,6 +120,11 @@ EOF
     [ -n "$MANIFEST_ERRORS" ] && return 1
     manifest_check_values || return 1
     manifest_resolve_root
+}
+
+# What to say of the old keys the manifest just loaded still has, or nothing.
+manifest_old_line() {
+    [ -z "$MANIFEST_OLD" ] || printf '%s' "the manifest still has $MANIFEST_OLD: no longer used, and ignored (alerts are sent without a reaction); take it out when convenient"
 }
 
 manifest_problem() { MANIFEST_ERRORS="${MANIFEST_ERRORS}$*
@@ -304,9 +304,6 @@ memory_guard_problems() {
 #                     replies the guard acts on. Left out, it reads none.
 #   ledger            the signing ledger: ~/<path> or /<path>. Left out, the
 #                     guard keeps its own in its state folder.
-#   buzz_task_open_emoji, buzz_task_open_emoji_url
-#                     when set, each alert is a task root: the open state goes
-#                     on it once it is sent (task_emoji_problems).
 # Once on, snapshot, buzz_relay_url, buzz_key_command and buzz_channel are
 # required. enabled = "false" alone turns the guard off.
 automode_guard_problems() {
@@ -379,37 +376,7 @@ EOF
     done <<EOF
 $M_AUTOMODE_GUARD_READ_PATHS
 EOF
-    task_emoji_problems automode_guard "$M_AUTOMODE_GUARD_TASK_EMOJI" "$M_AUTOMODE_GUARD_TASK_EMOJI_URL"
     return 0
-}
-
-# task_emoji_problems SECTION EMOJI URL: buzz_task_open_emoji, the reaction
-# that marks an alert open (a task root; the Buzz adapter's src/task.mjs), and
-# its _url. The emoji is a custom emoji's name (lower-case letters, digits, _
-# and -), which needs its image's https:// URL, or one plain emoji (no ASCII
-# at all, at most 64 bytes), which takes none: never 🚨 (the emergency state)
-# or ✅ (the done state's default). The same rule as the adapter's
-# (src/task.mjs). Unset, alerts get no state.
-task_emoji_problems() {
-    local sec="$1" e="$2" u="$3"
-    local re_name='^[a-z0-9_-]{1,64}$'
-    local re_img='^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]+$'
-    if [ -z "$e" ]; then
-        [ -z "$u" ] || manifest_problem "$sec.buzz_task_open_emoji_url is only for a custom buzz_task_open_emoji, which is not set"
-        return 0
-    fi
-    if [[ $e =~ $re_name ]]; then
-        if [ -z "$u" ]; then
-            manifest_problem "$sec.buzz_task_open_emoji names a custom emoji: give its image as buzz_task_open_emoji_url (https://)"
-        elif ! [[ $u =~ $re_img ]]; then
-            manifest_problem "$sec.buzz_task_open_emoji_url must be an https:// URL with a host and a path"
-        fi
-    elif [ "$(printf '%s' "$e" | LC_ALL=C wc -c | tr -d ' ')" -gt 64 ] \
-        || [ -n "$(printf '%s' "$e" | LC_ALL=C tr -d '\200-\377')" ] || [ "$e" = "🚨" ] || [ "$e" = "✅" ]; then
-        manifest_problem "$sec.buzz_task_open_emoji must be a custom emoji's name (lower-case letters, digits, _ and -) or one plain emoji other than 🚨 and ✅"
-    elif [ -n "$u" ]; then
-        manifest_problem "$sec.buzz_task_open_emoji_url is only for a custom emoji; buzz_task_open_emoji is a plain one"
-    fi
 }
 
 # [memory_backup]: the memory backup (install/memory-backup/). Syntax only, as
@@ -428,8 +395,6 @@ task_emoji_problems() {
 #                     "1024"): a whole number from 1 to 9999999.
 #   max_removed_percent  a run that would remove more than this share of the
 #                     notes is held (default "30"): a whole number, 1 to 100.
-#   buzz_task_open_emoji, buzz_task_open_emoji_url
-#                     as for [automode_guard]: each alert is a task root.
 # Once on, folder, remote and branch are required.
 memory_backup_problems() {
     local re_path='^(~/|/)[A-Za-z0-9._/-]+$'
@@ -506,7 +471,6 @@ EOF
     done <<EOF
 $M_MEMORY_BACKUP_READ_PATHS
 EOF
-    task_emoji_problems memory_backup "$M_MEMORY_BACKUP_TASK_EMOJI" "$M_MEMORY_BACKUP_TASK_EMOJI_URL"
     return 0
 }
 
@@ -790,6 +754,7 @@ step_manifest() {
         return 1
     fi
     say "instance $M_NAME, $(manifest_layout_line)"
+    [ -z "$MANIFEST_OLD" ] || say "note: $(manifest_old_line)"
     case "$M_ROOT_FROM" in
         dir)
             say "note: schema v0 is read as v1 for where the home is. To build the root layout"

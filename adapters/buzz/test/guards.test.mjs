@@ -58,12 +58,10 @@ test("Bash: environment refuses a dump, with names-only filters refused too (str
   allowed("Bash", { command: `echo ${"Approval needed:"} x` });
 });
 
-test("every text field is read: send, reply_in_subthread, edit, task_open's title and detail, and the file a path names", () => {
+test("every text field is read: send, reply_in_subthread, edit and the file a path names", () => {
   denied(SEND, say(`here: ${KEY}`), "secrets");
   denied("mcp__plugin_ghost-protocol_buzz__reply_in_subthread", { parent: "e1", text: `here: ${KEY}` }, "secrets");
   denied("mcp__plugin_ghost-protocol_buzz__edit", { id: "e1", text: `here: ${KEY}` }, "secrets");
-  denied("mcp__plugin_ghost-protocol_buzz-channel__task_open", { title: "Rotate the key", detail: `the old one: ${KEY}` }, "secrets");
-  denied("mcp__plugin_ghost-protocol_buzz-channel__task_open", { title: `Rotate ${KEY}`, detail: "soon" }, "secrets");
   const f = join(WORK, "notes.txt");
   writeFileSync(f, `token: ${KEY}\n`);
   denied(SEND, { channel: "c1", path: f }, "secrets");

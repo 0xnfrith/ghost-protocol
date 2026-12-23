@@ -294,19 +294,18 @@ test("publisher: no message text has a way in: a root must be an event id, and n
   const h = await live();
   const dmText = "Meet Example Customer Ltd at 12 Harbour Road, key TOKEN-123";
   h.pub.delivered(dmText);
-  h.pub.taskSet(dmText, "open");
   h.pub.delivered(`${ROOT_A} ${dmText}`);
   await h.clock.advance(60_000);
   assert.deepEqual(h.lines(), ["idle"], "not ids: dropped");
   h.pub.delivered(ROOT_A, PUB);
   await h.clock.advance(60_000);
   assert.deepEqual(h.lines(), ["idle", `working | task: task ${ROOT_A.slice(0, 8)}`]);
-  for (const name of ["delivered", "taskSet", "turn", "denied", "connected"]) {
+  for (const name of ["delivered", "turn", "denied", "connected"]) {
     assert.ok(StatusPublisher.prototype[name].length <= 2, name);
   }
 });
 
-test("publisher: names are kept per root; done or none clears the name and the wait", async () => {
+test("publisher: names are kept per root, and a wait shows with its name", async () => {
   const h = await live();
   h.pub.delivered(ROOT_A, PUB);
   h.pub.named({ task: "#7 tidy the docs" });
@@ -320,12 +319,6 @@ test("publisher: names are kept per root; done or none clears the name and the w
   h.pub.turn("idle");
   await h.clock.advance(20_000);
   assert.equal(h.lines().at(-1), "waiting | task: #7 tidy the docs | waits on: a review");
-  h.pub.taskSet(ROOT_A, "done");
-  await h.clock.advance(20_000);
-  assert.equal(h.lines().at(-1), "idle");
-  h.pub.delivered(ROOT_A, PUB);
-  await h.clock.advance(20_000);
-  assert.equal(h.lines().at(-1), `working | task: task ${ROOT_A.slice(0, 8)}`, "the name went with done");
 });
 
 test("publisher: a denied dialog is waiting for a person until the next turn starts", async () => {
@@ -399,19 +392,14 @@ test("publisher: with no name, only a public channel's root names the task; a DM
   h.pub.named({ task: "#5 check the backup" });
   await h.clock.advance(20_000);
   assert.equal(h.lines().at(-1), "working | task: #5 check the backup", "the agent's own name shows wherever the work came from");
-  h.pub.named({ waitsOn: "a review" });
-  h.pub.taskSet(ROOT_A, "none");
-  h.pub.named({ waitsOn: "a review" });
-  h.pub.turn("idle");
-  await h.clock.advance(20_000);
-  assert.equal(h.lines().at(-1), "waiting | waits on: a review", "a DM's wait: no id either");
   const t = harness();
   t.pub.connected();
   await settle();
-  t.pub.taskSet(ROOT_B, "open"); // the task tool, with no delivery from a public channel
-  t.pub.turn("busy");
+  t.pub.delivered(ROOT_A);
+  t.pub.named({ waitsOn: "a review" });
+  t.pub.turn("idle");
   await t.clock.advance(20_000);
-  assert.deepEqual(t.lines(), ["idle", "working"], "a root the task tool opened: no id");
+  assert.equal(t.lines().at(-1), "waiting | waits on: a review", "a DM's wait: no id either");
 });
 
 test("publisher: the status tool's words that look like a key, a token or a path are refused, before any cut, and change nothing", async () => {

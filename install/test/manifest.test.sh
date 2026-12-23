@@ -175,6 +175,12 @@ ag "automode_guard with the four required keys: accepted" ok "${AG_MIN[@]}"
 check "automode_guard: the values are read" \
     [ "$M_AUTOMODE_GUARD_SET|$M_AUTOMODE_GUARD_SNAPSHOT|$M_AUTOMODE_GUARD_RELAY_URL|$M_AUTOMODE_GUARD_KEY_COMMAND|$M_AUTOMODE_GUARD_CHANNEL" \
       = "1|config/automode.json|https://relay.example.com|op read op://vault/item/field|$CHAN" ]
+ag "automode_guard with the old picture keys, whatever they hold: accepted" ok "${AG_MIN[@]}" 'buzz_task_open_emoji = "✅"' 'buzz_task_open_emoji_url = ["x"]'
+check "automode_guard: the old picture keys are named, and not read" [ "$MANIFEST_OLD" = "automode_guard.buzz_task_open_emoji, automode_guard.buzz_task_open_emoji_url" ]
+cp "$M/good.toml" "$T/old-v0.toml"; printf '\n[automode_guard]\nenabled = "false"\nbuzz_task_open_emoji = "x"\n' >>"$T/old-v0.toml"
+good "$T/old-v0.toml" "a v0 manifest with an old picture key: accepted"
+good "$M/good-v1.toml" "a manifest without them"
+check "... names none" [ -z "$MANIFEST_OLD" ]
 ag "automode_guard with mentions and read paths: accepted" ok "${AG_MIN[@]}" \
     "buzz_mentions = [\"$KEY\"]" 'read_paths = ["~/.local/bin/op", "/opt/keys/key.sh"]' 'enabled = "true"'
 check "automode_guard: the mentions are read" [ "$M_AUTOMODE_GUARD_MENTIONS" = "$KEY

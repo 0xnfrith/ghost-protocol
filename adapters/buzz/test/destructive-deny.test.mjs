@@ -96,7 +96,7 @@ test("a tool that is not on the list passes, whatever the option says", () => {
   }
   for (const tool of ["send", "edit", "deleted", "mem_rm_all"]) verdict(run(call(`${PLUGIN}${tool}`), DESTRUCTIVE.join(",")), "allow");
   verdict(run(call("Bash", { command: "delete" })), "allow");
-  verdict(run(call("mcp__plugin_ghost-protocol_buzz-channel__task")), "allow");
+  verdict(run(call("mcp__plugin_ghost-protocol_buzz-channel__status")), "allow");
 });
 
 test("input that is not a call passes", () => {

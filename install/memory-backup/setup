@@ -93,6 +93,7 @@ if ! manifest_load "$MANIFEST"; then
     exit 1
 fi
 say "instance $M_NAME"
+[ -z "$MANIFEST_OLD" ] || say "note: $(manifest_old_line)"
 record OK manifest "$M_NAME, from $MANIFEST"
 
 heading "the memory backup"

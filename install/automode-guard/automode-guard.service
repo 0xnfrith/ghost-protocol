@@ -58,16 +58,12 @@ Environment="GP_GUARD_MENTIONS=@MENTIONS@"
 Environment=BUZZ_RELAY_URL=@RELAY_URL@
 Environment="BUZZ_KEY_COMMAND=@KEY_COMMAND@"
 Environment=GP_GUARD_SEND_PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
-# The manifest's buzz_task_open_emoji and its _url; empty: alerts get no state.
-Environment=BUZZ_TASK_OPEN_EMOJI=@TASK_EMOJI@
-Environment=BUZZ_TASK_OPEN_EMOJI_URL=@TASK_EMOJI_URL@
 ExecStart=@LIB@/guard
 StateDirectory=ghost-protocol/@NAME@-automode-guard
 StateDirectoryMode=0700
 UMask=0077
 # Two checks with a 5 s pause, one reply read of up to 90 s, a few
-# messages of up to 150 s each (an answer's, and one per kind of rule), and
-# each new alert's open state (with buzz_task_open_emoji) of up to 60 s.
+# messages of up to 150 s each (an answer's, and one per kind of rule).
 TimeoutStartSec=12min
 
 # No privileges: no capabilities, none to gain.

@@ -497,7 +497,7 @@ test("outbox_attach off: nothing is done, with a key service there", async () =>
 test("other tools, calls with no file argument and input that cannot be read pass through", async () => {
   const ks = keyService();
   home(ks, "report.md");
-  for (const tool of ["mcp__plugin_ghost-protocol_buzz__read", "mcp__plugin_ghost-protocol_buzz-channel__task", "Bash", "mcp__other__send_x"]) {
+  for (const tool of ["mcp__plugin_ghost-protocol_buzz__read", "mcp__plugin_ghost-protocol_buzz-channel__status", "Bash", "mcp__other__send_x"]) {
     passedThrough(await runHook(ks, { files: ["~/report.md"], path: "~/report.md" }, { tool }));
   }
   for (const input of [{ text: "no files", audience: "everyone" }, { files: [], path: "  " }, { files: "~/report.md" }, { files: [null, 1, ""] }]) {
@@ -595,7 +595,7 @@ test("the hook's rules are outbox-copy's: the name pattern, the size limit, the 
   }
   for (const t of [
     "mcp__plugin_ghost-protocol_buzz__read",
-    "mcp__plugin_ghost-protocol_buzz-channel__task",
+    "mcp__plugin_ghost-protocol_buzz-channel__status",
     "mcp__plugin_ghost-protocol_buzz__send_x",
     "mcp__plugin_ghost-protocol_buzz__canvas",
     "mcp__plugin_ghost-protocol_buzz__canvas_get",

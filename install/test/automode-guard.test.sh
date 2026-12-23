@@ -27,10 +27,9 @@
 #     variables named by start's rule (reserved names refused), never the
 #     check. The adapter gets private XDG folders. The test-only overrides
 #     work only with GP_TEST=1. The snapshot is read from main only.
-#   - DM task roots: with BUZZ_TASK_OPEN_EMOJI, each question and each
-#     broken-check message gets the open state once it is on record; the
-#     all-clear, the replies in a thread and a dry run get none; a failed
-#     state call is logged and changes nothing.
+#   - An old picture setting (BUZZ_TASK_OPEN_EMOJI, from a unit an earlier
+#     release wrote) changes nothing: each alert is sent, once, and the
+#     adapter is asked for nothing else.
 #   - The unit templates: every placeholder filled, the sandbox lines, nothing
 #     writable but the state folder, the settings file and the ledger, no
 #     secret in the unit; systemd-analyze where it is installed.
@@ -97,10 +96,8 @@ echo 0 >"$T/state/send.rc"; echo 0 >"$T/state/read.rc"; echo 0 >"$T/state/count"
 # (fixture rules only), and names, yes/no and counts for the rest, never a
 # value; it answers "sent <id>", a new id each time. thread: the arguments
 # to a log, and the replies the test put in $REPLIES, whatever was asked.
-# task (an alert's open state): its arguments, the emoji settings, and
-# whether the alert was on record in the state at that moment, to tasks.log;
-# it answers as the adapter's one-shot task does, or fails with task.rc.
-TASKS="$T/state/tasks.log"
+# Any other call goes to other.log and fails: the guard has none.
+OTHER="$T/state/other.log"
 cat >"$T/stubs/adapter-stub" <<EOF
 #!/bin/sh
 yn() { if [ -n "\$1" ]; then echo yes; else echo no; fi; }
@@ -118,15 +115,7 @@ if [ "\$1" = thread ]; then
     [ "\$rc" = 0 ] || echo "buzz thread: the relay refused the request: test" >&2
     exit "\$rc"
 fi
-if [ "\$1" = task ]; then
-    id=""; prev=""; for a in "\$@"; do [ "\$prev" = --id ] && id="\$a"; prev="\$a"; done
-    rec=no; [ -n "\$id" ] && grep -qF "\$id" "$STATE_D/state.json" 2>/dev/null && rec=yes
-    chk=\$(grep -o '"check": "[a-z]*' "$STATE_D/state.json" 2>/dev/null | sed 's/.*"//')
-    echo "argv=\$* emoji=\${BUZZ_TASK_OPEN_EMOJI:-} url=\${BUZZ_TASK_OPEN_EMOJI_URL:-} \$envs on_record=\$rec check=\$chk" >>"$TASKS"
-    rc=0; [ -f "$T/state/task.rc" ] && rc=\$(cat "$T/state/task.rc")
-    [ "\$rc" = 0 ] && echo "\$(printf '%.8s' "\$id"): none -> open"
-    exit "\$rc"
-fi
+if [ "\$1" != send ]; then echo "argv=\$*" >>"$OTHER"; exit 2; fi
 cat >"$MSG"
 n=\$((\$(cat "$T/state/count") + 1)); echo "\$n" >"$T/state/count"
 cp "$MSG" "$MSGS/\$n.txt"
@@ -1114,89 +1103,23 @@ else
     echo "SKIP  the partial-clone case (/usr/bin/git here is older than 2.44, which ignores GIT_NO_LAZY_FETCH)"
 fi
 
-# 33b. DM task roots: with BUZZ_TASK_OPEN_EMOJI (the manifest's
-# buzz_task_open_emoji), each question and each message that the check can't
-# run gets the open state once it is sent and on record. The all-clear and
-# the replies in a thread get none, a dry run sets none, and a failure to set
-# it is logged and changes nothing.
-tasks() { if [ -f "$TASKS" ]; then wc -l <"$TASKS" | tr -d ' '; else echo 0; fi; }
-IMG="https://media.example.com/open.gif"
-reset_world
-settings allow "$A1" "$X1"
-n="$(tasks)"; s="$(sends)"
-guard
-check "no task emoji: the question goes out without a state" sh -c "[ $RC = 0 ] && [ $(sends) = $((s + 1)) ] && [ $(tasks) = $n ]"
-reset_world
-s="$(sends)"
-guard BUZZ_TASK_OPEN_EMOJI=open-loop BUZZ_TASK_OPEN_EMOJI_URL="$IMG"
-T1="$(alert_id unmade)"
-check "task emoji: the question is sent, exit 0" sh -c "[ $RC = 0 ] && [ $(sends) = $((s + 1)) ] && [ -n '$T1' ]"
-check "task emoji: one task call, open on the event the send printed, with the emoji and the credentials" \
-    grep -q "^argv=task set --channel $CHAN --id $T1 --state open emoji=open-loop url=$IMG api_token=match .* on_record=yes check=ok\$" "$TASKS"
-check "task emoji: one call only" [ "$(tasks)" = "$((n + 1))" ]
-check "task emoji: logged" out_has 'alert marked open \(a task root\)'
-check "task emoji: the task record holds no token" sh -c "! grep -qF '$TOKEN' '$TASKS'"
-n="$(tasks)"
-guard BUZZ_TASK_OPEN_EMOJI=open-loop BUZZ_TASK_OPEN_EMOJI_URL="$IMG"
-check "already asked: no second state" sh -c "[ $RC = 0 ] && [ $(tasks) = $n ]"
-settings allow "$A1" "$X1" "$X2"
-guard BUZZ_TASK_OPEN_EMOJI=⭕
-T2="$(alert_id unmade)"
-check "a new question for more rules: its own open state" \
-    sh -c "[ '$T2' != '$T1' ] && [ $(tasks) = $((n + 1)) ] && tail -n 1 '$TASKS' | grep -q -- '--id $T2 --state open emoji=⭕ url= '"
-n="$(tasks)"; s="$(sends)"
-reply "$T2" "$OWNER" "Show me them"
-guard BUZZ_TASK_OPEN_EMOJI=⭕
-check "show me them: the rules in the thread, with no state" sh -c "[ $(sends) = $((s + 1)) ] && [ $(tasks) = $n ]"
-reply "$T2" "$OWNER" "Keep them"
-guard BUZZ_TASK_OPEN_EMOJI=⭕
-check "keep: the note in the thread, with no state" sh -c "[ $(sends) = $((s + 2)) ] && [ $(tasks) = $n ] && grep -qF 'Done: I kept' '$MSG'"
-# The task tool fails: logged; the question still counts as sent, so nothing
-# is sent again and the state is not tried again.
-reset_world
-settings allow "$A1" "$X1"
-n="$(tasks)"; s="$(sends)"; echo 4 >"$T/state/task.rc"
-guard BUZZ_TASK_OPEN_EMOJI=⭕
-check "the task tool fails: exit 0 all the same" rc_is 0
-check "... the failure is logged" out_has 'alert NOT marked open: the task tool exited 4'
-check "... one task call was tried" [ "$(tasks)" = "$((n + 1))" ]
-check "... the question is on record" sh -c "[ -n \"$(alert_id unmade)\" ] && [ $(sends) = $((s + 1)) ]"
-guard BUZZ_TASK_OPEN_EMOJI=⭕
-check "... and the next run sends nothing again, and tries no state" sh -c "[ $(sends) = $((s + 1)) ] && [ $(tasks) = $((n + 1)) ]"
-rm -f "$T/state/task.rc"
-# A broken check: its message gets the state too, once the broken check is on
-# record; the all-clear after it gets none.
-reset_world
-settings allow "$A1"
-guard BUZZ_TASK_OPEN_EMOJI=⭕   # nothing to ask
-mv "$SETTINGS_F" "$T/settings.away"
-n="$(tasks)"; s="$(sends)"
-guard BUZZ_TASK_OPEN_EMOJI=⭕
-check "broken: exit 1, one message" sh -c "[ $RC = 1 ] && [ $(sends) = $((s + 1)) ]"
-check "broken: marked open on the event the send printed, once the broken check was on record" \
-    sh -c "[ $(tasks) = $((n + 1)) ] && tail -n 1 '$TASKS' | grep -q -- '--id $(printf '%064x' "$(cat "$T/state/count")") --state open .* check=broken\$'"
-guard BUZZ_TASK_OPEN_EMOJI=⭕
-check "still broken: no second message, no second state" sh -c "[ $RC = 1 ] && [ $(sends) = $((s + 1)) ] && [ $(tasks) = $((n + 1)) ]"
-mv "$T/settings.away" "$SETTINGS_F"
-guard BUZZ_TASK_OPEN_EMOJI=⭕
-check "the all-clear: sent, with no state" sh -c "[ $RC = 0 ] && [ $(sends) = $((s + 2)) ] && [ $(tasks) = $((n + 1)) ]"
-check "the all-clear: its words" msg_is "I can check your rules again."
-# An error the guard did not plan for: its broken-check message gets the state too.
-n="$(tasks)"; s="$(sends)"
-guard BUZZ_TASK_OPEN_EMOJI=⭕ GP_GUARD_FAULT=classify
-check "an unplanned error: one message, marked open once the broken check was on record" \
-    sh -c "[ $RC = 1 ] && [ $(sends) = $((s + 1)) ] && [ $(tasks) = $((n + 1)) ] && tail -n 1 '$TASKS' | grep -q ' check=broken\$'"
-guard BUZZ_TASK_OPEN_EMOJI=⭕   # the all-clear
-check "... the all-clear after it: no state" sh -c "[ $RC = 0 ] && [ $(tasks) = $((n + 1)) ]"
-# The dry run: no task call.
-reset_world
-settings allow "$A1" "$X1"
-n="$(tasks)"
-t_env GP_GUARD_NAME=instance GP_GUARD_REPO="$REPO" GP_GUARD_SNAPSHOT="$SNAP_REL" GP_GUARD_SETTINGS="$SETTINGS_F" \
-    GP_GUARD_LEDGER="$LEDGER_F" GP_GUARD_OWNER="$OWNER" GP_GUARD_CHANNEL="$CHAN" GP_GUARD_SEND="$T/stubs/adapter-stub" \
-    GP_GUARD_STATE="$STATE_D" GP_GUARD_RETRY_SECS=0 BUZZ_TASK_OPEN_EMOJI=⭕ "$G/guard" --dry-run >"$OUT" 2>&1; RC=$?
-cat "$OUT" >>"$ALL"
-check "dry run with a task emoji: no task call" sh -c "[ $RC = 0 ] && [ $(tasks) = $n ] && grep -qF \"I found 1 rule you didn't make\" '$OUT'"
+# 33b. An old picture setting, which an earlier release's unit gave the guard,
+# good or bad: the question and the broken-check message are sent all the same,
+# once, and the adapter is called for nothing but the send and the thread.
+for old in open-loop "a bad  value"; do
+    reset_world
+    settings allow "$A1" "$X1"
+    s="$(sends)"
+    guard BUZZ_TASK_OPEN_EMOJI="$old" BUZZ_TASK_OPEN_EMOJI_URL="https://media.example.com/open.gif"
+    check "old picture setting ($old): the question is sent and on record, exit 0" sh -c "[ $RC = 0 ] && [ $(sends) = $((s + 1)) ] && [ -n '$(alert_id unmade)' ]"
+    guard BUZZ_TASK_OPEN_EMOJI="$old"
+    check "old picture setting ($old): not asked again" sh -c "[ $RC = 0 ] && [ $(sends) = $((s + 1)) ]"
+    mv "$SETTINGS_F" "$T/settings.away"
+    guard BUZZ_TASK_OPEN_EMOJI="$old"
+    check "old picture setting ($old): the broken check is reported" sh -c "[ $RC = 1 ] && [ $(sends) = $((s + 2)) ]"
+    mv "$T/settings.away" "$SETTINGS_F"
+done
+check "an alert puts no mark on anything: the adapter was asked for no other command" [ ! -e "$OTHER" ]
 reset_world
 
 # 34. Usage and setup errors exit 2.
@@ -1235,10 +1158,10 @@ for want in "User=@USER@" "NoNewPrivileges=yes" "ProtectSystem=strict" "ProtectH
     "Environment=GP_GUARD_LEDGER=@LEDGER@" "Environment=GP_GUARD_OWNER=@OWNER@" \
     "BindReadOnlyPaths=-@REPO@/.git" "BindReadOnlyPaths=-@NODE@" "@READ_PATHS@" "StateDirectory=ghost-protocol/@NAME@-automode-guard" \
     "Environment=PATH=/usr/bin:/bin" "Environment=GP_GUARD_REPO=@REPO@" "Environment=GP_GUARD_SNAPSHOT=@SNAPSHOT@" \
-    "Environment=GP_GUARD_SEND_PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin" \
-    "Environment=BUZZ_TASK_OPEN_EMOJI=@TASK_EMOJI@" "Environment=BUZZ_TASK_OPEN_EMOJI_URL=@TASK_EMOJI_URL@"; do
+    "Environment=GP_GUARD_SEND_PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin"; do
     if grep -qxF -- "$want" "$TPL"; then ok "service template: $want"; else bad "service template lacks: $want"; fi
 done
+check "service template: no picture setting" sh -c "! grep -q TASK '$TPL'"
 check "service template: writable only the state folder, the settings file and the ledger" \
     sh -c "[ -z \"\$(grep -E '^(BindPaths|ReadWritePaths)=' '$TPL' | grep -vxF 'BindPaths=-@HOME@/.claude/settings.json')\" ]"
 check "service template: never all of ~/.claude" sh -c "! grep -qE '^Bind(ReadOnly)?Paths=-?@HOME@/\\.claude/?\$' '$TPL'"

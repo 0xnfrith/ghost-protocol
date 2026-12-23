@@ -8,6 +8,7 @@
 #   <key>\t<value>            a string (key is name or section.name)
 #   <key>#\t<count>           an array's length
 #   <key>[]\t<element>        each array element, in order
+#   OLD\t<key>                a key that is known but no longer used; its value is not read
 #   ERR\t<line>\t<message>    an error; the exit status is then 1
 
 BEGIN {
@@ -23,14 +24,16 @@ BEGIN {
     type["automode_guard", "enabled"] = "s"; type["automode_guard", "snapshot"] = "s"; type["automode_guard", "read_paths"] = "a"
     type["automode_guard", "buzz_relay_url"] = "s"; type["automode_guard", "buzz_key_command"] = "s"
     type["automode_guard", "buzz_channel"] = "s"; type["automode_guard", "buzz_mentions"] = "a"
-    type["automode_guard", "buzz_task_open_emoji"] = "s"; type["automode_guard", "buzz_task_open_emoji_url"] = "s"
     type["automode_guard", "owner"] = "s"; type["automode_guard", "ledger"] = "s"
     type["memory_backup", "enabled"] = "s"; type["memory_backup", "folder"] = "s"; type["memory_backup", "remote"] = "s"
     type["memory_backup", "branch"] = "s"; type["memory_backup", "read_paths"] = "a"
     type["memory_backup", "buzz_relay_url"] = "s"; type["memory_backup", "buzz_key_command"] = "s"
     type["memory_backup", "buzz_channel"] = "s"; type["memory_backup", "buzz_mentions"] = "a"
     type["memory_backup", "max_file_kb"] = "s"; type["memory_backup", "max_removed_percent"] = "s"
-    type["memory_backup", "buzz_task_open_emoji"] = "s"; type["memory_backup", "buzz_task_open_emoji_url"] = "s"
+    # Keys this schema had and has no more: known, whatever they hold, and never read, so a manifest that still has one stays valid.
+    # They go for good with the next schema.
+    old["automode_guard", "buzz_task_open_emoji"] = 1; old["automode_guard", "buzz_task_open_emoji_url"] = 1
+    old["memory_backup", "buzz_task_open_emoji"] = 1; old["memory_backup", "buzz_task_open_emoji_url"] = 1
 }
 
 function err(msg) {
@@ -59,6 +62,7 @@ function err(msg) {
     val = line; sub(/^[a-z_]+[ \t]*=[ \t]*/, "", val)
     if (sec == "?") next
     full = (sec == "") ? key : sec "." key
+    if ((sec, key) in old) { printf "OLD\t%s\n", full; next }
     if (!((sec, key) in type)) { err("unknown key " full); next }
     if (full in seen) { err("key " full " appears twice"); next }
     seen[full] = 1

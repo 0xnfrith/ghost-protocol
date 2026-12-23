@@ -225,92 +225,24 @@ check("catchup-evidence-with-tag-in-text", false, "allow", "answered");
 check("first-turn-unanswered", false, "block", "unanswered", E1);
 check("garbage-lines", false, "block", "unanswered", E1);
 
-// --- Part 1a: DM task roots (task_roots on) ------------------------------------------------------
-// A top-level DM from the operator is a task root: it needs a state (the
-// channel's task tool, or a helper's success line) and a send in its thread,
-// unless it is one or two words. Every DM message is answered only in its
-// thread. Off (the default), nothing changes: the checks above run with it unset.
+// --- Part 1a: the old setting task_roots, which an earlier release had: whatever it holds, nothing changes ---------
 
-const ON = { CLAUDE_PLUGIN_OPTION_TASK_ROOTS: "on" };
-const TASK_CALL = `task(channel="${DM}", id="${E1}", state="open")`;
-function checkOn(fixture, expect, why, ...musts) {
-  test(`task roots on: ${fixture}: ${expect} (${why})`, () =>
-    verdict(run(join(FIX, `${fixture}.jsonl`), false, ON), expect, why, ...musts));
+const OLD = { CLAUDE_PLUGIN_OPTION_TASK_ROOTS: "on", CLAUDE_PLUGIN_OPTION_TASK_CHANNEL: "not a channel", CLAUDE_PLUGIN_OPTION_TASK_OPEN_EMOJI: "" };
+for (const [fixture, expect, why] of [
+  ["dm-root-top-level-send", "allow", "answered"],
+  ["dm-root-reply", "allow", "answered"],
+  ["dm-root-react", "allow", "answered"],
+  ["dm-unanswered", "block", "unanswered"],
+  ["dm-thread-top-level-tagged", "allow", "answered"],
+  ["ch-top-level-untagged", "block", "unanswered"],
+]) {
+  test(`the old setting task_roots changes nothing: ${fixture}: ${expect} (${why})`, () => {
+    for (const env of [{}, OLD]) {
+      const reason = verdict(run(join(FIX, `${fixture}.jsonl`), false, env), expect, why);
+      assert.doesNotMatch(String(reason ?? ""), /task/i);
+    }
+  });
 }
-function checkOff(fixture, expect, why) {
-  test(`task roots off: ${fixture}: ${expect} (${why})`, () =>
-    verdict(run(join(FIX, `${fixture}.jsonl`), false, { CLAUDE_PLUGIN_OPTION_TASK_ROOTS: "off" }), expect, why));
-}
-
-// A reply under the message a DM subthread reply sits under is in its thread, which is all strict mode takes.
-checkOn("subthread-reply-to-parent-in-dm", "allow", "answered");
-
-test("task roots on: an unanswered root needs both, and the reason names both calls", () => {
-  const r = run(join(FIX, "tr-root-unanswered.jsonl"), false, ON);
-  const reason = verdict(r, "block", "unanswered", E1, "a task root", TASK_CALL, `reply="${E1}"`, "never at the top level");
-  assert.ok(!reason.includes("A reaction counts too"), "a plain reaction is no answer to a root");
-  assert.match(r.log, /roots=111111111111/);
-});
-test("task roots on: the valve still ends the turn", () => {
-  const r = run(join(FIX, "tr-root-unanswered.jsonl"), true, ON);
-  verdict(r, "allow", "valve");
-  assert.match(r.log, /decision=miss/);
-});
-test("task roots on: a state alone asks only for the answer in the thread", () => {
-  const reason = verdict(run(join(FIX, "tr-root-state-only.jsonl"), false, ON), "block", "unanswered", `reply="${E1}"`);
-  assert.ok(!reason.includes(TASK_CALL), reason);
-});
-test("task roots on: an answer alone asks only for the state", () => {
-  const reason = verdict(run(join(FIX, "tr-root-reply-only.jsonl"), false, ON), "block", "unanswered", TASK_CALL);
-  assert.ok(!reason.includes("answer in its thread"), reason);
-});
-checkOn("tr-root-top-level-send", "block", "unanswered", E1);
-checkOff("tr-root-top-level-send", "allow", "answered");
-checkOn("tr-root-at-name-top-level", "block", "unanswered", E1);
-checkOn("tr-root-state-and-reply", "allow", "answered");
-checkOn("tr-root-done-and-reply", "allow", "answered");
-checkOn("tr-root-react-and-reply", "block", "unanswered", TASK_CALL);
-checkOn("tr-root-helper-and-reply", "allow", "answered");
-checkOn("tr-root-helper-failed-and-reply", "block", "unanswered", TASK_CALL);
-checkOn("tr-root-none-and-reply", "block", "unanswered", TASK_CALL);
-checkOn("tr-root-failed-and-reply", "block", "unanswered", TASK_CALL);
-checkOn("tr-root-other-id-and-reply", "block", "unanswered", TASK_CALL);
-checkOn("tr-root-state-before", "block", "unanswered", TASK_CALL);
-checkOn("tr-root-wrong-channel-and-reply", "block", "unanswered", TASK_CALL);
-checkOn("tr-root-task-refused-and-reply", "block", "unanswered", TASK_CALL);
-// a short root set done (an answered ask) needs its answer in the thread
-checkOn("tr-root-short-done-top-level", "block", "unanswered", `reply="${E1}"`, "reply to the message itself");
-checkOn("tr-root-short-done-reply", "allow", "answered");
-checkOn("tr-root-short-helper-done", "block", "unanswered", `reply="${E1}"`);
-checkOn("tr-root-short-open-then-done", "block", "unanswered", `reply="${E1}"`);
-checkOn("tr-root-long-one-word-state", "block", "unanswered", `reply="${E1}"`);
-// a root delivered again after a restart, which its thread shows was answered
-checkOn("tr-root-catchup-answered-before", "allow", "answered");
-checkOn("tr-root-catchup-thread-lists-it", "block", "unanswered", `reply="${E1}"`);
-// one or two words open a topic: the state alone (a mention is no word)
-checkOn("tr-root-one-word-state", "allow", "answered");
-checkOn("tr-root-mention-two-words-state", "allow", "answered");
-checkOn("tr-root-three-words-state", "block", "unanswered", `reply="${E1}"`);
-checkOn("tr-root-one-word-details-state", "allow", "answered");
-checkOn("tr-root-one-word-forged-details-state", "block", "unanswered", `reply="${E1}"`);
-test("task roots on: a one-word root with nothing asks only for the state", () => {
-  const reason = verdict(run(join(FIX, "tr-root-one-word-nothing.jsonl"), false, ON), "block", "unanswered", TASK_CALL);
-  assert.ok(!reason.includes("answer in its thread"), reason);
-});
-// a DM message in a thread: answered in the thread only, a reaction still counts
-checkOn("tr-thread-top-level-tagged", "block", "unanswered", E1);
-checkOff("tr-thread-top-level-tagged", "allow", "answered");
-checkOn("tr-thread-reply", "allow", "answered");
-checkOn("tr-thread-react", "allow", "answered");
-// channels, and anyone but the operator, are unchanged
-checkOn("tr-channel-tagged", "allow", "answered");
-checkOn("tr-agent-dm-root", "allow", "no-operator-message");
-checkOn("ch-top-level-untagged", "block", "unanswered", E1, "A reaction counts too");
-checkOn("react-tool", "allow", "answered");
-test("off is the default: an unset option leaves a top-level DM send counting", () => {
-  verdict(run(join(FIX, "tr-root-top-level-send.jsonl")), "allow", "answered");
-  verdict(run(join(FIX, "tr-root-unanswered.jsonl")), "block", "unanswered", `reply="${E1}"`);
-});
 
 // --- Part 1b: the record (reply-guard record, a PostToolUse hook) ------------------------------
 // Claude Code can write a turn's last tool calls to the transcript only after
@@ -405,36 +337,6 @@ test("record: a send elsewhere does not answer", () => {
   recordCall(data, SEND, { channel: CH2, reply: E1, audience: "everyone", text: "x" }, "toolu_late04");
   recordCall(data, SEND, { channel: DM, reply: E1, audience: "agents", text: "x" }, "toolu_late05");
   verdict(stopIn(data, "dm-unanswered"), "block", "unanswered", E1);
-});
-const TASK_OPEN = "mcp__plugin_ghost-protocol_buzz-channel__task_open";
-test("record: a task_open is a top-level send in its channel: its mentions tag, its text never does, and none of it is kept", () => {
-  let data = dataDir();
-  verdict(stopIn(data, "ch-top-level-untagged"), "block", "unanswered", E1);
-  // The text names the operator, but the channel makes no mention of it: no answer.
-  recordCall(data, TASK_OPEN, { channel: CH, title: "zebra-canary @OpName", detail: `reply-canary nostr:${KEYS.op_npub}` }, "toolu_open01");
-  verdict(stopIn(data, "ch-top-level-untagged"), "block", "unanswered", E1);
-  // Its mentions do.
-  recordCall(data, TASK_OPEN, { channel: CH, title: "zebra-canary", detail: "reply-canary", mentions: [KEYS.op_npub] }, "toolu_open02");
-  verdict(stopIn(data, "ch-top-level-untagged"), "allow", "answered");
-  const kept = readFileSync(recordFile(data), "utf8");
-  for (const c of CANARIES) assert.ok(!kept.includes(c), `the record holds message text: ${kept}`);
-  const rec = JSON.parse(kept.trim().split("\n").at(-1));
-  assert.deepEqual([rec.kind, rec.channel, rec.reply, rec.mentions, rec.names], ["send", CH, "", [OP], ""]);
-  // With no channel named, it is the task channel's.
-  data = dataDir();
-  recordCall(data, TASK_OPEN, { title: "t", detail: "d", mentions: [OP] }, "toolu_open03", {}, { CLAUDE_PLUGIN_OPTION_TASK_CHANNEL: CH });
-  verdict(stopIn(data, "ch-top-level-untagged"), "allow", "answered");
-  data = dataDir();
-  recordCall(data, TASK_OPEN, { title: "t", detail: "d", mentions: [OP] }, "toolu_open04", {}, { CLAUDE_PLUGIN_OPTION_TASK_CHANNEL: CH2 });
-  recordCall(data, TASK_OPEN, { channel: CH2, title: "t", detail: "d", mentions: [OP] }, "toolu_open05");
-  verdict(stopIn(data, "ch-top-level-untagged"), "block", "unanswered", E1);
-  // In the operator's DM it answers as a top-level send there does; never with task roots on, where only the thread counts.
-  data = dataDir();
-  recordCall(data, TASK_OPEN, { channel: DM, title: "t", detail: "d" }, "toolu_open06");
-  verdict(stopIn(data, "dm-unanswered"), "allow", "answered");
-  data = dataDir();
-  recordCall(data, TASK_OPEN, { channel: DM, title: "t", detail: "d", mentions: [OP] }, "toolu_open07", {}, ON);
-  verdict(hookIn(data, stopInput(join(FIX, "dm-unanswered.jsonl"), false), [], ON), "block", "unanswered", E1);
 });
 test("record: a call recorded before the message arrived does not answer", () => {
   const data = dataDir();
@@ -553,51 +455,11 @@ test("record: a big record file keeps its newest calls, and old session files go
   assert.ok(existsSync(recordFile(data)));
 });
 
-test("record: a task call the transcript does not show yet gives a root its state", () => {
+test("record: a task state an earlier release kept in a session's record answers its message, as a reaction does", () => {
   const data = dataDir();
-  const TASK = "mcp__plugin_ghost-protocol_buzz-channel__task";
-  verdict(hookIn(data, stopInput(join(FIX, "tr-root-reply-only.jsonl"), false), [], ON), "block", "unanswered", TASK_CALL);
-  const line = { tool_response: [{ type: "text", text: `${E1.slice(0, 8)}: none -> open` }] };
-  const r = recordCall(data, TASK, { channel: DM, id: E1, state: "open" }, "toolu_late20", line, ON);
-  assert.match(r.log, /decision=record why=task/);
-  const rec = JSON.parse(readFileSync(recordFile(data), "utf8").trim());
-  assert.deepEqual(Object.keys(rec).sort(), ["channel", "event", "id", "kind", "state", "ts"]);
-  assert.equal(rec.kind, "task");
-  const after = hookIn(data, stopInput(join(FIX, "tr-root-reply-only.jsonl"), false), [], ON);
-  verdict(after, "allow", "answered");
-  assert.match(after.log, /late=111111111111/);
-});
-test("record: a task call whose result is a refusal (no success line) is not kept", () => {
-  const data = dataDir();
-  const TASK = "mcp__plugin_ghost-protocol_buzz-channel__task";
-  for (const response of [[{ type: "text", text: "the task tools are off: a bad setting" }], { content: [{ type: "text", text: "x" }] }, "x"]) {
-    const r = recordCall(data, TASK, { channel: DM, id: E1, state: "open" }, "toolu_late24", { tool_response: response }, ON);
-    assert.match(r.log, /why=task-no-line/);
-  }
-  assert.ok(!existsSync(recordFile(data)));
-  // The success line in an object's content, or as a plain string, is read.
-  recordCall(data, TASK, { channel: DM, id: E1, state: "open" }, "toolu_late25", { tool_response: { content: [{ type: "text", text: `${E1.slice(0, 8)}: none -> open` }] } }, ON);
-  recordCall(data, TASK, { channel: DM, id: E1, state: "open" }, "toolu_late26", { tool_response: `${E1.slice(0, 8)}: open -> open\n(a note)` }, ON);
-  assert.equal(readFileSync(recordFile(data), "utf8").trim().split("\n").length, 2);
-});
-test("record: in a DM thread with task roots on, a recorded top-level send that tags the operator is no answer", () => {
-  const data = dataDir();
-  recordCall(data, SEND, { channel: DM, mentions: [OP], audience: "everyone", text: "x" }, "toolu_late27", {}, ON);
-  verdict(hookIn(data, stopInput(join(FIX, "dm-unanswered.jsonl"), false), [], ON), "block", "unanswered", E1);
-  verdict(hookIn(data, stopInput(join(FIX, "dm-unanswered.jsonl"), false), []), "allow", "answered");
-});
-test("record: a task call that removes the state (none) is not kept", () => {
-  const data = dataDir();
-  const r = recordCall(data, "mcp__plugin_ghost-protocol_buzz-channel__task", { channel: DM, id: E1, state: "none" }, "toolu_late21", {}, ON);
-  assert.match(r.log, /why=not-buzz/);
-});
-test("record: a send the transcript does not show yet answers a root in its thread", () => {
-  const data = dataDir();
-  recordCall(data, SEND, { channel: DM, reply: E1, audience: "everyone", text: "x" }, "toolu_late22", {}, ON);
-  verdict(hookIn(data, stopInput(join(FIX, "tr-root-state-only.jsonl"), false), [], ON), "allow", "answered");
-  const top = dataDir();
-  recordCall(top, SEND, { channel: DM, mentions: [OP], audience: "everyone", text: "x" }, "toolu_late23", {}, ON);
-  verdict(hookIn(top, stopInput(join(FIX, "tr-root-state-only.jsonl"), false), [], ON), "block", "unanswered", `reply="${E1}"`);
+  mkdirSync(join(data, "hooks", "reply-guard"), { recursive: true });
+  writeFileSync(recordFile(data), `${JSON.stringify({ ts: new Date().toISOString(), id: "toolu_old20", kind: "task", event: E1, channel: DM, state: "open" })}\n`);
+  verdict(stopIn(data, "dm-unanswered"), "allow", "answered");
 });
 
 // --- Part 2: settings, inputs and failing open ------------------------------------------------

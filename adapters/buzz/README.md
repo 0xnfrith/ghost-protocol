@@ -119,143 +119,7 @@ People rarely @-mention in a DM, though, so you can let **trusted people** reach
 
 Then, in a **one-to-one** DM with someone on that list, every message they send is delivered, mentioned or not. Everyone else's DMs still need a mention. Those one-to-one DMs are heard whatever `BUZZ_CHANNELS` says: with a list of channels, the channel also reads the agent's memberships (as in [All my rooms](#all-my-rooms), so the relay must publish its key) and listens in each one-to-one DM with a trusted person beside the listed channels, a new one as soon as the relay announces it. So the operator's DM reaches the agent even when the list names one channel. Other DMs are heard only when listed. Nobody is trusted implicitly, the agent's owner included: list them if you mean it. A DM counts as one-to-one only when the relay-signed room details name exactly two members and one of them is the agent. In a group DM, or when the details cannot be read, only mentions are delivered. `BUZZ_DM_MESSAGES=all` with an empty trusted list changes nothing, and the log says so.
 
-A DM arrives with `dm="true"`. Claude answers it in its own thread, as it answers a channel message, never at the top level of the DM. With [DM task roots](#dm-task-roots) on, each top-level DM from the operator is also a task.
-
-## DM task roots
-
-A DM with the agent's operator tends to sprawl: answers land at the top level, a thread picks up a second and a third topic, and nothing says what is still open. With **DM task roots** on, every top-level DM from the operator is a task, and its thread is the task:
-
-1. **It gets a state the moment it arrives:** the agent sets it to open with the channel's `task` tool. A root that only names a topic (one word, a project's name, say) gets the state and no reply, and the question follows in its thread. A short request (a status, a count, a command) is a task like any other, and is answered in its thread.
-2. **All work and every reply stay in its thread,** flat to the root. Nothing about it is answered at the top level.
-3. **It closes when nothing is left:** the agent sets it to done, and the last line of its final answer is a one-line closing report (finished, answered or moved). A quick ask (a status, a count) is answered and closed at once. A done root is never reopened: new work in it gets a new root.
-4. **A new topic inside a thread gets its own root:** the agent posts a short top-level message (five lines at most), sets it open, answers there with a link back, and leaves one line in the old thread that points to it. It does this on its own, without asking.
-5. **The agent's own roots follow the same rules:** a result it starts at the top level of that DM, and the instance's alerts (the auto-mode guard's and the memory backup's, see below).
-6. **"What's open?"** gets one list in that thread from the channel's `task_list` tool, one line per open root; then that ask closes.
-
-Turn it on with the plugin setting `task_roots` (`BUZZ_TASK_ROOTS=on`). It needs `buzz_dm_messages` set to `all` with the operator in `buzz_trusted_pubkeys` (see [Direct messages](#direct-messages)): otherwise a top-level DM without a mention never reaches the agent, and the channel's log says so at start (naming an operator key, from `buzz_operator_pubkeys`, that is not trusted). The rules name the operator by key (`buzz_operator_pubkeys`, else the trusted people), as the reply guard reads them; a DM with anyone else is answered in its thread, with no task states.
-
-**One switch and one set of reactions, in every place that reads them.** Each place reads its own copy, and nothing compares them, so set them the same:
-
-- **The reply guard** reads the plugin setting `task_roots` in the session, always.
-- **The channel** reads `task_roots` and the emoji settings from the plugin, or, with a [key service](#key-service), from the key service's settings (`BUZZ_TASK_ROOTS`, `BUZZ_TASK_OPEN_EMOJI` and the rest): the session's plugin settings never reach a key service's channel. With the guard's switch on and the channel's off, the guard still checks, but the agent is not told the rules.
-- **The alerts' `buzz_task_open_emoji`** (and its `_url`) in the manifest must be the channel's open emoji. A root's state is read only from the reactions the channel knows, so an alert marked with another emoji never shows as open, and closing it leaves that reaction behind.
-- **At start the channel logs what it uses:** `task roots on|off; task reactions: open …, done …, emergency 🚨`.
-- **A bad emoji setting never stops the channel.** The log says why at start, and the task tools answer with the same reason until it is fixed.
-
-**Permissions.** The tools are `mcp__plugin_ghost-protocol_buzz-channel__task`, `…__task_list`, `…__task_open` and `…__task_update`. An instance that asks before an MCP tool runs needs them allowed. In [unattended mode](../../README.md#unattended-mode) every dialog is denied, so a tool that is not allowed fails, and each root ends in a block the agent cannot clear.
-
-**Enforced, not just asked for.** Rules 1 and 2 are checked by the [reply guard](#reply-guard) when a turn ends: a top-level DM from the operator needs a state on it (the `task` tool, whose result must hold its success line, or a [reaction helper](#its-settings)'s success line; the Buzz `react` tool alone is no state) and a send in its thread. A short root (one or two words and at most 40 characters; a mention is not a word) only opens a topic and needs the state alone, unless it was set done: an answered ask needs its answer in the thread. With task roots on, a DM message from the operator is answered only in its thread: a top-level send in the DM, or one that tags the operator, no longer counts. The rest are the channel's instructions to the agent, which it adds when `task_roots` is on. The states and their moves are code ([`src/task.mjs`](src/task.mjs)): the `task` tool refuses any move out of done (to open, emergency or none, since none then open would reopen it in two calls) unless asked to correct a premature done (`reopen`), and then only once the agent has replied in the root's thread since it was set done.
-
-**The states:**
-
-| State | Reaction | Meaning |
-|---|---|---|
-| `open` | `task_open_emoji`, default ⭕ | Something is still left in the thread, whoever holds it. |
-| `done` | `task_done_emoji`, default ✅ | Nothing is left; the thread's last message says why. |
-| `emergency` | `task_emergency_emoji`, default 🚨 | An emergency, and still open. |
-| `none` | none | No state. |
-
-A root's state is the agent's newest state reaction on it; only the agent's own reactions count. Setting a state replaces the old one, never stacks: the new reaction goes on first, then the agent's earlier state reactions on that message are deleted (NIP-09, kind 5). Any move is allowed except out of `done`.
-
-The three reactions must differ.
-
-**Custom emoji.** A workspace's custom emoji is a name and an image. Set `task_open_emoji` (or `task_done_emoji`, or `task_emergency_emoji`) to the name (lower-case letters, digits, `_` and `-`) and `task_open_emoji_url` to its image's `https://` address: the reaction carries it (a NIP-30 `emoji` tag), or Buzz shows the name as text. A reaction is written the way Buzz's own app writes one: kind 7, content `:name:` (or the plain emoji), tags `h` (the channel), `e` (the message) and, for a custom emoji, `emoji`.
-
-**The tools,** on the channel's own server, so they sign with the key the channel holds; in a [key service](#key-service) they run on the key's side, and the session holds no key:
-
-- `task` (`channel`, `id`, `state`, optional `reopen`): sets a message's state and answers `<first 8 hex of the id>: <old> -> <new>`. It works on any root in the channel, whoever wrote it and whether or not `task_open` opened it, but the id must be a top-level chat message on the relay in that channel: a reply's id is refused with its thread's root named, and a typo or another channel's message is refused too.
-- `task_list` (optional `channel`, `state`, `ref`, `assignee`, `origin`, `max`): the open roots, newest first, from the agent's newest 500 reactions (of any kind) in the channels it listens in (or the one named), merged with the [task index](#task-index): one line each with the state, the channel id, the event id and the root's first line. The first line is shown only for roots the agent or a trusted person wrote; any other root is listed by its ids alone. Every value is held to one line. [Opening a task](#opening-a-task) says what the index adds.
-- `task_open` and `task_update`: post a new task root with its first reply, and change its title or staffing ([Opening a task](#opening-a-task)).
-
-**Alerts.** The [auto-mode guard](../../README.md#auto-mode-guard) and the [memory backup](../../README.md#memory-backup) put the open state on each alert they send when their manifest section sets `buzz_task_open_emoji` (and, for a custom emoji, `buzz_task_open_emoji_url`). An all-clear gets none. Setting the state is best effort: a failure is logged, and the alert still counts as sent.
-
-## Opening a task
-
-A [DM task root](#dm-task-roots) starts from the operator's message. `task_open` is the other way in: the agent opens a task itself, in a channel others watch (a task board), with who does it, who reviews it and where it runs on the root, and the work's id elsewhere (an issue's) beside it. It is the same task root, with the same states and the same `task` and `task_list` tools; there is no second system.
-
-**`task_open`** (`title`, `detail`; optional `ref`, `ref_url`, `assignee`, `reviewer`, `runs_on`, `origin`, `mentions`, `channel`), in one call:
-
-1. **Checks every field first.** Nothing is posted when one fails (below).
-2. **Posts the root** in `channel`, else in the task channel (the `task_channel` setting; with neither it refuses). The root is the title, and with an assignee a second line:
-
-   ```
-   Fix the login timeout
-   Assignee: Ada (reviewer: Grace), build box
-   ```
-
-   The word before the assignee is the `task_assignee_label` setting (default `Assignee`). Without a reviewer, ` (reviewer: …)` is left out; without `runs_on`, `, …` is. The root holds no mention, and is held to the [root limit](#root-limit): by the hook, with its settings, and by the channel's own code, to the defaults (5 lines, 400 characters). The fields' own limits keep it at 2 lines and 362 characters at most.
-3. **Posts the first reply** in the root's thread (a `detail` that holds a secret key or a token, such as an `nsec1` key, a PEM private key or a GitHub, Anthropic, OpenAI, Slack, AWS or Stripe token, is refused in step 1; public keys, event ids and paths are fine there): `Ref: [<ref>](<ref_url>)` and `From: <origin>` on lines of their own when given, a blank line, then `detail`. The `mentions` (public keys, at most 20, never the agent's own) are `p` tags on this reply, so whoever is woken lands on the detail. An `@Name` in the text is no mention.
-4. **Sets the root open** (the `task` tool's own code, so the reaction is the open state's).
-5. **Records one index entry.**
-
-It answers with the success line `<first 8 hex of the root>: none -> open`, then `channel=… root=… reply=…` and the root's link (the chat's own message link, `…://message?channel=…&id=…`).
-
-- **One open root per ref.** When the index holds a root with the same `ref` (letters compared without case) that the relay says is open or emergency (even one the index has closed: the relay decides), nothing is posted: the call is refused and names that root and its link, so the agent works there. A root the relay has done frees the ref.
-- **Without a ref, nothing catches a second call,** and the ref is checked only in this agent's own index: two agents with the same ref both post.
-- **A step that fails after the root is posted** (the reply, the state, or the index itself) is no tool error: the answer starts `posted, but …`, names each step not done and how to finish it, gives the root's ids, and says never to call `task_open` again for it, so an agent that retries on an error posts no second root. The entry is recorded all the same unless the index is what failed. An error answer means nothing was posted.
-
-**`task_update`** (`id`, or `ref` for its one root not closed; any of `title`, `assignee`, `reviewer`, `runs_on`, where `""` clears a staffing field) changes the root's title or staffing line and its entry. When the root's text changes, it edits the root the way Buzz's own app edits a message: kind 40003, tags `h` and `e`, newer than the root and than every earlier edit of the agent's. Only a root opened with `task_open` can be changed: its other fields are the index's. By `id` any root of the index can be changed, a done one included; by `ref` only its root that is not closed. It changes one Buzz message and nothing of any other server's tasks. The answer says the edit was published; how a client shows an edit is the client's.
-
-**`task` with state `done`** also writes `closed_at` into the root's entry; a reopen (`reopen=true`) takes it away. A root the index does not hold is left alone.
-
-**`task_list`**, with the index:
-
-- **No old root is lost.** The index's roots that the newest 500 reactions do not reach have their own reactions read by id. Without the index, an open root older than the window is listed only as long as its reaction is among them.
-- **The relay's reaction is the state,** always. Where the index disagrees, the line ends with `(drift: …)`: the index has it closed and the relay open; the relay has it done and the index has no `closed_at`; or the relay shows no state at all. A last line counts them. `state=all` lists every root, in any state. Nothing repairs the index on its own, but for one case: `task_open` writes no second root for a ref whose root the relay has done.
-- **Filters:** `state` (`open`, the default, is open and emergency; `emergency`, `done`, `none`, `all`), `ref`, `assignee` (both without case) and `origin` (a Buzz message link, in either form; its channel and id must match). Only the index's roots have a ref, an assignee or an origin, so with those filters only they are listed.
-- **An indexed root's line** shows its title and, in brackets, its ref, staffing, origin and `closed_at`.
-- **The channels read** are the ones the channel listens in and those of the index's roots (the task channel among them), or the one named.
-
-### Task index
-
-One JSON file per instance (its relay and its key): `tasks-<16 hex>.json` in the channel's state folder (`BUZZ_STATE_DIR`), beside its cursor. The channel's own process writes it, owner-only (`0600`, its folder `0700`), through a temp file and a rename, as it writes the cursor; changes in one process run one at a time, each on the file as the last one left it.
-
-```json
-{ "version": 1, "tasks": [ { "root": "…", "channel": "…", "reply": "…", "title": "Fix the login timeout",
-  "ref": "GH-42", "ref_url": "https://…", "assignee": "Ada", "reviewer": "Grace", "runs_on": "build box",
-  "origin": "<a message link>", "opened_at": "2026-12-07T10:00:00Z", "closed_at": "…" } ] }
-```
-
-**Every field is checked in code, before it is written and again when it is read**, not by a hook: with a [key service](#key-service) the channel runs as the key's user, outside the session.
-
-| Field | Rule |
-|---|---|
-| `root`, `reply` | An event id, 64 lower-case hex (`reply` may be null). |
-| `channel` | A channel id. |
-| `title` | Required. One line, 1 to 120 characters. |
-| `assignee`, `reviewer`, `runs_on` | One line, 1 to 64 characters each. `reviewer` and `runs_on` only with an assignee. |
-| `ref` | 1 to 64 letters, digits and `# . _ : -`. |
-| `ref_url` | `https://`, a host, URL characters only (no `( ) [ ]`, so it can stand in a link), at most 200. No user name or password (`https://user:pass@host/…`), and no webhook's address, which is a secret (every path of `hooks.slack.com` but `/`, since its services, workflows and triggers addresses all carry the key in the path; Discord's `/api/webhooks/…`). |
-| `origin` | A Buzz message link: the chat's own scheme, then `://message?channel=<id>&id=<64 hex>` with an optional `&thread=<64 hex>`, or `://channel/<id>/<64 hex>`; kept in the first form. |
-| `opened_at`, `updated_at`, `closed_at` | UTC, `YYYY-MM-DDTHH:MM:SSZ` (`opened_at` required). |
-
-- **No key, token or path.** The title, the staffing, the ref and the label are refused when they look like a key (an `nsec1…`/`npub1…`-like string, or 64 hex), a token (32 or more letters, digits and `_-+=` that mix letters and digits) or a path (any `/` or `\`): the [status line](#status-line)'s own rule, `refusedText`. `ref_url` is held to the key and token rules (an address has slashes). Control characters and line breaks are refused everywhere. A refusal names the field and the rule, never the value.
-- **Not kept:** the detail and the mentions. They are posted; the index holds no message text but the title.
-- **Reading:** an entry that fails a check, or repeats a root, is left out and counted (the list says so). A file that is not JSON, or not of version 1, is never written over: `task_open`, `task_update` and the index's part of `task` refuse until it is fixed or moved aside, and `task_list` reads the relay alone and says why.
-- **A dropped entry is not written back.** When `task_list` reads the index, the channel's log counts the entries it left out; the next change (`task_open`, `task_update`, or `task` closing or reopening an indexed root) writes the file without them, so they are gone from it. A root dropped this way is still on the relay.
-- **At most 1000 entries:** past that the oldest closed go first; with all 1000 open, `task_open` refuses.
-- **The one-shot task** (`launch.mjs task set`) runs outside the channel and does not touch the index: a root it closes shows as drift until the `task` tool closes it too.
-
-### Its settings
-
-| Plugin setting | Variable | Default | Meaning |
-|---|---|---|---|
-| `task_channel` | `BUZZ_TASK_CHANNEL` | empty | The channel id where `task_open` posts when the agent names none. Empty: `task_open` needs a channel in each call. No tool sets, changes or reads it. The root limit reads the plugin setting too. |
-| `task_assignee_label` | `BUZZ_TASK_ASSIGNEE_LABEL` | `Assignee` | The word before the assignee on the root's second line: 1 to 32 letters, digits, spaces, `_` and `-` (a key service's settings take one word, with no space). The root limit reads the plugin setting too, to measure the same line. |
-
-A bad value never stops the channel: `task_open` and `task_update` answer with the reason, `task` and `task_list` keep working, and the log says it at start (`task channel: …`, or `task_open and task_update are off: …`). With a key service, set both in its settings too (`BUZZ_TASK_CHANNEL`, `BUZZ_TASK_ASSIGNEE_LABEL`): the channel reads them there, the root limit reads the plugin's.
-
-### The guards
-
-`task_open` posts as `send` does, so it goes through the same hooks (the matchers in [`hooks/hooks.json`](../../hooks/hooks.json)):
-
-- **[Root limit](#root-limit):** the hook builds the root from the call, as the channel does, and holds it to the same limits, exceptions and pass, in the call's channel or the task channel.
-- **[Reply guard](#its-record):** recorded as a top-level `send` in its channel (or the task channel) that tags its `mentions`.
-- **[Hosted guard](#a-hosted-agents-destructive-tools):** on a hosted agent every tool of the channel's is checked on a list of its own; `task_open` and `task_update` are on it, as `send` and `edit` are on the Buzz tools' list.
-
-`task_update` edits a root, as `edit` does: the root limit does not see it (neither does it see `edit`), and the channel holds the edited root to the default limits in its code.
-
-**Not here:** a tool that sets or reads the task channel, a registry of tasks across agents, any call to a tracker's API, and hosted agents' own task boards.
+A DM arrives with `dm="true"`. Claude answers it in its own thread, as it answers a channel message, never at the top level of the DM.
 
 ## Who can reach the agent
 
@@ -327,10 +191,8 @@ The reply guard is a Claude Code Stop hook ([`hooks/reply-guard`](hooks/reply-gu
   - a Buzz `send` that replies in the message's thread, or a `reply_in_subthread` whose `parent` is the thread's root or a message in it (its `parent` stands where a `send` has its `reply`, and it has no channel of its own, so it counts only by its place in the thread);
   - a `send` that tags the operator in the message's channel (in `mentions`, or in its text as `nostr:npub1…` or `@Name`, outside code);
   - any `send` in the operator's DM;
-  - a `react` on the message itself, or the channel's `task` tool on it (a state other than `none`);
-  - the channel's `task_open`, as a top-level `send` in its channel (the call's, else the `task_channel` setting) that tags its `mentions` and nothing else (the channel makes no mention of an `@Name` in its text).
+  - a `react` on the message itself.
   - A `send` or `reply_in_subthread` with audience `agents` never counts.
-- **With [DM task roots](#dm-task-roots) on** (`task_roots`), a DM message from the operator is answered only by a `send` in its thread (or, in a thread, a reaction on it): a tag, `@Name` or a top-level `send` in the DM no longer counts. A top-level DM from the operator needs a state (the `task` tool on it, in its channel, whose result holds its success line, or a reaction helper's success line; the Buzz `react` tool is no state) and a `send` in its thread. A short root (one or two words and at most 40 characters) needs the state alone, unless it was set done. A catch-up root whose thread shows the agent spoke there after it has its answer. The reason names the `task` call, the `send` call, or both, and says to reply to the message itself or its thread's root. The record keeps a `task` call only when its result holds the success line. Channels are unchanged.
 - **A catch-up message** also counts as answered when a later message in the same thread shows, by its thread context, that the agent spoke there after it.
 - **An unanswered message** blocks the turn from ending, once. The reason names each open message with the `send` call that answers it. The next stop always ends (`stop_hook_active` is the loop valve), and a message still open then is logged as a miss.
 - **Messages from anyone else** are never checked.
@@ -343,8 +205,8 @@ Claude Code can write the last tool calls of a turn to the transcript only after
 
 So the guard keeps a record of its own:
 
-- **`reply-guard record`** is a PostToolUse hook on the Buzz `send` and `react` tools and the channel's `task` and `task_open` tools. Claude Code runs PostToolUse only for a call that succeeded (a failed call runs PostToolUseFailure instead), and before the next model call, so the record is there before the turn can stop.
-- **What it keeps:** one line per call, in `hooks/reply-guard/<session id>.jsonl` in the plugin's data folder: the time, the transcript's size in bytes at that moment, the tool call's id, and what the check needs (the channel, the reply target, the keys the send tags, the operator names it tags as `@Name`, its audience; a reaction's or a task state's event id). Never the message text. Subagents' calls are left out.
+- **`reply-guard record`** is a PostToolUse hook on the Buzz `send` and `react` tools. Claude Code runs PostToolUse only for a call that succeeded (a failed call runs PostToolUseFailure instead), and before the next model call, so the record is there before the turn can stop.
+- **What it keeps:** one line per call, in `hooks/reply-guard/<session id>.jsonl` in the plugin's data folder: the time, the transcript's size in bytes at that moment, the tool call's id, and what the check needs (the channel, the reply target, the keys the send tags, the operator names it tags as `@Name`, its audience; a reaction's event id). Never the message text. Subagents' calls are left out.
 - **At Stop:** a recorded call that this turn's transcript does not show counts like one it shows, for a message whose transcript entry ends within the size the record holds: the message was in the transcript, so the agent had seen it, before the call was made. Time cannot say that: a message delivered in the middle of a turn is stamped when it arrives, but the agent sees it only once its entry is written. A record without a size goes by time (the message's entry is older than the record; Claude Code and the hook read the same clock). A call the transcript does show is read from the transcript, which says where in the turn it was and whether it failed. A record left from an earlier turn holds a size from before this turn's messages, so it answers none of them.
 - **Its size:** the guard reads the newest 256 KB of a session's record. A record file over 1 MB keeps only its newest 256 KB, and record files untouched for a week are removed when a new session starts one.
 - **The log** marks a message answered only through the record with `late=<id>`.
@@ -356,7 +218,6 @@ So the guard keeps a record of its own:
 | `reply_guard` | `on` | `off` turns the guard off, its record too. |
 | `buzz_operator_pubkeys` | empty | The operator's public keys, hex or `npub1…`, comma-separated. Empty means the [trusted people](#direct-messages) (`buzz_trusted_pubkeys`). With neither, the guard checks nothing. |
 | `buzz_operator_names` | empty | The operator's display names, comma-separated, so that `@Name` in a reply counts as tagging them. The `label` of an operator's key in the [allowlist file](#who-can-reach-the-agent) counts too. |
-| `task_roots` | `off` | `on` checks [DM task roots](#dm-task-roots) (the rules above). Set it with the channel's own `task_roots`. |
 | `reply_guard_helpers` | empty | Comma-separated names of your own reaction scripts, such as `react.sh`. A Bash call of one, `<helper> <event id> [<state>]` (a state other than `clear`), counts as a reaction to that event. It counts only when its output holds a success line for that id: `<first 8 hex>: <old> -> <new>` or `<first 8 hex>: + <reaction>`. A change to `none` is a removal and does not count. |
 
 Hooks get the plugin's settings as `CLAUDE_PLUGIN_OPTION_<KEY>` environment variables, and only the saved ones; an unset `reply_guard` is on.
@@ -371,12 +232,11 @@ Hooks get the plugin's settings as `CLAUDE_PLUGIN_OPTION_<KEY>` environment vari
 
 A channel or a DM reads best as a list of short roots: the reader scrolls the top level, sees many threads on one screen, and opens the one to dive into. One long root fills the screen and pushes the others away. The root limit keeps every top-level post short, for every agent on the plugin, so the rule does not depend on the agent remembering it.
 
-It is a Claude Code PreToolUse hook on the Buzz `send` and `reply_in_subthread` tools and the channel's `task_open` ([`hooks/root-limit`](hooks/root-limit), with its logic in `hooks/root-limit.py`), wired in [`hooks/hooks.json`](../../hooks/hooks.json) and on by default. A `reply_in_subthread` replies under its `parent` and is never a root, so a trimmed non-empty `parent` lets it through as a `reply` does; with none it is held to the limits like a root. Its matcher, `^mcp__.*(buzz__(send|reply_in_subthread)|buzz-channel__task_open)$`, also takes the `send` tool of any other MCP server whose name ends in `buzz`; that is harmless, since such a tool would post to Buzz too.
+It is a Claude Code PreToolUse hook on the Buzz `send` and `reply_in_subthread` tools ([`hooks/root-limit`](hooks/root-limit), with its logic in `hooks/root-limit.py`), wired in [`hooks/hooks.json`](../../hooks/hooks.json) and on by default. A `reply_in_subthread` replies under its `parent` and is never a root, so a trimmed non-empty `parent` lets it through as a `reply` does; with none it is held to the limits like a root. Its matcher, `^mcp__.*buzz__(send|reply_in_subthread)$`, also takes the `send` tool of any other MCP server whose name ends in `buzz`; that is harmless, since such a tool would post to Buzz too.
 
 ### What it checks
 
 - **A root** is a `send` with a `channel` and no `reply`: a `reply` counts only as a string that is not empty once trimmed, as buzz-mcp reads it. A DM's top level is a root like a channel's. Roots with audience `agents`, and roots a subagent sends, are limited too.
-- **`task_open` always posts a root,** whatever else the call holds. The hook builds it as the channel does (the title, and with an assignee the line `<task_assignee_label>: <assignee> (reviewer: <reviewer>), <runs_on>`) and measures that; its detail goes in a reply, which is never limited. Its channel is the call's `channel`, else the `task_channel` setting, for the exemptions and a channel's own limits. See [Opening a task](#opening-a-task).
 - **A send with neither `channel` nor `reply` is a root too,** measured like any other (fail closed). Under a runtime that threads such a send by its own context, pass `reply` explicitly to post long text.
 - **Replies are never limited,** whatever their size, in a channel or a DM.
 - **The limit:** at most 5 non-empty lines and at most 400 characters, by default. The text is measured with its leading and trailing whitespace trimmed.
@@ -422,7 +282,6 @@ Three, all the operator's:
 ### What it does not cover
 
 - **`edit`.** buzz-mcp's `edit` can make a posted root longer. The hook cannot tell from an edit's input whether the message is a root.
-- **`task_update`,** which edits a task root. The channel holds the edited root to the default limits (5 lines, 400 characters) in its own code, whatever the hook's settings.
 - **The one-shot send** (`launch.mjs send`, run through Bash) takes its text on stdin, out of the hook's sight.
 - **Alerts** of the auto-mode guard and the memory backup are sent by their systemd units, outside Claude Code.
 - **Which attached files are media.** buzz-mcp decides by the file's bytes, which the hook does not read; the hook goes by the name's extension. A file named like an image that is not one shows its name, up to 255 bytes, on its line while the hook counts it as 20; its line still counts.
@@ -517,7 +376,7 @@ An agent an order service made has no operator to set `buzz_deny_tools`, and its
 - A tool on none of the three lists (`DESTRUCTIVE`, `SAFE`, `OFF` in `src/owner-guard.mjs`) is refused, and the hook is wired for every name after `buzz__`, so a tool a newer build adds, whatever it is called, is off until it is classified.
 - It fails closed: a call it cannot read is refused, and when node or the logic file is missing, or the logic does not exit 0, every Buzz tool is refused but `send`, `reply_in_subthread`, `react`, `read` and `dm`, which let the agent say so.
 - The log (`hooks/hosted-guard.log` in the plugin's data folder) holds the session, the decision and the tool's name, never an argument.
-- **The buzz channel's own tools** (`buzz-channel__<tool>`) reach the hook too, and are checked on a list of their own, `CHANNEL_SAFE`: `task`, `task_list`, `task_open` (it posts, as `send` does), `task_update` (it edits the agent's own root, as `edit` does), `status` and `agent_status`. None deletes anything. A channel tool on no list is off, and the Buzz tools' list never opens one. `test/task-open.test.mjs` fails when the channel lists a tool that is not on it.
+- **The buzz channel's own tools** (`buzz-channel__<tool>`) reach the hook too, and are checked on a list of their own, `CHANNEL_SAFE`: `status`, `agent_status` and `senders`. None deletes anything. A channel tool on no list is off, and the Buzz tools' list never opens one. `test/hosted-guard.test.mjs` fails when the channel lists a tool that is not on it.
 - **A tool added by a new pin must be classified here too.** `test/buzz-tools.test.mjs` fails unless every tool in `buzz-mcp.tools` is on exactly one of the three lists.
 - Tests: `test/hosted-guard.test.mjs`, `test/owner-guard.test.mjs` and `test/buzz-tools.test.mjs`; the watch's, `docker/gp/test/guard.test.mjs`.
 
@@ -536,16 +395,6 @@ printf '%s' "the text" | BUZZ_RELAY_URL=https://relay.example.com BUZZ_KEY_COMMA
 - **Exit 1:** the relay refused the login, closed the connection, could not be reached, or did not answer within `BUZZ_SEND_TIMEOUT_MS` (default 30000).
 - **Exit 2:** a usage error, an empty or too long text, or a bad setting (a malformed `BUZZ_AUTH_TAG` among them) or key. Nothing is sent.
 - **Exit 3:** the relay refused the message; stderr gives its reason.
-
-## One-shot task
-
-```sh
-BUZZ_RELAY_URL=https://relay.example.com BUZZ_KEY_COMMAND="op read op://vault/item/field" \
-    node src/launch.mjs task set --channel <channel-id> --id <event-id> --state open|done|emergency|none [--reopen]
-node src/launch.mjs task list --channel <channel-id>[,<channel-id>...] [--trusted <pubkey>]... [--max <n>]
-```
-
-The [DM task roots](#dm-task-roots) tools for a process outside the session, such as the alert senders: the same states, reactions (`BUZZ_TASK_OPEN_EMOJI`, `BUZZ_TASK_DONE_EMOJI` and their `_URL`s) and moves as the channel's tools ([`src/task-cli.mjs`](src/task-cli.mjs)). `set` prints `<first 8 hex of the id>: <old> -> <new>`, the success line the reply guard reads from a reaction helper, so a helper script can call it. The line is always bare: a note (an earlier reaction that could not be removed) goes to stderr. `list` shows a root's first line only when the agent or a `--trusted` key wrote it. It logs in as the one-shot send does, and the key reaches it the same way; with a key service's socket set it is refused (use the channel's tools). Exit 0: done. Exit 1: the relay refused the login, could not be reached or did not answer within `BUZZ_SEND_TIMEOUT_MS`. Exit 2: usage, or a bad setting, key or argument. Exit 3: the relay refused an event or a read. Exit 4: the move is refused (a done root is never reopened: not without `--reopen`, and not before the agent has said why in the root's thread). An id that is not a root in that channel is exit 2.
 
 ## One-shot thread read
 
@@ -601,7 +450,7 @@ A NIP-38 user status: kind 30315, one tag `["d","general"]`, and for working and
 
 - `state` is `working` (in a turn), `idle`, or `waiting` (no turn, and something awaited). `idle` has neither text. `working` may name a task. `waiting` always names what it waits on, and may name the task.
 - Each text is at most 50 characters, and the whole line at most 100 (UTF-16 units, as JavaScript counts): Buzz's app drops a longer status. The `status` tool refuses longer text (nothing changes), so a cut never ends a word and changes what it says; when the whole line would be too long, as a waiting line that names both can be, the task is cut and ends with `…`. In both texts, line breaks and control characters become spaces, runs of spaces one space, and `|` becomes `/`, so the line parses one way only.
-- With no task named, work from a thread in a **public channel** has the task `task <first 8 hex of the thread's root id>`. Work from a **DM or a private channel** has none: the line is plain `working` (or `waiting | waits on: …`) until the agent names the task with its `status` tool. A channel counts as public only when its metadata (kind 39000) carries Buzz's `["public"]` tag, does not also carry `["private"]`, and the room is not a DM (a DM whose metadata says `["public"]` still counts as private); a room whose metadata is missing, or says neither, counts as private. A root the `task` tool opens, but that no delivery from a public channel brought, has no fallback either.
+- With no task named, work from a thread in a **public channel** has the task `task <first 8 hex of the thread's root id>`. Work from a **DM or a private channel** has none: the line is plain `working` (or `waiting | waits on: …`) until the agent names the task with its `status` tool. A channel counts as public only when its metadata (kind 39000) carries Buzz's `["public"]` tag, does not also carry `["private"]`, and the room is not a DM (a DM whose metadata says `["public"]` still counts as private); a room whose metadata is missing, or says neither, counts as private.
 - Examples:
   - `working | task: #42 fix the login timeout`
   - `idle`
@@ -624,7 +473,7 @@ Nothing else goes in. The line is built from fixed words, event ids, and the age
 
 ### When it is sent
 
-- **Inputs, all local:** the turn marker that [`hooks/turn-state`](../../hooks/turn-state) keeps (busy at a turn's start, idle at its end); a message delivered to the session (working at once, with its root); the `task` tool (open sets the root; done or none clears the root's name and wait); the `status` tool; and, in unattended mode, the `status-wait` file that `hooks/unattended-deny` leaves in the instance's state folder when it refuses a dialog of the instance's own claude (waiting for a person, until the next turn starts). The hook makes the same own-claude check as the turn-state hook, so a `claude -p` the agent runs still gets its dialog denied, but leaves no wait.
+- **Inputs, all local:** the turn marker that [`hooks/turn-state`](../../hooks/turn-state) keeps (busy at a turn's start, idle at its end); a message delivered to the session (working at once, with its root); the `status` tool; and, in unattended mode, the `status-wait` file that `hooks/unattended-deny` leaves in the instance's state folder when it refuses a dialog of the instance's own claude (waiting for a person, until the next turn starts). The hook makes the same own-claude check as the turn-state hook, so a `claude -p` the agent runs still gets its dialog denied, but leaves no wait.
 - **Rate:** a change waits 3 seconds to settle, so a quick turn sends only its result. At most one line every 15 seconds, and none when it is the line already sent.
 - **Restart:** the first login sends the current line at once (`idle`, as a fresh session has no turn yet). A later login sends a change, or the same working or waiting line again when its 10-minute resend fell due while the connection was down.
 
@@ -757,12 +606,7 @@ The plugin asks for the settings that have a plugin name. The rest are environme
 | `buzz_trusted_pubkeys` | `BUZZ_TRUSTED_PUBKEYS` | no | Comma-separated public keys (hex or `npub1…`) whose one-to-one DMs deliver every message when `BUZZ_DM_MESSAGES` is `all`. Empty by default; nobody is trusted implicitly. |
 | `buzz_allowed_pubkeys` | `BUZZ_ALLOWED_PUBKEYS` | no | Comma-separated public keys (hex or `npub1…`) whose messages may reach the agent. Setting this or `BUZZ_ALLOWLIST_FILE` turns on the sender allowlist (see [Who can reach the agent](#who-can-reach-the-agent)). |
 | `buzz_allowlist_file` | `BUZZ_ALLOWLIST_FILE` | no | A JSON file of allowed public keys, read again when it changes. |
-| `task_roots` | `BUZZ_TASK_ROOTS` | no | `on`: [DM task roots](#dm-task-roots), in the channel's instructions. `off` (the default): no task states (a DM is still answered in its thread). The reply guard reads the same plugin setting; with a key service the channel reads `BUZZ_TASK_ROOTS` from the key service's settings instead, so set both. |
-| `task_open_emoji`, `task_done_emoji`, `task_emergency_emoji` | `BUZZ_TASK_OPEN_EMOJI`, `BUZZ_TASK_DONE_EMOJI`, `BUZZ_TASK_EMERGENCY_EMOJI` | no | The reactions of the open, done and emergency states: a plain emoji, or a custom emoji's name. Defaults: ⭕, ✅ and 🚨. The three must differ. |
-| `task_open_emoji_url`, `task_done_emoji_url`, `task_emergency_emoji_url` | `BUZZ_TASK_OPEN_EMOJI_URL`, `BUZZ_TASK_DONE_EMOJI_URL`, `BUZZ_TASK_EMERGENCY_EMOJI_URL` | no | A custom emoji's image, `https://`. Empty for a plain emoji. A bad emoji setting turns the task tools off (they answer with the reason, and the log says it at start); the channel keeps running. A plain emoji is no ASCII and no space, at most 64 bytes. |
-| `task_channel` | `BUZZ_TASK_CHANNEL` | no | Where `task_open` posts when the agent names no channel ([Opening a task](#opening-a-task)). Empty by default. |
-| `task_assignee_label` | `BUZZ_TASK_ASSIGNEE_LABEL` | no | The word before the assignee on a task root's second line. Empty: `Assignee`. |
-| `buzz_operator_pubkeys` | `BUZZ_OPERATOR_PUBKEYS` | no | The reply guard's operator (see [its settings](#its-settings)). The channel reads it only to warn at start when task roots are on and an operator key is not trusted. |
+| `buzz_operator_pubkeys` | `BUZZ_OPERATOR_PUBKEYS` | no | The reply guard's operator (see [its settings](#its-settings)). The channel does not read it. |
 | `status_line` | `BUZZ_STATUS` | no | `on`: the [status line](#status-line). `off` (the default): none. |
 | `buzz_rules` | | no | `on` (the default) or `off`: the [Buzz rules](#buzz-rules) put into each session's context. |
 | `presence`, `activity` | `BUZZ_PRESENCE`, `BUZZ_ACTIVITY` | no | `on` (the default) or `off`: [presence, and the dots and the telemetry](#presence-and-activity). |
@@ -791,7 +635,7 @@ Run one session per watched identity. Two sessions with the same settings would 
 
 A relay such as Buzz can admit a key that is not a member itself, when the key's owner has signed a NIP-OA attestation for it (an `auth` tag: the owner's public key, a list of conditions such as an expiry, and the owner's signature). On a WebSocket login Buzz reads that attestation from the NIP-42 AUTH event. Without it, such a key is refused: the channel hears nothing (`relay refused AUTH: restricted: not a relay member` in the [log](#log)), and the one-shot send sends nothing (`the relay refused the login: restricted: not a relay member`, exit 1).
 
-Some relays gate the WebSocket upgrade itself, before any NIP-42 login: they answer an upgrade without credentials with `401` and `www-authenticate: Nostr`. Every connection (the channel, the one-shot send, the thread read and the task tools) then opens the upgrade once more with Nostr HTTP auth: `Authorization: Nostr <base64 kind-27235>`, signed by the agent's key, for a GET of the relay's own address (NIP-98, `src/nip98.mjs`). The NIP-42 login follows as before when the relay asks for it. A relay that refuses that upgrade too has not admitted the agent's key: the channel logs `the relay refused the connection at the handshake (HTTP 401, www-authenticate: Nostr); it refused the agent's Nostr HTTP auth`, and the one-shot send says `the relay refused the connection (HTTP 401, www-authenticate: Nostr)` (exit 1).
+Some relays gate the WebSocket upgrade itself, before any NIP-42 login: they answer an upgrade without credentials with `401` and `www-authenticate: Nostr`. Every connection (the channel, the one-shot send, the thread read and the channel's tools) then opens the upgrade once more with Nostr HTTP auth: `Authorization: Nostr <base64 kind-27235>`, signed by the agent's key, for a GET of the relay's own address (NIP-98, `src/nip98.mjs`). The NIP-42 login follows as before when the relay asks for it. A relay that refuses that upgrade too has not admitted the agent's key: the channel logs `the relay refused the connection at the handshake (HTTP 401, www-authenticate: Nostr); it refused the agent's Nostr HTTP auth`, and the one-shot send says `the relay refused the connection (HTTP 401, www-authenticate: Nostr)` (exit 1).
 
 - Set `BUZZ_AUTH_TAG` to the tag. The channel and buzz-mcp read it from the environment Claude Code starts in. The one-shot send reads it from its own environment, so whatever runs the send must pass it on. Each of the adapter's three logins then sends it:
   - the channel, as the one `auth` tag of its NIP-42 AUTH event;
@@ -933,8 +777,8 @@ Some communities admit an agent only with evidence that Buzz Desktop attaches fo
 
 **What is off.** For such an agent:
 
-- the channel's `task` and `task_list` tools, the status line, presence and the activity dots;
-- `launch.mjs send`, `task`, `thread` and `status`, so the one-shot commands and the hooks that read a thread through them (the auto-mode guard among them) fail for it;
+- the channel's tools, the status line, presence and the activity dots;
+- `launch.mjs send`, `thread` and `status`, so the one-shot commands and the hooks that read a thread through them (the auto-mode guard among them) fail for it;
 - the relay check (`gp status` asks the hub whether Desktop is attached: `desktop-not-connected` when not) and the profile the image publishes;
 - the [git sign-in](#git-sign-in): it signs Nostr HTTP auth (NIP-98) for git with the agent's key, and there is none on this side, so no git credential helper is set up for the agent. Its `repo` tool goes to Desktop like every other Buzz tool.
 
@@ -964,7 +808,7 @@ Every tool of GHOST Protocol's own MCP servers has a skill, served by the server
 
 | Server | Its tools | Their skills | Served as |
 |---|---|---|---|
-| `buzz-channel` (this channel) | `task`, `task_list`, `task_open`, `task_update`, and, each when its feature is on, `senders`, `status`, `agent_status` ([`src/channel-tools.mjs`](src/channel-tools.mjs)) | [`skills/`](skills/) | the resource `skill://buzz-channel/<tool>` and the prompt `<tool>`, for the tools it lists now ([`src/channel-skills.mjs`](src/channel-skills.mjs)) |
+| `buzz-channel` (this channel) | each when its feature is on: `senders`, `status`, `agent_status` ([`src/channel-tools.mjs`](src/channel-tools.mjs)) | [`skills/`](skills/) | the resource `skill://buzz-channel/<tool>` and the prompt `<tool>`, for the tools it lists now ([`src/channel-skills.mjs`](src/channel-skills.mjs)) |
 | `gp-profile` (the image's `gp profile mcp`) | `profile_update`, and, for an agent with storage, `uploadStorage` and `downloadStorage` | [`docker/gp/skills/`](../../docker/gp/skills/) | `skill://gp-profile/profile_update`, `skill://storage/<tool>`, and a prompt of each tool's name |
 
 Each skill file has three parts: `description`, the one line the agent's harness reads to decide when to load it; the body, the full text the agent follows; and `human`, one line in plain words for a person. Its frontmatter also names its `tool`, `server` and `fields` (the tool's input, in order), and `human_stamp`, the start of the body's sha256 when `human` was last confirmed. The first step of every skill is to check that it and its tool agree.
@@ -1010,9 +854,8 @@ npm test
 
 `npm test` runs the workflow rule's tests too: `test/workflow-owner-unit.test.mjs` (the stamps, one case at a time, and the three places that ask the allowlist) and `test/workflow-owner.test.mjs` (the real channel against the fake relay, which signs a workflow's message with its own key: delivered and dropped, stamps from another key, a stamp for another agent, no key published or read late, a list of rooms and `*`, thread context, a stamp that is the only mention, a workflow the agent owns, and a refusal kept under the owner). `node test/workflow-owner-mutants.mjs` runs them against broken copies of the code, one break each; every copy must fail, and it takes a few minutes.
 
-`npm test` runs the task index's tests (`test/task-index.test.mjs`: every field's check, the root's text, the file) and `task_open`'s, end to end (`test/task-open.test.mjs`: the real channel against the fake relay: the root, the reply, the state and the entry; refusals that post nothing; one open root per ref; `task_update`'s edits; `closed_at`; `task_list`'s merge, filters and drift, and an old root past the newest 500 reactions).
 
-`npm test` runs the root limit's tests too (`test/root-limit.test.mjs`, python3): sends under, at and over each limit, replies, DMs, `task_open`'s root (built by the hook as the channel builds it), the settings, the exceptions, Unicode, code fences and tables, and that the message cannot exempt itself. The pass's file checks run on the hook's own functions with a temporary folder in root's place, since no test can write the real path. `node test/root-limit-mutants.mjs` runs them against broken copies of the hook, one break each, and every copy must fail; it takes a few minutes and is not part of `npm test`.
+`npm test` runs the root limit's tests too (`test/root-limit.test.mjs`, python3): sends under, at and over each limit, replies, DMs, the settings, the exceptions, Unicode, code fences and tables, and that the message cannot exempt itself. The pass's file checks run on the hook's own functions with a temporary folder in root's place, since no test can write the real path. `node test/root-limit-mutants.mjs` runs them against broken copies of the hook, one break each, and every copy must fail; it takes a few minutes and is not part of `npm test`.
 
 The key service's tests (`test/keyservice.test.mjs`) run the pipe, serve and the probe against a stand-in for systemd's socket units. By default it hands the key over as systemd 255 to 258 really do (above); the stand-in can also hand it over as 259 does, or with the connection listed too. `node test/keyservice-mutants.mjs` runs them, and the allowlist's tests, against broken copies of the code, one break each (the file descriptor list, the pipe's waits, the empty key command and a node that cannot run again, the probe, a dropped message recorded, written together, and only when definite); every copy must fail, and it takes a few minutes. The real systemd test is [`install/test/live/keyservice-systemd.sh`](../../install/test/live/keyservice-systemd.sh), for a throwaway machine (the [top-level README](../../README.md#key-service) says how).
 

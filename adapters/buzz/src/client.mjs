@@ -1,6 +1,6 @@
-// One relay connection for a few requests, then closed: what the task tools
-// (src/task.mjs) need, in the channel's server and in the one-shot
-// `launch.mjs task`. It reads (REQ until EOSE) and publishes (EVENT until OK),
+// One relay connection for a few requests, then closed: what the channel's
+// `senders` and `agent_status` tools need, and the one-shot status read
+// (`launch.mjs status`). It reads (REQ until EOSE) and publishes (EVENT until OK),
 // and logs in (NIP-42) the way the one-shot send does:
 //   - a relay that sends its challenge at once is answered before any request;
 //   - a relay that sends none within a few seconds gets the requests without a
@@ -190,7 +190,7 @@ export class RelayClient {
   once(kind, payload) {
     if (this.dead) return Promise.reject(this.dead);
     return new Promise((resolve, reject) => {
-      const id = kind === "query" ? `gp-task-${++this.seq}` : payload.id;
+      const id = kind === "query" ? `gp-query-${++this.seq}` : payload.id;
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new RelayError(`no answer from the relay within ${this.timeoutMs} ms`));

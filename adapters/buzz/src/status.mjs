@@ -233,7 +233,7 @@ export class Presence {
 
 /**
  * Decides the line and when it goes out. Its inputs carry no message text:
- * turn() takes "busy" or "idle", delivered() and taskSet() a root's event id
+ * turn() takes "busy" or "idle", delivered() a root's event id
  * (64 hex, anything else is dropped), denied() nothing, and named() the
  * agent's own words from its `status` tool call.
  *
@@ -307,20 +307,6 @@ export class StatusPublisher {
     }
     this.root = root;
     this.busy = true;
-    this.changed();
-  }
-
-  /** The `task` tool set a root's state. */
-  taskSet(root, state) {
-    if (typeof root !== "string" || !HEX64.test(root)) return;
-    if (state === "open" || state === "emergency") {
-      this.root = root;
-    } else if (state === "done" || state === "none") {
-      this.names.delete(root);
-      this.publicRoots.delete(root);
-      if (this.wait?.key === root) this.wait = null;
-      if (this.root === root) this.root = null;
-    } else return;
     this.changed();
   }
 

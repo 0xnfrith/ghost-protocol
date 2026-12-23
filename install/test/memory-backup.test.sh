@@ -154,18 +154,12 @@ settings() {   # extra lines
 settings
 
 # The send's stand-in: each alert's text to a file, one count line each, and
-# the event id a send prints. Called as `task …` (an alert's open state), it
-# notes its arguments and emoji settings in tasks.log, or fails with task.rc.
+# the event id a send prints. Any other call goes to other.log and fails.
 ALERTS="$T/state/alerts.txt"; : >"$ALERTS"
-TASKS="$T/state/tasks.log"
+OTHER="$T/state/other.log"
 cat >"$T/stubs/mb-send" <<EOF
 #!/bin/sh
-if [ "\$1" = task ]; then
-    st=\$(cut -d: -f1 "$STATE_D/alert-run" 2>/dev/null)
-    echo "argv=\$* emoji=\${BUZZ_TASK_OPEN_EMOJI:-} url=\${BUZZ_TASK_OPEN_EMOJI_URL:-} state=\$st" >>"$TASKS"
-    rc=0; [ -f "$T/state/task.rc" ] && rc=\$(cat "$T/state/task.rc")
-    exit "\$rc"
-fi
+if [ "\$1" != send ]; then echo "argv=\$*" >>"$OTHER"; exit 2; fi
 { cat; echo; echo "--- end"; } >>"$ALERTS"
 echo "sent $(printf '%064d' 2)"
 exit 0
@@ -803,46 +797,23 @@ check "rebuilt machine: the verify passes" rc_is 0
 
 expect "the live folder was never written by a run, a restore or a verify" "$TOUCHED" 0
 
-# ------------------------------------------------------------------ alerts as task roots
+# ------------------------------------------------------------------ an old picture setting
 
-# With TASK_EMOJI (the manifest's buzz_task_open_emoji), an alert gets the
-# open state once it is sent; an all-clear does not; a failure to set it is
-# logged and changes nothing else.
-tasks() { if [ -f "$TASKS" ]; then wc -l <"$TASKS" | tr -d ' '; else echo 0; fi; }
-IMG="https://media.example.com/open.gif"
-n_t="$(tasks)"
-mv "$LIVE" "$T/live.away"
-mb run
-check "no task emoji: an alert, no state" sh -c "[ $RC = 1 ] && [ $(tasks) = $n_t ]"
-mv "$T/live.away" "$LIVE"; mb run
-settings "TASK_EMOJI=open-loop" "TASK_EMOJI_URL=$IMG"
-mv "$LIVE" "$T/live.away"
-n_a="$(alerts)"
-mb run
-check "task emoji: the alert goes out" sh -c "[ $RC = 1 ] && [ $(alerts) = $((n_a + 1)) ]"
-check "task emoji: one task call, open on the event the send printed" \
-    grep -q "^argv=task set --channel $CHAN --id $(printf '%064d' 2) --state open emoji=open-loop url=$IMG state=" "$TASKS"
-check "task emoji: marked only once the alert's state was written (never while it read clean)" \
-    sh -c "tail -n 1 '$TASKS' | grep -q ' state=[a-z]' && ! grep -q ' state=clean\$' '$TASKS'"
-check "task emoji: logged" out_has 'alert marked open \(a task root\)'
-mv "$T/live.away" "$LIVE"
-n_t="$(tasks)"
-mb run
-check "the all-clear: no state" sh -c "[ $RC = 0 ] && [ $(tasks) = $n_t ] && tail -n 3 '$ALERTS' | grep -q 'backing up again'"
-settings "TASK_EMOJI=⭕"
-echo 3 >"$T/state/task.rc"
-mv "$LIVE" "$T/live.away"
-n_a="$(alerts)"
-mb run
-check "the task tool fails: the alert still went out" sh -c "[ $(alerts) = $((n_a + 1)) ]"
-check "... logged" out_has 'alert NOT marked open: the task tool exited 3'
-mb run
-check "... and it is not sent again" sh -c "[ $(alerts) = $((n_a + 1)) ] && grep -q 'already reported' '$OUT'"
-rm -f "$T/state/task.rc"
-mv "$T/live.away" "$LIVE"; mb run
-settings "TASK_EMOJI=a b"
-mb run
-check "a TASK_EMOJI of the wrong form: refused (exit 2)" rc_is 2
+# TASK_EMOJI and TASK_EMOJI_URL, which an earlier release's installer wrote into the settings file: whatever they hold, a run works and an
+# alert goes out, once, with no mark on it.
+for old in "open-loop" "⭕" "a b" ""; do
+    settings "TASK_EMOJI=$old" "TASK_EMOJI_URL=not a url"
+    mb run
+    check "old picture setting ($old): a run is good (exit 0)" rc_is 0
+    mv "$LIVE" "$T/live.away"
+    n_a="$(alerts)"
+    mb run
+    check "old picture setting ($old): the alert goes out" sh -c "[ $RC = 1 ] && [ $(alerts) = $((n_a + 1)) ]"
+    mb run
+    check "old picture setting ($old): and is not sent again" sh -c "[ $(alerts) = $((n_a + 1)) ] && grep -q 'already reported' '$OUT'"
+    mv "$T/live.away" "$LIVE"; mb run
+done
+check "an alert puts no mark on anything: the adapter was asked for no other command" [ ! -e "$OTHER" ]
 settings
 
 # ------------------------------------------------------------------ the hook
@@ -921,18 +892,13 @@ check "manifest: the size cap and the removal limit are read" [ -z "$MANIFEST_ER
 man "${GOOD[@]}" 'max_removed_percent = "101"'; check "manifest: a removal limit over 100 is refused" [ -n "$MANIFEST_ERRORS" ]
 man "${GOOD[@]}" 'max_file_kb = "0"'; check "manifest: a size cap of 0 is refused" [ -n "$MANIFEST_ERRORS" ]
 man "${GOOD[@]}" 'what = "x"'; check "manifest: an unknown key is refused" [ -n "$MANIFEST_ERRORS" ]
-man "${GOOD[@]}" 'buzz_task_open_emoji = "open-loop"' 'buzz_task_open_emoji_url = "https://media.example.com/open.gif"'
-check "manifest: a custom task emoji with its image is read" sh -c "[ -z '$MANIFEST_ERRORS' ] && [ '$M_MEMORY_BACKUP_TASK_EMOJI' = open-loop ]"
-man "${GOOD[@]}" 'buzz_task_open_emoji = "⭕"'; check "manifest: a plain task emoji is accepted" [ -z "$MANIFEST_ERRORS" ]
-man "${GOOD[@]}" 'buzz_task_open_emoji = "open-loop"'; check "manifest: a custom task emoji without its image is refused" [ -n "$MANIFEST_ERRORS" ]
-man "${GOOD[@]}" 'buzz_task_open_emoji = "open-loop"' 'buzz_task_open_emoji_url = "http://media.example.com/open.gif"'
-check "manifest: a task emoji image that is not https is refused" [ -n "$MANIFEST_ERRORS" ]
-man "${GOOD[@]}" 'buzz_task_open_emoji = "⭕"' 'buzz_task_open_emoji_url = "https://media.example.com/open.gif"'
-check "manifest: an image for a plain task emoji is refused" [ -n "$MANIFEST_ERRORS" ]
-man "${GOOD[@]}" 'buzz_task_open_emoji = "Open Loop"'; check "manifest: a task emoji of the wrong form is refused" [ -n "$MANIFEST_ERRORS" ]
-man "${GOOD[@]}" 'buzz_task_open_emoji = "🚨"'; check "manifest: the emergency emoji as the task emoji is refused" [ -n "$MANIFEST_ERRORS" ]
-man "${GOOD[@]}" 'buzz_task_open_emoji = "✅"'; check "manifest: the done default as the open emoji is refused" [ -n "$MANIFEST_ERRORS" ]
-man "${GOOD[@]}" 'buzz_task_open_emoji_url = "https://media.example.com/open.gif"'; check "manifest: a task emoji image alone is refused" [ -n "$MANIFEST_ERRORS" ]
+for old in 'buzz_task_open_emoji = "open-loop"' 'buzz_task_open_emoji = "🚨"' 'buzz_task_open_emoji = "Open Loop"' 'buzz_task_open_emoji = ["x"]' \
+    'buzz_task_open_emoji = no quotes' 'buzz_task_open_emoji_url = "http://media.example.com/open.gif"'; do
+    man "${GOOD[@]}" "$old"
+    check "manifest: an old picture setting is good whatever it holds: $old" [ -z "$MANIFEST_ERRORS" ]
+    check "... and named as no longer used" [ "$MANIFEST_OLD" = "memory_backup.${old%% *}" ]
+done
+man "${GOOD[@]}"; check "manifest: with none, nothing is named, and nothing kept from the one before" [ -z "$MANIFEST_OLD$(manifest_old_line)" ]
 
 # ------------------------------------------------------------------ the templates
 
@@ -1112,9 +1078,6 @@ mutant "--accept-removals takes more"       's/if len(beyond) \* 100 > MAX_REMOV
 mutant "a held note let through once smaller" 's/keep = gone & held   # guard:heldpaths/keep = set()/'
 mutant "--adopt-remote drops a branch only ahead" 's/            and not is_ancestor(gitdir, remote, local)):   # guard:adoptahead/            ):/'
 mutant "--adopt-remote cannot clear a split" 's/^    if (adopt and not dry and reachable and remote and local and local != remote$/    if False and (adopt and not dry and reachable and remote and local and local != remote/'
-mutant "an alert not marked open"           's/            mark_open(sent)   # guard:markopen/            pass/'
-mutant "the all-clear marked open"          's/        if now != "clean":   # guard:markwhen/        if True:/'
-mutant "marked before its state is written" 's/^        fd, tmp = tempfile.mkstemp(dir=STATE, prefix=f".alert-{which}.")$/        mark_open(sent) if now != "clean" else None\n&/'
 mutant "a second --apply verifies nothing"  's/if as_root systemctl start "$n-memory-verify.service"; then   # guard:againverify/if true; then/' lib
 wait
 while IFS='|' read -r f name; do

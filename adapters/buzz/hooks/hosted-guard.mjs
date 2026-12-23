@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The hosted-guard hook's logic. The rule and why: see hosted-guard next to this file and src/owner-guard.mjs.
 //
-// PreToolUse hook on every Buzz MCP tool of a hosted agent, and on every tool of the buzz channel (task_open posts, task_update edits). Reads the hook input JSON on stdin and prints nothing (allow) or a PreToolUse deny:
+// PreToolUse hook on every Buzz MCP tool of a hosted agent, and on every tool of the buzz channel. Reads the hook input JSON on stdin and prints nothing (allow) or a PreToolUse deny:
 //   {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}
 //
 // It acts only when GP_GUARD_FILE is in the environment (the entrypoint sets it for an agent an order service made, with GP_GUARD_OWNER, the owner's key): anywhere else it prints nothing.

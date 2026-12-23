@@ -30,7 +30,7 @@ import { GpError } from "./out.mjs";
 import { GPDIR, L, PLUGIN_ID, ROOT } from "./layout.mjs";
 import { writeFileAtomic } from "./files.mjs";
 import { GP_ROOT } from "./paths.mjs";
-import { OWNER_OPTION_NAMES, TASK_RULES } from "./owner.mjs";
+import { OLD_OPTIONS } from "./owner.mjs";
 
 export const NAME = "10-gp-baseline.json";
 export const CLIENT = "90-client.json";
@@ -63,8 +63,8 @@ const OPTION_RULES = {
   unattended: (v) => v === "on",
   load_proof: (v) => v === "off",
   status_line: (v) => v === "on" || v === "off",
-  // The owner's task roots and their reactions (owner.mjs, gp owner): the same rules as the owner's settings.
-  ...Object.fromEntries(OWNER_OPTION_NAMES.map((n) => [n, TASK_RULES[n === "task_roots" ? "roots" : n.slice("task_".length)]])),
+  // Options the plugin has no more (owner.mjs): never written now, but a candidate or a copy from an earlier release may hold one, and is no reason to refuse it.
+  ...Object.fromEntries(OLD_OPTIONS.map((n) => [n, (v) => typeof v === "string" && /^[^\s\u0000-\u001f\u007f]{0,2048}$/.test(v)])),
 };
 
 // AUTO MODE'S RULES. GHOST Protocol ships two lists of auto-mode rules, settings/automode.json: hard_deny (actions that are never allowed) and soft_deny (actions that

@@ -5,8 +5,7 @@
 # switches it off.
 #
 #   reply-guard           the Stop hook: allow, or block once
-#   reply-guard record    the PostToolUse hook on the Buzz send and react tools,
-#                         and the buzz channel's task tool
+#   reply-guard record    the PostToolUse hook on the Buzz send and react tools
 #
 # THE RULE: a message from the operator gets its answer on the relay, where the
 # operator is. A reply in the terminal alone does not reach them. A reaction is
@@ -42,15 +41,7 @@
 #     (a comma list of script names, empty by default), as <helper> <id>
 #     [<state>] with a state other than clear, whose result holds a success
 #     line for that id: "<first 8 hex>: <old> -> <new>" or "<first 8 hex>: +
-#     <reaction>" (a change to "none" is a removal and does not count); and
-#     the buzz channel's `task` tool on the message, with a state other than
-#     none.
-# DM TASK ROOTS (the plugin option task_roots, off by default): when on, a
-# DM message from the operator is answered only by a send in its thread (or,
-# in a thread, a reaction on it). A top-level DM from the operator is a task
-# root: it needs a state (the `task` tool, or a helper's success line; the
-# Buzz react tool alone is no state) and a send in its thread, unless it is
-# one or two words (a mention is no word), which need the state alone.
+#     <reaction>" (a change to "none" is a removal and does not count).
 # A catch-up message (sent while the session was away) is also taken as
 # answered when a later message in the same thread shows the agent spoke there
 # after it: its thread context starts after the agent's own last post

@@ -36,8 +36,8 @@
 //   .gp/guard-state.json  {since, handled}: what gp guard watch has handled, so that a restart answers nothing twice (guard.mjs)
 //   .gp/managed/          the managed baseline the agent asks for (10-gp-baseline.json), on a box that has one (gp managed, managed.mjs), and the owner's model and effort (90-client.json)
 //   .gp/rules.json        {files: {name: sha256}}: the rules files GHOST Protocol last wrote in ~/.claude/rules, each named ghost-protocol-*.md (rules.mjs)
-//   .gp/owner.json        what the owner decided about their agent: the decisions they keep, how they read, task roots, id patterns (gp owner, owner.mjs)
-//   .gp/owner-options.json  {names}: the plugin options setup last wrote from the owner's settings into the user's settings, so an unset one is taken back
+//   .gp/owner.json        what the owner decided about their agent: the decisions they keep, how they read, id patterns (gp owner, owner.mjs)
+//   .gp/owner-options.json  {names}: an earlier release's record of the plugin options it wrote from the owner's settings; setup takes those out once, and then this file
 //   .gp/chrome-profile/   the agent's one shared Chrome's profile, which keeps the owner's sign-ins (gp chrome, chrome.mjs)
 //   .gp/chrome.lock       held by the start of that Chrome, so that two starts make one
 //   .gp/brand.json        the brand repository this machine uses: none, waiting to be added to one, being set up, or connected (gp brand, brand.mjs)

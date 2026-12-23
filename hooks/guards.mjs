@@ -5,8 +5,7 @@
 //   environment   Bash's command, and the code a Write, an Edit or a NotebookEdit puts in a JavaScript, TypeScript or Python file
 //   key-place     every Buzz text below; what a Write or an Edit puts in a file of prose (PROSE); a Bash command that writes to a file
 //   secrets, buzz-links, bare-ids, on-behalf, approval-ask, put-off
-//                 the text of a Buzz send or reply_in_subthread (and the file its path names), of an edit, and the title and detail of
-//                 the channel's task_open
+//                 the text of a Buzz send or reply_in_subthread (and the file its path names), and of an edit
 // The owner's settings (GP_OWNER_FILE, else ~/.gp/owner.json; docker/gp/owner.mjs) give the id prefixes, the markers, the approval
 // ask's marker and kinds, and secret shapes of their own. on-behalf holds only a message the agent starts (a send with no reply, to any
 // audience but agents) that mentions a key that is not the owner's (the plugin's operator, trusted and first allowed keys): a reply in a
@@ -32,7 +31,6 @@ const STRICT = new Set(["secrets", "environment"]);
 const MAX_INPUT = 4 * 1024 * 1024;
 const MAX_FILE = 1024 * 1024;
 const BUZZ_TEXT = /^mcp__.*buzz__(send|reply_in_subthread|edit)$/;
-const TASK_OPEN = /^mcp__.*buzz-channel__task_open$/;
 const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const PROSE = /(?:\.(?:md|mdx|markdown|txt|rst|org|adoc)|(?:^|\/)[^./]+)$/i;
 const TO_A_FILE = /(?<![0-9&])>{1,2}(?![&(])|\btee\b/;
@@ -100,8 +98,7 @@ export function toSomeoneElse(tool, input, owners) {
 }
 
 /** The texts a call carries, as [{text}] (text may be a non-string for a file that cannot be read, which secrets refuses). */
-function textsOf(tool, input) {
-  if (TASK_OPEN.test(tool)) return [input.title, input.detail].filter((t) => t !== undefined);
+function textsOf(input) {
   const out = [];
   if (typeof input.path === "string" && input.path.trim()) {
     let text = null;
@@ -150,16 +147,14 @@ export function decide(data, { env = process.env, off = new Set() } = {}) {
     const { path, texts } = writtenOf(input);
     for (const t of texts) check("environment", () => writtenCodeGuard(t, path));
     if (PROSE.test(path)) for (const t of texts) check("key-place", () => keyPlaceGuard(t));
-  } else if (BUZZ_TEXT.test(tool) || TASK_OPEN.test(tool)) {
-    const texts = textsOf(tool, input);
+  } else if (BUZZ_TEXT.test(tool)) {
+    const texts = textsOf(input);
     for (const t of texts) check("secrets", () => (t === null ? { ok: false, reason: "The file this message sends can't be read, so it can't be checked for secrets. Send a file this agent can read, or put the text in the message." } : secretGuard(t, opts.secrets)));
     const plain = texts.filter((t) => typeof t === "string");
     for (const t of plain) check("buzz-links", () => buzzLinkGuard(t));
     for (const t of plain) check("bare-ids", () => bareIdGuard(t, opts.bareIds));
-    if (!TASK_OPEN.test(tool)) {
-      const someoneElse = toSomeoneElse(tool, input, ownerKeys(env));
-      for (const t of plain) check("on-behalf", () => onBehalfGuard({ text: t, toSomeoneElse: someoneElse }, opts.onBehalf));
-    }
+    const someoneElse = toSomeoneElse(tool, input, ownerKeys(env));
+    for (const t of plain) check("on-behalf", () => onBehalfGuard({ text: t, toSomeoneElse: someoneElse }, opts.onBehalf));
     for (const t of plain) check("approval-ask", () => approvalAskGuard(t, opts.approval));
     for (const t of plain) check("put-off", () => putOffGuard(t));
     for (const t of plain) check("key-place", () => keyPlaceGuard(t, { yours: true }));
@@ -196,7 +191,7 @@ async function main(env = process.env) {
     data = JSON.parse(raw);
   } catch {
     // Input that cannot be read: refused when it names a tool that secrets or environment checks, and that guard is on.
-    const strictOn = (/"Bash"/.test(raw) && !off.has("environment")) || (/buzz__(send|reply_in_subthread|edit)|buzz-channel__task_open/.test(raw) && !off.has("secrets"));
+    const strictOn = (/"Bash"/.test(raw) && !off.has("environment")) || (/buzz__(send|reply_in_subthread|edit)/.test(raw) && !off.has("secrets"));
     if (strictOn) deny("GHOST Protocol's guards could not read this call, so it could not be checked for a secret or an environment dump. Make the call again, plainly.");
     return;
   }

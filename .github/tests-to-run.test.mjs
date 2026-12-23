@@ -215,7 +215,7 @@ test("a change to the hosted guard, its wiring or the owner guard calls tool-tes
   assert.deepEqual(pullRequest({ "adapters/buzz/hooks/hosted-guard.mjs": "changed\n" }), ["install-test", "adapter-tests", "tool-tests", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/hooks.json": "{}\n" }), ["install-test", "tool-tests", "evals", "gates"]);
   // What the script does not read stays as it was: another adapter file, and another hook.
-  assert.deepEqual(pullRequest({ "adapters/buzz/src/task.mjs": "changed\n" }), ["install-test", "adapter-tests", "evals", "gates"]);
+  assert.deepEqual(pullRequest({ "adapters/buzz/src/client.mjs": "changed\n" }), ["install-test", "adapter-tests", "evals", "gates"]);
   assert.deepEqual(pullRequest({ "hooks/turn-state": "changed\n" }), ["install-test", "rollout-check-test", "evals", "gates"]);
 });
 
