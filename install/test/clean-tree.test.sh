@@ -65,16 +65,52 @@ w3="mega""tech"
 w4="bu""zz:""//"
 w5="(^|[^a-z0-9])s""9-"
 w6="GHO""ST-"
+# The product's public name and its shop's address may stand in a few docs. Which, where and why is defined once, in tools/publish/scan
+# (PUBLIC_NAMES), and read from there: a hit counts unless that line, read through it, has none. With no scan, or when it fails, every
+# hit counts.
+PUBLIC_SCAN="$SRC/tools/publish/scan"
+word_scan() {   # grep-flags pattern: prints file:line for each hit
+    local flag="$1" pat="$2" hit f line text
+    while IFS= read -r hit; do
+        [ -n "$hit" ] || continue
+        f="${hit%%:*}"; line="${hit#*:}"; line="${line%%:*}"
+        if [ -x "$PUBLIC_SCAN" ] && text="$("$PUBLIC_SCAN" without-public-names "$f" <"$SRC/$f" 2>/dev/null)" && [ -n "$text" ] \
+            && ! sed -n "${line}p" <<<"$text" | grep -q "$flag" -- "$pat"; then continue; fi
+        printf '%s:%s\n' "$f" "$line"
+    done <<<"$(scan "$flag" "$pat")"
+}
 # The output names each word by number only, so the log carries none of them.
 i=0
 for w in "$w1" "$w2" "$w3" "$w4" "$w5" "$w6"; do
     i=$((i + 1))
     flags=-iE
     [ "$i" -eq 6 ] && flags=-E
-    hits="$(scan "$flags" "$w")"
+    hits="$(word_scan "$flags" "$w")"
     if [ -z "$hits" ]; then ok "no denylist word $i anywhere in the tree"
     else bad "denylist word $i found:"; printf '%s\n' "$hits" | cut -d: -f1,2 | sed 's/^/      /'; fi
 done
+
+# The exception itself, on made-up files: the name and the address pass in the three docs, and nothing else does.
+if [ -x "$PUBLIC_SCAN" ]; then
+    N_T="$(mktemp -d)"
+    mkdir "$N_T/docs"
+    names_hits() { printf '%s\n' "$2" >"$N_T/$1"; SRC="$N_T" FILES="$1" word_scan -iE "${3:-$w3}"; }   # path text [word]
+    N="Mega""tech"
+    A="https://mega""tech.systems/buy/personal/"
+    for f in README.md AGENTS.md docs/quick-start.md; do
+        check "the public name and address pass in $f" [ -z "$(names_hits "$f" "hosted by $N, **$N**, ($N) and $N's: [$A]($A)")" ]
+        check "an internal name beside the public one is still refused in $f" [ -n "$(names_hits "$f" "hosted by $N, sect""ion-9" "$w1")" ]
+        n=0
+        # Another case, a hyphen, a dot, a slash, a letter, then another host and other paths of the address.
+        for m in "${N,,}" "$N-ops" "$N." "$N/x" "${N}s" "https://api.${A#https://}" "${A}x" "${A%personal/}"; do
+            n=$((n + 1))
+            check "refused form $n of the public name in $f" [ -n "$(names_hits "$f" "see $m here")" ]
+        done
+    done
+    check "the public name is refused in any other file" [ -n "$(names_hits docs/hosted.md "hosted by $N")" ]
+    check "the public address is refused in any other file" [ -n "$(names_hits docs/hosted.md "$A")" ]
+    rm -rf "$N_T"
+fi
 
 # 64-hex strings: pins are 64 hex by design (the installer's in pins.env, CI's
 # own tools in .github/workflows/), and fixtures

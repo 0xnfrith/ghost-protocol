@@ -4,6 +4,7 @@
   scan [--words FILE]... [--public-only] tree TREEISH [--since TREEISH]
   scan [--words FILE]... [--public-only] commit REV [--public --allow-email ADDRESS]...
   scan subject < TEXT
+  scan without-public-names PATH < TEXT
 
 `tree` reads every path and every file of a tree object (not a checkout; a file with a zero byte is also read as UTF-16 and with
 its zero bytes dropped); with --since only what the tree adds or changes
@@ -21,6 +22,8 @@ for its `-`, is still found. A text that cannot be normalised is a hit (fail clo
 
 The rules:
   - the public words below, built from pieces so that this file holds none: the same list as install/test/clean-tree.test.sh;
+  - one exception to them: the product's name and its shop's address, exactly as PUBLIC_NAMES below has them, and only in the text of
+    the files in PUBLIC_NAMES_IN. Every other form, address, file, path and commit is still a hit;
   - the internal words: every line of each --words file, or of tools/publish/internal/words.txt when none is given (a line is a
     Python regular expression, matched without regard to case; a line starting with cs: is case-sensitive; # starts a comment).
     That list is internal-only and is not on the allowlist. With no list the scan stops (exit 2), unless --public-only is given;
@@ -46,6 +49,9 @@ letter, as in a chord's name, it stays); then takes out the # of each # before a
 to #149" becomes "follow-up to 149", "[#12]" becomes "[12]", "(#12, #13)" becomes "(12, 13)"; "C#9" stays), in either reading,
 and prints the rest. It reads no word list.
 
+`without-public-names` prints TEXT as the scan reads it for the file PATH: with that exception taken out when PATH is one of its files,
+and as it is for any other. install/test/clean-tree.test.sh reads the exception through it, so it is defined once, here.
+
 The output names a rule and a place for each hit, never the text it matched. Exit 0: nothing found. 1: something found. 2: usage.
 """
 import argparse
@@ -70,6 +76,15 @@ PUBLIC_WORDS = [
     ("public-word-5", re.compile("(^|[^a-z0-9])s" "9-", re.I | re.M)),
     ("public-word-6", re.compile("GHO" "ST-")),
 ]
+# The one exception to public-word-3. The words above keep internal names, hosts and links out of the public tree. The name of the
+# company that hosts the agent and the address of its shop are not internal: the plugins' public repository shows both, and these three
+# docs have to say where a person gets the hosted agent. So the exception is the name in this spelling, standing alone, and this one
+# address, in these files. What may stand on each side is a short list, so that a longer word, another host or another path is never
+# taken for an allowed one. It is matched on the text as it is, never on the normalised reading: a look-alike spelling is still a hit.
+PUBLIC_NAMES_IN = ("README.md", "AGENTS.md", "docs/quick-start.md")
+PUBLIC_NAMES = re.compile(
+    r"(?<![^ \t\n(*])" "Mega" "tech" r"(?![^ \t\n,)*'])"
+    r"|(?<![^ \t\n(\[])" "https://mega" "tech" r"\.systems/buy/personal/(?![^ \t\n,)\]])")
 HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 # Where a 64-hex string is there by design: the installer's pins, CI's pinned tools, and fixtures.
 HEX64_OK = re.compile(r"^(install/pins\.env|\.github/workflows/.*|install/test/fixtures/.*|install/test/clean-tree\.test\.sh)$")
@@ -115,6 +130,11 @@ def normalised(text):
         return DEFAULT_IGNORABLE.sub("", t).translate(DASHES)
     except Exception as e:  # noqa: BLE001 - whatever it is, the text is not passed
         raise ValueError(type(e).__name__) from None
+
+
+def without_public_names(text, path):
+    """The text with each name that may be public in the file at path (see PUBLIC_NAMES) made a space; the lines stay the same."""
+    return PUBLIC_NAMES.sub(" ", text) if path in PUBLIC_NAMES_IN else text
 
 
 def readings(text):
@@ -188,7 +208,7 @@ def line_of(text, pos):
 def scan_text(hits, where_of, text, rules, path=None, emails="tree", allow=()):
     """where_of(line) names a place. emails: 'tree' (example domains only), 'public' (only `allow`), or None. The text is read as it
     is and normalised (see normalised); the two readings have the same lines, so a place is the same in both."""
-    texts, ok = readings(text)
+    texts, ok = readings(without_public_names(text, path))
     if not ok:
         hits.add(where_of(1), "text the scan cannot normalise")
     for t in texts:
@@ -389,7 +409,13 @@ def main():
     c.add_argument("--public", action="store_true")
     c.add_argument("--allow-email", action="append", default=[], metavar="ADDRESS")
     sub.add_parser("subject")
+    w = sub.add_parser("without-public-names")
+    w.add_argument("path")
     args = ap.parse_args()
+    if args.what == "without-public-names":
+        text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+        sys.stdout.buffer.write(without_public_names(text, args.path).encode("utf-8", "surrogateescape"))
+        sys.exit(0)
     if args.what == "subject":
         subject_main()
     args.words = getattr(args, "words", [])

@@ -19,7 +19,6 @@ check() {
 for h in "What you need" "Install, the Buzz way" "Install, the terminal way" "The relay setting: owner attestations on" "Docker Desktop on a laptop" "The model and the workspace" "Update" "The way back" "Stop, restart, remove"; do
   check "has the section: $h" grep -qx "## $h" "$DOC"
 done
-check "says Hosted is coming soon" grep -q "coming soon" "$DOC"
 check "has no work-in-progress label" bash -c "! grep -qi 'work in progress' '$DOC'"
 
 # The Buzz way is enough for someone who has only the Buzz app: where the plugin is, the form as the plugin draws it, the agent's
@@ -117,12 +116,11 @@ check "GP_AGENT_PUBKEY is what get.sh prints" grep -q 'GP_AGENT_PUBKEY' "$ROOT/d
 for k in STATE RELAY CLAUDE VERSION UPDATE_AVAILABLE; do check "gp status prints GP_$k" grep -q "out.kv(\"$k\"" "$ROOT/docker/gp/status.mjs"; done
 for s in needs-auth-tag needs-claude connecting running error refused-not-member unreachable; do check "state or relay '$s' exists" grep -q "$s" "$ROOT/docker/gp/status.mjs"; done
 
-# The public README (P6): no work-in-progress label, the quick start as the install, the licence, Hosted coming soon, one Claude Code version.
+# The public README (P6): no work-in-progress label, the quick start as the install, the licence, both ways to run it, one Claude Code version.
 README=$ROOT/README.md
 check "README: no work-in-progress label" bash -c "! grep -qi 'work in progress' '$README'"
 check "README: links the quick start" grep -q '](docs/quick-start.md)' "$README"
 check "README: shows the install line" grep -q 'releases/latest/download/get.sh' "$README"
-check "README: says Hosted is coming soon" grep -qi 'hosted version is coming soon' "$README"
 check "README: names the licence" grep -q 'Elastic License 2.0' "$README"
 check "README: the Claude Code version is the pin's, named by its place (the pin moves by itself)" grep -qF '`CLAUDE_CODE_VERSION` in [`install/pins.env`](install/pins.env)' "$README"
 check "README: the install text names no Claude Code version of its own" bash -c "! grep -E '^The plugin is for .*Claude Code.* [0-9]+\.[0-9]+\.[0-9]+' '$README'"
@@ -178,6 +176,28 @@ check "AGENTS.md names the Buzz app's button: Or create a community, which needs
 check "AGENTS.md: the relay's refusal ends Create agent with a token; with the address Create agent does not report it, the tab does" \
   bash -c 'row=$(grep -F "| 4. Create agent |" "$1"); grep -qF "With a token, a relay that refuses the attestation ends the wait" <<<"$row" && grep -qF "With the address, Create agent ends at the Claude sign-in (\"Waiting for you to sign in to Claude\") and does not report the refusal." <<<"$row" && grep -qF "the relay row says *Refused: not a member*, with the agent'"'"'s public key, even while the agent still waits for its sign-in" <<<"$row"' _ "$AGENTS"
 check "AGENTS.md says the desktop route has not run yet" grep -qF 'the whole Buzz desktop route' "$AGENTS"
+
+# Both ways to run it: on the person's own computer, or hosted. Each doc says so, that it is the same product, and where to get the
+# hosted one; and none says again that hosted is still to come. The company's name is in pieces, as this file is scanned too.
+HOST_NAME="Mega""tech"
+HOSTED_URL="https://mega""tech.systems/buy/personal/"
+# says_soon [file]: the lines of the file (or of stdin) that say something is coming soon, whatever the case or the space between.
+says_soon() { grep -iE 'coming[[:space:]*_-]+soon|hosted[^.]{0,40}(not (yet )?available|cannot be chosen)' "${1:-/dev/stdin}"; }
+never_soon() { [ -s "$1" ] && ! says_soon "$1"; }
+for f in "$DOC" "$README" "$AGENTS"; do
+  n=${f#"$ROOT"/}
+  check "$n: says it runs on your own computer or hosted, the same product" \
+    bash -c 'grep -qE "(your|their) own computer" "$1" && grep -qF "hosted by $2" "$1" && grep -qF "the same product" "$1"' _ "$f" "$HOST_NAME"
+  check "$n: says where to get the hosted one, on the web and from New agent in Buzz" \
+    bash -c 'grep -qF "]($2)" "$1" && grep -qF "New agent" "$1" && grep -qF "**Personal agent, hosted**" "$1"' _ "$f" "$HOSTED_URL"
+  check "$n: does not say hosted is coming soon" never_soon "$f"
+  check "$n: the form as the plugin draws it: the Harness and this computer's choice" \
+    bash -c 'grep -qE "\*\*$2\*\* as the (\*\*)?Harness" "$1" && grep -qF "**Personal agent, this computer**" "$1" && ! grep -qE "\*\*GHOST Protocol\*\* as the (\*\*)?Harness" "$1"' _ "$f" "$HOST_NAME"
+done
+# The check itself: the old words, in each doc's form, must be caught.
+for m in "A hosted version is coming soon." "- **Hosted:** coming soon." "(**Hosted** is shown as coming soon and cannot be chosen.)" "Hosted: Coming  Soon"; do
+  check "the coming-soon check catches: $m" says_soon <<<"$m"
+done
 
 # Owner attestations are required: no doc offers admitting the agent as a relay member as a way that works. A sentence that names that
 # way must say, after it, the docs' own words for it: ": that way is not supported for now". Any other "not supported" (one that says
