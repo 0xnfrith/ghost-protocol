@@ -1,0 +1,122 @@
+# The pinned Claude Code (install/pins.env) follows Claude Code's releases by itself: once a day this looks for the newest version that
+# has been out for a day, and opens or updates the one pull request from claude-code/next. That pull request goes through the tests and
+# the evals and merges by policy like any other; the next release then carries it. tools/release/ci/claude-code-pin says how a version
+# is picked, and tools/release/claude-code.conf holds the channel, the wait and the versions never to take.
+#
+#   follow   the daily look. There is no `schedule:` here: a clock outside this repository dispatches this workflow, as it does
+#            eval-burn-day.yml. Do not add one, or it runs twice.
+#   report   when a Tests run of that pull request ends red: one message in the team channel, naming the tests that failed.
+#
+# Only in the private repository, and only where the merge App is set up. The look reads with the run's own read-only token; the merge
+# App's token (release-bump.yml's App, key and environment) is made only when there is something to do. A pull request opened with the
+# run's own token would start no Tests run. The report holds no write access. No secret of its own.
+# Tests: tools/release/t/claude-code-pin.sh. Never write a ${{ }} expression inside `run:`: values reach the shell only through env.
+name: claude-code-pin
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  follow:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      vars.MERGE_APP_CLIENT_ID != '' &&
+      github.event.repository.private == true &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: merge-by-policy
+    concurrency:
+      group: claude-code-pin
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read # the pull request's Tests runs and their jobs
+      checks: read # what a failed job says
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: tools/release/ci/claude-code-pin, plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: exec ./tools/release/ci/claude-code-pin plan
+      - name: Mint the merge App's token
+        id: token
+        if: steps.plan.outputs.action != 'none'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: tools/release/ci/claude-code-pin, apply
+        if: steps.plan.outputs.action != 'none'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ACTION: ${{ steps.plan.outputs.action }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          PR: ${{ steps.plan.outputs.pr }}
+          HEAD: ${{ steps.plan.outputs.head }}
+        run: exec ./tools/release/ci/claude-code-pin apply
+      - name: Say that the look failed
+        if: failure()
+        env:
+          GP_EVAL_OPERATOR_KEY: ${{ secrets.GP_EVAL_OPERATOR_KEY }}
+          GP_EVAL_RELAY_URL: ${{ secrets.GP_EVAL_RELAY_URL }}
+          GP_EVAL_CHANNEL_ID: ${{ secrets.GP_EVAL_CHANNEL_ID }}
+          GP_EVAL_BURN_CHANNEL_ID: ${{ secrets.GP_EVAL_BURN_CHANNEL_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          printf "The daily look at Claude Code's releases failed, and the pin is unchanged. The run says why:\n%s\n" "$RUN_URL" >"$RUNNER_TEMP/say"
+          exec ./evals/ci/say "$RUNNER_TEMP/say"
+
+  report:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.repository.private == true &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/tests.yml' &&
+      github.event.workflow_run.head_branch == 'claude-code/next' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out' ||
+      github.event.workflow_run.conclusion == 'startup_failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      # main's copy, never the pull request's: this job holds the operator's key.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: tools/release/ci/claude-code-pin, report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPORT: ${{ runner.temp }}/say
+        run: exec ./tools/release/ci/claude-code-pin report
+      - name: Tell the team channel
+        env:
+          GP_EVAL_OPERATOR_KEY: ${{ secrets.GP_EVAL_OPERATOR_KEY }}
+          GP_EVAL_RELAY_URL: ${{ secrets.GP_EVAL_RELAY_URL }}
+          GP_EVAL_CHANNEL_ID: ${{ secrets.GP_EVAL_CHANNEL_ID }}
+          GP_EVAL_BURN_CHANNEL_ID: ${{ secrets.GP_EVAL_BURN_CHANNEL_ID }}
+        run: exec ./evals/ci/say "$RUNNER_TEMP/say"

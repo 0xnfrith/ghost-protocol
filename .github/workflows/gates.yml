@@ -114,6 +114,40 @@ jobs:
           echo "running tools/release/bump-only as the base commit $BASE has it"
           bash "$check"
 
+  # The Claude Code pin's pull request (claude-code/next, which tools/release/ci/claude-code-pin opens) changes that pin alone, to a version
+  # that is one to take, with that version's own checksums: the script makes the file again from Anthropic's manifest and compares. As
+  # above, the base commit's copy of the script runs, and every other pull request, push and merge group passes at once. Its tests:
+  # tools/release/t/claude-code-pin.sh.
+  claude-code-pin-only:
+    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: the Claude Code pin's pull request changes that pin alone
+        env:
+          HEAD_REF: ${{ github.event_name == 'pull_request' && github.head_ref || '' }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$HEAD_REF" != claude-code/next ]; then
+            echo "not the Claude Code pin's pull request: nothing to check"
+            exit 0
+          fi
+          if ! [[ ${BASE:-} =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=claude-code-pin-only::a pull request's base commit id is needed, and BASE is '${BASE:-}'"
+            exit 1
+          fi
+          check=$(mktemp "${RUNNER_TEMP:?}/claude-code-pin.XXXXXX")
+          if ! git cat-file blob "$BASE:tools/release/ci/claude-code-pin" >"$check"; then
+            echo "::error title=claude-code-pin-only::the base commit ($BASE) has no tools/release/ci/claude-code-pin, so there is no check to run"
+            exit 1
+          fi
+          bash "$check" check
+
   # The merge-by-policy job's tests (.github/merge-by-policy/test_merge_by_policy.py): its script against a
   # stand-in gh, and the shape of merge-by-policy.yml and merge-by-policy-wake.yml. Standard-library Python
   # and jq only; no key, no network.

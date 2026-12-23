@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# The Claude Code pin (install/pins.env) follows Claude Code's releases, through one standing pull request that merges like any other.
+# .github/workflows/claude-code-pin.yml runs it (plan, apply, report), and the PR check claude-code-pin-only runs `check` on that pull request. Runs from the
+# root of a full clone, with git, gh, curl and jq on the PATH.
+#
+# Usage: tools/release/ci/claude-code-pin plan | apply | check | report
+#   plan     what to do, with read access only: `action=`, `version=`, `pr=` and `head=` in $GITHUB_OUTPUT. The actions:
+#              none     nothing newer; or the pull request is being tested, waits for its merge, or failed (it stays out)
+#              open     there is a newer version and no pull request
+#              update   the pull request holds another version than the one to take now
+#              retry    the pull request's evals did not run (the daily cap, a usage limit, no box): its tests start again
+#              restart  the pull request conflicts with main: a new one replaces it
+#              close    the pull request's version is no longer one to take, and no other is
+#            A pull request whose tests started less than 20 hours ago is left as it is, so there is at most one round of evals a day.
+#   apply    does ACTION for VERSION, PR and HEAD (plan's outputs), with GH_TOKEN the merge App's token (contents: write and
+#            pull-requests: write)
+#   check    the PR check: the pull request HEAD_REF from BASE to HEAD, when HEAD_REF is this pin's branch, changes the Claude Code pin alone,
+#            to a version that is one to take, with that version's own checksums. The file is made again here and compared.
+#   report   what failed in the Tests run RUN_ID of the pull request, as a message in the file REPORT (empty: nothing to say)
+#
+# The version to take: the newest x.y.z that the npm registry lists and does not call deprecated, that is not above the one the channel
+# names, that has been out for the waiting time, that is above the pin and that is not on the never list (tools/release/claude-code.conf).
+# Its checksums come from its own manifest. A manifest that is not whole is refused, and no older version is taken in its place.
+#
+# Also from the environment: GITHUB_REPOSITORY and GH_TOKEN (not for check). For the tests: GP_CC_NOW, the time in unix seconds.
+# Exit 0: done, or nothing to do. Exit 1: refused, or something could not be read; the pin is unchanged. Exit 2: the settings are wrong.
+# shellcheck disable=SC2153 # HEAD, PR and the like come from the environment, as above
+set -euo pipefail
+
+BRANCH=claude-code/next
+PINS=install/pins.env
+CONF=tools/release/claude-code.conf
+RELEASES=https://downloads.claude.ai/claude-code-releases
+REGISTRY=https://registry.npmjs.org/@anthropic-ai/claude-code
+DAY_GUARD=$((20 * 3600))
+VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
+mode=${1:-}
+now=${GP_CC_NOW:-$(date -u +%s)}
+
+die() { echo "claude-code-pin: $*" >&2; exit 2; }
+refuse() { echo "::error title=Claude Code pin::$*" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fetch() { # url file
+  curl -fsSL --proto '=https' --retry 3 --max-time 120 -o "$2" "$1" || refuse "cannot read $1"
+}
+above() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; } # is $1 a higher version than $2
+pin_in() { sed -n 's/^CLAUDE_CODE_VERSION="\(.*\)"$/\1/p' "$1"; }
+
+# settings <commit>: channel, wait_hours and never, as that commit has them.
+settings() {
+  local line key value
+  channel="" wait_hours="" never=()
+  git show "$1:$CONF" >"$tmp/conf" 2>/dev/null || die "no $CONF at $1"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%%#*}
+    read -r key value <<<"$line" || true
+    [ -n "$key" ] || continue
+    value=${value%"${value##*[![:space:]]}"}
+    case $key in
+      channel) [[ $value = latest || $value = stable ]] || die "$CONF: channel is latest or stable"; channel=$value ;;
+      wait-hours) [[ $value =~ ^[0-9]{1,4}$ ]] || die "$CONF: wait-hours is a number of hours"; wait_hours=$((10#$value)) ;;
+      never) [[ $value =~ $VERSION_RE ]] || die "$CONF: never takes one version, x.y.z"; never+=("$value") ;;
+      *) die "$CONF: unknown setting $key" ;;
+    esac
+  done <"$tmp/conf"
+  [ -n "$channel" ] && [ -n "$wait_hours" ] || die "$CONF: channel and wait-hours must both be set"
+}
+
+# takeable <pin>: every version to take over that pin, lowest first.
+takeable() {
+  local top v n
+  fetch "$RELEASES/$channel" "$tmp/channel"
+  top=$(tr -d '[:space:]' <"$tmp/channel")
+  [[ $top =~ $VERSION_RE ]] || refuse "the channel $channel does not name a version"
+  fetch "$REGISTRY" "$tmp/npm"
+  jq -r --argjson now "$now" --argjson wait "$((wait_hours * 3600))" '
+    .versions as $v | .time | to_entries[]
+    | select(.key | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+    | select($v[.key] != null and (($v[.key].deprecated // false) == false))
+    | select($now - (.value | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) >= $wait)
+    | .key' "$tmp/npm" >"$tmp/old-enough" || refuse "the release times at $REGISTRY could not be read"
+  while IFS= read -r v; do
+    above "$v" "$1" || continue
+    if above "$v" "$top"; then continue; fi
+    for n in ${never[@]+"${never[@]}"}; do [ "$v" != "$n" ] || continue 2; done
+    echo "$v"
+  done < <(sort -V "$tmp/old-enough")
+}
+
+# render <version> <pins file> <out>: that file with the version, its manifest's address and its three checksums, and nothing else changed.
+render() {
+  local v=$1 key platform sum
+  fetch "$RELEASES/$v/manifest.json" "$tmp/manifest"
+  [ "$(jq -r '.version // empty' "$tmp/manifest" 2>/dev/null)" = "$v" ] || refuse "the manifest of $v does not name that version"
+  cp "$2" "$3"
+  put() { # regex of the one line, its new text
+    [ "$(grep -cE "$1" "$3")" -eq 1 ] || refuse "$PINS has not exactly one line for $1"
+    sed -E "s|$1|$2|" "$3" >"$tmp/put" && cp "$tmp/put" "$3"
+  }
+  put "^#   $RELEASES/[0-9.]+/manifest\.json\$" "#   $RELEASES/$v/manifest.json" "$3"
+  put '^CLAUDE_CODE_VERSION="[^"]*"$' "CLAUDE_CODE_VERSION=\"$v\"" "$3"
+  while read -r key platform; do
+    sum=$(jq -r --arg p "$platform" '.platforms[$p].checksum // empty' "$tmp/manifest")
+    [[ $sum =~ ^[0-9a-f]{64}$ ]] || refuse "the manifest of $v has no sha256 for $platform: that version is not taken"
+    put "^CLAUDE_CODE_SHA256_$key=\"[^\"]*\"\$" "CLAUDE_CODE_SHA256_$key=\"$sum\"" "$3"
+  done <<<$'DARWIN_ARM64 darwin-arm64\nLINUX_X64 linux-x64\nLINUX_ARM64 linux-arm64'
+}
+
+# failures <run id>: what failed in that Tests run, one a line: `<job><TAB><what>`. all-tests only repeats the others, so it is left out.
+failures() {
+  local id name steps notes
+  gh api "repos/$repo/actions/runs/$1/jobs?filter=latest&per_page=100" >"$tmp/jobs" || refuse "cannot read the jobs of run $1"
+  while IFS=$'\t' read -r id name steps; do
+    gh api "repos/$repo/check-runs/$id/annotations?per_page=50" >"$tmp/notes" || refuse "cannot read what $name says"
+    notes=$(jq -r '.[] | select(.annotation_level == "failure" and (.title // "") != "") | "\(.title): \(.message)" | gsub("[\\r\\n\\t]+"; " ") | .[0:200]' "$tmp/notes")
+    [ -n "$notes" ] || notes=$steps
+    while IFS= read -r line; do printf '%s\t%s\n' "$name" "$line"; done <<<"$notes"
+  done < <(jq -r '.jobs[] | select(.name != "all-tests" and (.conclusion | IN("failure", "timed_out", "cancelled")))
+    | [.id, .name, ([.steps[]? | select(.conclusion == "failure") | .name] | join(", ") | if . == "" then "it did not finish" else . end)] | @tsv' "$tmp/jobs")
+}
+# untested <failures file>: only the evals are red, and not one of them failed: they did not run.
+untested() {
+  [ -s "$1" ] || return 1
+  ! grep -qvE '^evals / ' "$1" && ! grep -qE $'\t(Eval failed|evals/test)' "$1" && grep -qE $'\t(Evals? (not run|could not run|runner|teardown)|it did not finish)' "$1"
+}
+
+needs_repo() {
+  repo=${GITHUB_REPOSITORY:-}
+  [[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$ ]] || die "GITHUB_REPOSITORY is not owner/name"
+  [ -n "${GH_TOKEN:-}" ] || die "GH_TOKEN is not set"
+}
+
+plan() {
+  needs_repo
+  local pin want pulls pr="" head="" mergeable="" has="" action="" why=""
+  settings origin/main
+  git show "origin/main:$PINS" >"$tmp/main-pins" || die "no $PINS on main"
+  pin=$(pin_in "$tmp/main-pins")
+  [[ $pin =~ $VERSION_RE ]] || die "$PINS has no Claude Code version"
+  takeable "$pin" >"$tmp/takeable"
+  want=$(tail -n 1 "$tmp/takeable")
+  # A manifest that is not whole stops the run here, before any credential is made.
+  [ -z "$want" ] || render "$want" "$tmp/main-pins" "$tmp/new-pins"
+
+  pulls=$(gh pr list --repo "$repo" --head "$BRANCH" --base main --state open --json number,headRefOid,mergeable,isCrossRepository) || refuse "cannot read the open pull requests"
+  read -r pr head mergeable < <(jq -r '[.[] | select(.isCrossRepository == false)][0] // empty | "\(.number) \(.headRefOid) \(.mergeable)"' <<<"$pulls") || true
+  if [ -n "$pr" ]; then
+    git show "$head:$PINS" >"$tmp/branch-pins" 2>/dev/null || refuse "pull request $pr moved while it was read"
+    has=$(pin_in "$tmp/branch-pins")
+  fi
+
+  if [ -z "$want" ]; then
+    if [ -n "$pr" ]; then action=close why="$has is no longer a version to take, and no other is newer than $pin"
+    else action=none why="nothing newer than $pin to take"; fi
+  elif [ -z "$pr" ]; then action=open why="$want over $pin"
+  else
+    local runs newest status conclusion started id
+    runs=$(gh api "repos/$repo/actions/workflows/tests.yml/runs?event=pull_request&head_sha=$head&per_page=20") || refuse "cannot read the Tests runs of pull request $pr"
+    newest=$(jq -c '.workflow_runs | sort_by(.id) | last // empty' <<<"$runs")
+    status=$(jq -r '.status // empty' <<<"$newest")
+    conclusion=$(jq -r '.conclusion // empty' <<<"$newest")
+    # The newest start of its tests; an edit's run counts too, which only waits longer.
+    started=$(jq -r '[.workflow_runs[].run_started_at // empty | fromdateiso8601] | max // 0' <<<"$runs")
+    if [ $((now - started)) -lt "$DAY_GUARD" ]; then action=none why="pull request $pr had its tests less than 20 hours ago: at most one round a day"
+    elif [ "$mergeable" = CONFLICTING ]; then action=restart why="pull request $pr conflicts with main"
+    elif [ "$has" != "$want" ]; then action=update why="pull request $pr goes from $has to $want"
+    elif [ -z "$newest" ]; then action=retry why="pull request $pr has no Tests run"
+    elif [ "$status" != completed ]; then action=none why="pull request $pr is being tested"
+    elif [ "$conclusion" = success ]; then action=none why="pull request $pr passed and waits for its merge"
+    else
+      # The newest run that says what failed: an edit's run repeats a red verdict and names no test.
+      : >"$tmp/failures"
+      while IFS= read -r id; do
+        failures "$id" >"$tmp/failures"
+        [ ! -s "$tmp/failures" ] || break
+      done < <(jq -r '.workflow_runs | sort_by(.id) | reverse | .[] | select(.status == "completed" and .conclusion != "success") | .id' <<<"$runs")
+      if untested "$tmp/failures"; then action=retry why="the evals of pull request $pr did not run"
+      else action=none why="$want failed its tests in pull request $pr and stays out; a newer version updates it"; fi
+    fi
+  fi
+  echo "::notice title=Claude Code pin::$action: $why"
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'action=%s\nversion=%s\npr=%s\nhead=%s\n' "$action" "$want" "$pr" "$head" >>"$GITHUB_OUTPUT"; fi
+}
+
+delete_branch() { gh api -X DELETE "repos/$repo/git/refs/heads/$BRANCH" >/dev/null || refuse "cannot delete $BRANCH"; }
+
+# commit_on <head> <pins file to change>: the pin's commit on the branch, made by GitHub, which signs it. Only while the branch is at <head>.
+commit_on() {
+  local input made
+  render "$VERSION" "$2" "$tmp/new-pins"
+  input=$(jq -n --arg repo "$repo" --arg branch "$BRANCH" --arg head "$1" --arg title "$title" --arg path "$PINS" --arg text "$(base64 -w0 <"$tmp/new-pins")" \
+    '{query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+      variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: $branch}, expectedHeadOid: $head,
+        message: {headline: $title}, fileChanges: {additions: [{path: $path, contents: $text}]}}}}')
+  made=$(gh api graphql --input - --jq '.data.createCommitOnBranch.commit.oid' <<<"$input") && [[ $made =~ ^[0-9a-f]{40}$ ]] ||
+    refuse "GitHub did not make the commit on $BRANCH"
+}
+
+apply() {
+  needs_repo
+  local title tip leftover
+  [[ ${ACTION:-} =~ ^(open|update|retry|restart|close)$ ]] || die "ACTION is not one of plan's"
+  [[ $ACTION = open || ${PR:-} =~ ^[1-9][0-9]*$ ]] || die "PR is not a number"
+  [[ $ACTION = close || ${VERSION:-} =~ $VERSION_RE ]] || die "VERSION is not x.y.z"
+  title="install: Claude Code ${VERSION:-}"
+  cat >"$tmp/body" <<BODY
+The pinned Claude Code goes to ${VERSION:-}: the version and its three checksums in \`$PINS\`, from Anthropic's manifest for that version.
+
+Opened and updated by \`tools/release/ci/claude-code-pin\`, once a day. It merges by policy once its checks pass, and only on evals that ran. A newer version updates this pull request.
+
+To keep this version out, add \`never ${VERSION:-}\` to \`$CONF\` on \`main\`. After a merge, revert the pin in that same pull request.
+BODY
+  case $ACTION in
+    close)
+      gh pr close "$PR" --repo "$repo" --comment "This version is no longer one to take (\`$CONF\`, or the release channel), and no other is newer than the pin." >/dev/null || refuse "cannot close pull request $PR"
+      delete_branch ;;
+    retry)
+      # Reopening starts the Tests workflow on the pull request as it merges into main now, with no new commit.
+      gh pr close "$PR" --repo "$repo" >/dev/null || refuse "cannot close pull request $PR"
+      gh pr reopen "$PR" --repo "$repo" >/dev/null || refuse "pull request $PR is closed and could not be opened again: open it by hand" ;;
+    update)
+      # The words first: an edit after the commit would queue a second Tests run, and a second round of evals when main has moved.
+      git show "$HEAD:$PINS" >"$tmp/old-pins" || refuse "cannot read $PINS at $HEAD"
+      gh pr edit "$PR" --repo "$repo" --title "$title" --body-file "$tmp/body" >/dev/null || refuse "cannot edit pull request $PR"
+      commit_on "$HEAD" "$tmp/old-pins" ;;
+    open | restart)
+      if [ "$ACTION" = restart ]; then
+        gh pr close "$PR" --repo "$repo" --comment "It conflicts with \`main\`: a new pull request replaces it." >/dev/null || refuse "cannot close pull request $PR"
+      fi
+      leftover=$(gh api "repos/$repo/git/matching-refs/heads/$BRANCH" --jq '.[].ref') || refuse "cannot read the branches"
+      if grep -qxF "refs/heads/$BRANCH" <<<"$leftover"; then delete_branch; fi
+      tip=$(git rev-parse origin/main)
+      git show "$tip:$PINS" >"$tmp/old-pins"
+      gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$BRANCH" -f "sha=$tip" >/dev/null || refuse "cannot make $BRANCH"
+      commit_on "$tip" "$tmp/old-pins"
+      gh pr create --repo "$repo" --base main --head "$BRANCH" --title "$title" --body-file "$tmp/body" >/dev/null || refuse "cannot open the pull request" ;;
+  esac
+  echo "::notice title=Claude Code pin::done: $ACTION ${VERSION:-}"
+}
+
+check() {
+  if [ "${HEAD_REF:-}" != "$BRANCH" ]; then
+    echo "not the Claude Code pin (the pull request's branch is not $BRANCH): nothing to check"
+    return
+  fi
+  local changed from pin v
+  [[ ${BASE:-} =~ ^[0-9a-f]{40}$ && ${HEAD:-} =~ ^[0-9a-f]{40}$ ]] || refuse "BASE and HEAD must be the pull request's base and head commit ids"
+  from=$(git merge-base "$BASE" "$HEAD")
+  changed=$(git diff --raw --no-renames "$from" "$HEAD" | awk '{ print $1, $2, $5, $6 }')
+  [ "$changed" = ":100644 100644 M $PINS" ] || refuse "this pull request may change $PINS alone, and it changes: ${changed//$'\n'/, }"
+  git show "$BASE:$PINS" >"$tmp/base-pins"
+  git show "$from:$PINS" >"$tmp/from-pins"
+  git show "$HEAD:$PINS" >"$tmp/head-pins"
+  pin=$(pin_in "$tmp/base-pins")
+  v=$(pin_in "$tmp/head-pins")
+  [[ $v =~ $VERSION_RE ]] || refuse "the Claude Code version is not x.y.z"
+  settings "$BASE"
+  takeable "$pin" >"$tmp/takeable"
+  grep -qxF "$v" "$tmp/takeable" || refuse "$v is not a version to take over $pin: not above it, out for less than $wait_hours hours, above the channel $channel, pulled, or on the never list"
+  render "$v" "$tmp/from-pins" "$tmp/new-pins"
+  cmp -s "$tmp/new-pins" "$tmp/head-pins" || refuse "$PINS is not what the manifest of $v makes of it"
+  echo "Claude Code $pin to $v: the version and its own checksums alone"
+}
+
+report() {
+  needs_repo
+  [[ ${RUN_ID:-} =~ ^[1-9][0-9]*$ ]] || die "RUN_ID is not a run"
+  [ -n "${REPORT:-}" ] || die "REPORT is not set"
+  : >"$REPORT"
+  local run head pr v
+  run=$(gh api "repos/$repo/actions/runs/$RUN_ID") || refuse "cannot read run $RUN_ID"
+  head=$(jq -r '.head_sha' <<<"$run")
+  pr=$(jq -r '.pull_requests[0].number // empty' <<<"$run")
+  failures "$RUN_ID" >"$tmp/failures"
+  if [ ! -s "$tmp/failures" ]; then echo "run $RUN_ID names no failed test of its own: nothing to say"; return; fi
+  v=$(git show "$head:$PINS" 2>/dev/null | pin_in /dev/stdin || true)
+  {
+    if untested "$tmp/failures"; then echo "Claude Code ${v:-(version not read)} is not tested yet: its evals did not run. The next daily look tries again."
+    else echo "Claude Code ${v:-(version not read)} failed GHOST Protocol's tests and stays out. A newer version updates the same pull request."; fi
+    head -n 10 "$tmp/failures" | sed 's/^\([^\t]*\)\t/- \1: /'
+    [ "$(wc -l <"$tmp/failures")" -le 10 ] || echo "- and more"
+    [ -z "$pr" ] || echo "https://github.com/$repo/pull/$pr"
+    echo "https://github.com/$repo/actions/runs/$RUN_ID"
+  } >"$REPORT"
+  cat "$REPORT"
+}
+
+case $mode in
+  plan | apply | check | report) "$mode" ;;
+  *) die "usage: tools/release/ci/claude-code-pin plan | apply | check | report" ;;
+esac

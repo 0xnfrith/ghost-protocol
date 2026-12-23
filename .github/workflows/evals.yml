@@ -202,6 +202,15 @@ jobs:
             exit 1
           fi
           exec ./evals/ci/run
+      # The pull request that moves the Claude Code pin (claude-code-pin.yml) merges with nobody looking, so it never passes on evals that did not
+      # run: the daily cap, a usage limit and the outage switch fail it here. The next daily look starts its tests again.
+      - name: a new Claude Code needs evals that ran
+        if: github.event_name == 'pull_request' && github.head_ref == 'claude-code/next' && steps.run.outputs.not_run != ''
+        env:
+          NOT_RUN: ${{ steps.run.outputs.not_run }}
+        run: |
+          echo "::error title=Evals not run::no eval ran on this Claude Code version ($NOT_RUN), so it does not merge; the next daily look tries again"
+          exit 1
       # Whatever happened above (a pass, a failure, a cancel, the time limit), this run attempt's own boxes are deleted: a scenario's
       # teardown deletes its box first, and this is the net under it. When the runner itself is lost, boat's time to live archives the
       # boxes and the next run's start sweep deletes them. Nothing is done where no eval ran.

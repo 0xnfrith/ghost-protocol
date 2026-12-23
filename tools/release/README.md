@@ -29,6 +29,18 @@ Run it from a clone of the repository that is released. It refuses unless:
 
 The credential is the merge App's: the same App, key (`MERGE_APP_PRIVATE_KEY`, in the `merge-by-policy` environment, which deploys from `main` only) and permissions as the merge. Its token is minted only when a release is pending, for this repository alone, with `contents: write` (the branch) and `pull-requests: write` (the pull request), and ends with the job. A pull request opened with the run's own token would start no workflow, and could never go green. Tests: `tools/release/t/bump.sh`.
 
+## The Claude Code pin: it follows Claude Code's releases
+
+`.github/workflows/claude-code-pin.yml` runs `tools/release/ci/claude-code-pin` once a day, started by a clock outside this repository. An agent's own Claude Code never updates itself, so every agent runs a version that was tested here.
+
+1. **The version.** The newest one that has been out for the waiting time, is not above the release channel's, and is not on the never list. `tools/release/claude-code.conf` holds all three. It is never lower than the pin. The three checksums come from that version's own manifest; a manifest with one missing is refused, and the pin stays.
+2. **The pull request.** One, from `claude-code/next`. A newer version updates it. Its tests start at most once a day.
+3. **The merge.** By policy, like any other, once its checks pass. The PR check `claude-code-pin-only` makes the pin again from the manifest and compares. Evals that did not run (the daily cap, a usage limit, the outage switch) do not count as a pass here: the next daily look starts the tests again.
+4. **A version that fails** stays out, in the open pull request, and the team channel is told which tests failed.
+5. **To go back,** revert the pin and add `never <version>` to `claude-code.conf`, in one pull request.
+
+It uses the bump workflow's App and environment. Tests: `tools/release/t/claude-code-pin.sh`.
+
 ## The tag workflow: a version change on main tags itself
 
 `.github/workflows/release-tag.yml` runs `tools/release/ci/tag` when the Tests run of a push to `main` has passed. The pull request that changes the version in `.claude-plugin/plugin.json` is the decision to release, and the bump workflow above opens it. Once it is merged and published, the tag follows with no step by hand:

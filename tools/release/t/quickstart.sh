@@ -124,9 +124,8 @@ check "README: links the quick start" grep -q '](docs/quick-start.md)' "$README"
 check "README: shows the install line" grep -q 'releases/latest/download/get.sh' "$README"
 check "README: says Hosted is coming soon" grep -qi 'hosted version is coming soon' "$README"
 check "README: names the licence" grep -q 'Elastic License 2.0' "$README"
-pinned=$(sed -n 's/^CLAUDE_CODE_VERSION="\(.*\)"$/\1/p' "$ROOT/install/pins.env")
-check "README: the Claude Code version is the pinned one ($pinned)" bash -c "grep -q 'Claude Code $pinned' '$README'"
-check "README: no other 2.1.x version in its install text" bash -c "! grep -oE 'Claude Code 2\.1\.[0-9]+ or later' '$README'"
+check "README: the Claude Code version is the pin's, named by its place (the pin moves by itself)" grep -qF '`CLAUDE_CODE_VERSION` in [`install/pins.env`](install/pins.env)' "$README"
+check "README: the install text names no Claude Code version of its own" bash -c "! grep -E '^The plugin is for .*Claude Code.* [0-9]+\.[0-9]+\.[0-9]+' '$README'"
 # The key service's GitHub App slots (README, "Several slots, one per organisation"): the options it names exist, and the words it
 # says a slot cannot be named are the setup's (every unit kind from install/service/key-*, and the words of the slots' names).
 SLOTS=$(grep -F '**Several slots, one per organisation.**' "$README")
