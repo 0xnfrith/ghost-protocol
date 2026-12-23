@@ -261,7 +261,8 @@ jobs:
     name: mark the pull request
     needs: evals
     if: ${{ always() && needs.evals.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    # A short job (tests.yml, "The short jobs"). The job `evals` above takes minutes and never runs there.
+    runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
     permissions:
       pull-requests: write # the label evals-not-run, and nothing else
     timeout-minutes: 5

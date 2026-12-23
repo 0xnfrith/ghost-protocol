@@ -22,7 +22,7 @@ def code(text):
 
 RAW = read(os.path.join(WF, "merge-by-policy.yml"))
 WAKE = read(os.path.join(WF, "merge-by-policy-wake.yml"))
-WAKE_RUNS_ON = "    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-24.04' }}"
+WAKE_RUNS_ON = "    runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-24.04' }}"
 
 
 def step_run(raw, name):
@@ -1220,7 +1220,7 @@ class Shape(unittest.TestCase):
 
     def test_the_wake_holds_nothing(self):
         self.assertIn("\npermissions: {}\n", WAKE)
-        # its one expression is where it runs, read from a repository variable (as install-test.yml); nothing else is read or given
+        # its one expression is where it runs, read from two repository variables (as tests.yml's short jobs); nothing else is read or given
         self.assertEqual(code(WAKE).count("${{"), 1)
         self.assertIn("\n" + WAKE_RUNS_ON + "\n", code(WAKE))
         rest = code(WAKE).replace(WAKE_RUNS_ON, "")
@@ -1232,6 +1232,7 @@ class Shape(unittest.TestCase):
         # it holds the merge App's key: never on a runner the repository variable names
         self.assertIn("\n    runs-on: ubuntu-24.04\n", code(RAW))
         self.assertNotIn("GP_CI_RUNS_ON", code(RAW))
+        self.assertNotIn("GP_CI_FAST_RUNS_ON", code(RAW))
 
     def test_tests_is_the_name_the_workflow_run_trigger_waits_for(self):
         tests = read(os.path.join(WF, "tests.yml"))

@@ -17,6 +17,13 @@
 # To add a test workflow, give it `on: workflow_call` and put its name in five places: its row in .github/tests-to-run.sh, the list
 # of rows (ROWS) in .github/tests-to-run.test.mjs, the `outputs` of the `changes` job, a job below that calls the workflow, and the
 # `needs` of `all-tests`. If one of these is missing, `changes`, `all-tests` or install-test's check of the workflows fails and says so.
+#
+# The short jobs. `changes` and `all-tests` here, the marking job of evals.yml and merge-by-policy-wake.yml only choose, add up, mark or wake, in about a minute
+# or less. The repository variable GP_CI_FAST_RUNS_ON can name runners kept for them, as JSON (for example ["self-hosted","<label>"]), so that they do not wait
+# in line behind the long tests. Unset, they run where GP_CI_RUNS_ON says (install-test.yml), and with neither set, on GitHub's runner. A job that runs the
+# tests of the product, builds an image or takes minutes never reads it: one such job holds up every short one. .github/short-jobs.test.mjs holds the list.
+# If those runners are down while the variable is set, `all-tests` waits and nothing merges. The way back: delete the variable, and new runs go where they went
+# before; a run already in line keeps the runner it asked for, so cancel it and run it again.
 name: Tests
 
 on:
@@ -51,8 +58,8 @@ concurrency:
 jobs:
   changes:
     name: Which tests apply
-    # GitHub's runner, unless the repository variable GP_CI_RUNS_ON names other runner labels as JSON (see install-test.yml).
-    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    # A short job: where the header's "The short jobs" says.
+    runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       rows: ${{ steps.match.outputs.rows }}
@@ -102,6 +109,8 @@ jobs:
         run: node --test .github/carry-verdict.test.mjs
       - name: The test of the script that lets a push borrow the evals' verdict
         run: node --test .github/tree-skip.test.mjs
+      - name: The test of which jobs ask for the short jobs' runners
+        run: node --test .github/short-jobs.test.mjs
       - name: An edit of the title or description (may the head's earlier verdict stand?)
         id: carry
         env:
@@ -206,7 +215,7 @@ jobs:
     name: all-tests
     needs: [changes, install-test, blackout-test, adapter-tests, rollout-check-test, backlog-test, tool-tests, evals, gates]
     if: ${{ always() }}
-    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }} # as `changes`
+    runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }} # as `changes`
     timeout-minutes: 5
     steps:
       - name: Every test that applies passed

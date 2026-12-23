@@ -1,7 +1,7 @@
 name: merge-by-policy-wake
 
 # The wake of merge-by-policy.yml on a review. It holds nothing and does nothing: no permission, no secret, no environment, no checkout, no action,
-# one echo. Its one expression is where it runs (the repository variable GP_CI_RUNS_ON, as install-test.yml), which gives it nothing. merge-by-policy.yml listens for this workflow's runs finishing (workflow_run), and that run, main's copy of merge-by-policy.yml, reads the
+# one echo. Its one expression is where it runs (the repository variables GP_CI_FAST_RUNS_ON and GP_CI_RUNS_ON, as tests.yml's short jobs), which gives it nothing. merge-by-policy.yml listens for this workflow's runs finishing (workflow_run), and that run, main's copy of merge-by-policy.yml, reads the
 # pull request from the API and decides.
 #
 # Why a separate workflow: a pull_request_review run uses the pull request's own merge-ref copy of its workflow file, so a branch can rewrite this file
@@ -17,9 +17,9 @@ permissions: {}
 jobs:
   wake:
     name: wake merge-by-policy
-    # GitHub's runner, unless the repository variable GP_CI_RUNS_ON names other runner labels as JSON (see install-test.yml). A self-hosted
+    # A short job (tests.yml, "The short jobs"): the runners GP_CI_FAST_RUNS_ON names, else those of GP_CI_RUNS_ON, else GitHub's. A self-hosted
     # runner is fine here: the job holds nothing to take. The way back is to delete the variable. 5 minutes, not 1, for a slower runner.
-    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Wake merge-by-policy
