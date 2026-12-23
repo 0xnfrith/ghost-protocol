@@ -1,5 +1,9 @@
-// The senders the owner adds or removes by their own word: the `senders` tool of the channel (src/channel.mjs), and the check the
+// The senders the owner added, and removes, by their own word: the `senders` tool of the channel (src/channel.mjs), and the check the
 // sender allowlist (src/allowlist.mjs) makes of such an entry on a hosted agent.
+//
+// ADDING IS OFF (ADDING_ON below): a hosted agent hears its owner and the owner's other agents (src/owner-agents.mjs), and the tool answers
+// an add with one plain sentence. The people an owner added before still count, and the owner can still remove them; what an add is, and
+// how one is checked, stays here because those entries are held to it on every read.
 //
 // The owner asks in plain words, in their direct message with the agent or in a room where they mention it ("let @Alice talk to
 // you", "stop listening to @Alice"). The agent then calls the tool with the id of that message (`said`). The agent's own word is
@@ -34,6 +38,8 @@ export const USED_KEPT = 500;
 export const REMOVED_KEPT = 200;
 export const MAX_ENTRIES = 64;
 export const ACTIONS = ["list", "add", "remove", "clear"];
+/** Whether the owner can add people by the `senders` tool. Off: nobody is added, and whoever is listed already stays until removed. */
+export const ADDING_ON = false;
 const HEX64 = /^[0-9a-f]{64}$/;
 const MAX_FILE_BYTES = 1024 * 1024;
 
@@ -130,6 +136,7 @@ export const REFUSALS = {
   "no-owner":
     "this machine does not know your owner's key (GP_GUARD_OWNER is empty or not a key), so nobody can change who you listen to, and only the order service's senders are heard: tell your owner, who can have the machine started again",
   usage: "give action (list, add, remove or clear), the key (pubkey) for add and remove, and the id (said) of your owner's message that asks for it",
+  "adding-off": "nobody can be added to the people you take messages from: they are your owner, your owner's own agents, and anyone who is on the list already",
   "bad-key": "pubkey is not a public key (64 hex characters or npub1)",
   "owner-key": "that is your owner: your owner is always heard, and is not in this list",
   "own-key": "that is your own key",
@@ -218,8 +225,8 @@ export function applyChange(doc, { action, pubkey, event }) {
 export function notice({ action, pubkey, link }) {
   const who = pubkey ? npubEncode(pubkey) : "";
   if (action === "add") return `At your word (${link}), I now take messages from ${who}, as I take yours. To undo it, tell me to stop listening to them.`;
-  if (action === "remove") return `At your word (${link}), I no longer take messages from ${who}.`;
-  return `At your word (${link}), I take messages from you alone now (and from anyone the order service lists).`;
+  if (action === "remove") return `At your word (${link}), I no longer take messages from ${who}, unless it is one of your own agents.`;
+  return `At your word (${link}), I take messages from you and your own agents alone now (and from anyone the order service lists).`;
 }
 
 /** The list as the tool shows it: one line per sender, with where it came from. */
@@ -228,7 +235,7 @@ export function listText(doc, { hosted }) {
     const how = e.source === "order" ? "order service" : e.source === "owner" ? `owner's word, message ${e.event?.id ?? "?"}` : hosted ? "hand-written: not counted here" : "hand-written";
     return `${e.pubkey} (${how})`;
   });
-  return lines.length ? lines.join("\n") : "nobody besides your owner";
+  return lines.length ? lines.join("\n") : "nobody besides your owner and your owner's own agents";
 }
 
 /** The key the tool was given, as hex, or a refusal. */

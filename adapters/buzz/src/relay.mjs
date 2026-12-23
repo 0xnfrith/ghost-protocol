@@ -46,6 +46,7 @@ import { channelInfo, directPartners, KIND_GROUP_MEMBERS, KIND_GROUP_METADATA, m
 import { npubEncode } from "nostr-tools/nip19";
 import { attachmentsOf, contentMentions, KIND_PROFILE, mentionsOf, OVERLAY_KINDS, overlaysFor, profileNames } from "./extras.mjs";
 import { fetchMedia, MediaError } from "./media.mjs";
+import { OWNER_AGENTS_MAX, OWNER_AGENTS_WINDOW_S, OwnerAgents } from "./owner-agents.mjs";
 
 export const KIND_MESSAGE = 9;
 /** A channel's shared canvas: each revision is a whole new event in the channel. */
@@ -349,7 +350,8 @@ const notAllowedReason = (event, { owner }) =>
  *   was full, so when neither the agent's message nor the root is in it,
  *   older ones may be missing too (`partial`).
  * - Senders the sender allowlist rejects are kept, with `allowlisted:
- *   false`. The sender of a workflow message from the relay is judged as for
+ *   false`, except the owner's other agents (`isOwnersAgent`), which are
+ *   heard without a list and say so (`ownersAgent`). The sender of a workflow message from the relay is judged as for
  *   a delivered one (see senderOf): by its owner, if it names `watchPubkey`,
  *   and `workflowOwner` then says so.
  * - When `delivered` sits in a subthread (parentOf), `parent` is the message
@@ -378,6 +380,7 @@ export function threadContext(
     watchPubkey,
     relayKey = null,
     allows = () => true,
+    isOwnersAgent = () => false,
     full = false,
     names = new Map(),
     seen = undefined,
@@ -428,6 +431,8 @@ export function threadContext(
     const mentioned = mentionsOf(e, [e.pubkey]);
     const to = e.id === thread ? undefined : replyTo(e);
     const depth = depthOf(e);
+    const listed = allows(sender.key) === true;
+    const ownersAgent = !listed && isOwnersAgent(sender.key) === true;
     return {
       id: e.id,
       author: e.pubkey,
@@ -435,7 +440,8 @@ export function threadContext(
       createdAt: e.created_at,
       text,
       truncated: text.length < e.content.length,
-      allowlisted: allows(sender.key) === true,
+      allowlisted: listed || ownersAgent,
+      ...(ownersAgent ? { ownersAgent: true } : {}),
       ...(sender.owner === undefined ? {} : { workflowOwner: sender.owner }),
       ...(to === undefined ? {} : { replyTo: to }),
       ...(depth === undefined ? {} : { depth }),
@@ -561,6 +567,7 @@ export class RelayListener {
    * @param {(pubkey: string) => boolean} [o.allows] the sender allowlist; everyone when absent
    * @param {() => boolean} [o.allowsSettled] whether the allowlist's last "no" was definite
    *   (its file read cleanly); only a definite refusal is recorded. Always, when absent
+   * @param {string} [o.hostedOwner] a hosted agent's owner: their other agents are heard too, with no list (src/owner-agents.mjs)
    * @param {import('./state.mjs').State} o.state
    * @param {(event: object, info: {catchUp: boolean, channel: string, dm: boolean, context?: object}) => object} o.format builds the notification
    * @param {(notification: object, room: {public: boolean}) => Promise<void>} o.deliver writes it to the session (room.public: a public channel, not a DM)
@@ -602,6 +609,8 @@ export class RelayListener {
     this.channelNames = new Map(); // channel id -> { name, at }, for channels whose metadata is not read with the rooms
     this.allows = o.allows ?? (() => true);
     this.allowsSettled = o.allowsSettled ?? (() => true);
+    this.hostedOwner = o.hostedOwner;
+    this.ownerAgents = new OwnerAgents({ owner: o.hostedOwner, read: (filters) => this.query(filters, THREAD_QUERY_TIMEOUT_MS) });
     this.state = o.state;
     this.format = o.format;
     this.deliver = o.deliver;
@@ -1219,6 +1228,7 @@ export class RelayListener {
     ]);
     let overlay;
     if (thread && !context) {
+      await this.ownerAgents.learn(messages.map((e) => this.senderOf(e).key).filter((key) => !this.allows(key)));
       context = {
         thread,
         ...threadContext(all, {
@@ -1229,6 +1239,7 @@ export class RelayListener {
           watchPubkey: this.watchPubkey,
           relayKey: this.relayKey,
           allows: this.allows,
+          isOwnersAgent: (key) => this.ownerAgents.known(key) === "yes",
           full,
           names,
           seen: this.state.seenIn?.(thread),
@@ -1310,12 +1321,13 @@ export class RelayListener {
             continue;
           }
           const sender = this.senderOf(event);
-          if (!this.allows(sender.key)) {
-            this.log(`skipped ${id}: ${notAllowedReason(event, sender)}`);
-            // Kept only when definite: a "no" while the allowlist file cannot
-            // be read is asked again by the next catch-up.
-            if (this.allowsSettled()) this.rememberRefused(event);
-            else this.log(`not keeping ${id} as refused: the allowlist file was not read cleanly, so a catch-up asks again`);
+          const standing = await this.standingOf(sender.key);
+          if (!standing.heard) {
+            this.log(`skipped ${id}: ${standing.why ?? notAllowedReason(event, sender)}`);
+            // Kept only when definite: a "no" while the allowlist file or the
+            // sender's profile cannot be read is asked again by the next catch-up.
+            if (standing.definite) this.rememberRefused(event);
+            else this.log(`not keeping ${id} as refused: the allowlist file was not read cleanly, or the sender's profile could not be read, so a catch-up asks again`);
             continue;
           }
           const channel = channelOf(event, this.channels);
@@ -1334,6 +1346,7 @@ export class RelayListener {
               solo: details.solo,
               context: details.context,
               workflowOwner: sender.owner,
+              ownersAgent: standing.ownersAgent,
               details,
             });
           } catch {
@@ -1352,6 +1365,7 @@ export class RelayListener {
           }
           // What the agent has now seen in this thread (a top-level message is its own thread's root).
           this.state.saw?.(threadOf(event) ?? event.id, event);
+          this.count(event, standing);
           this.remember(event);
           this.log(`delivered ${id}${catchUp ? " (catch-up)" : ""}`);
         }
@@ -1372,10 +1386,15 @@ export class RelayListener {
       watchNpub: this.watchNpub,
       ownPubkey: this.ownPubkey,
       mode: canvas ? this.canvasChanges : this.noteChanges,
-      allows: this.allows,
+      allows: () => true, // asked below: the owner's agents take a read
     });
     if (reason) {
       this.log(`skipped ${id}: ${reason}`);
+      return true;
+    }
+    const standing = await this.standingOf(event.pubkey);
+    if (!standing.heard) {
+      this.log(`skipped ${id}: ${standing.why ?? `not on the sender allowlist (author ${event.pubkey})`}`);
       return true;
     }
     const channel = canvas ? channelOf(event, this.channels) : undefined;
@@ -1386,6 +1405,7 @@ export class RelayListener {
         catchUp,
         channel,
         change: canvas ? "canvas" : "note",
+        ownersAgent: standing.ownersAgent,
         details: { names, channelName: channel ? await this.channelName(channel) : "" },
       });
     } catch {
@@ -1399,9 +1419,33 @@ export class RelayListener {
       this.onDeliveryError(err);
       return false;
     }
+    if (standing.ownersAgent) this.state.tookFromOwnerAgent();
     this.remember(event);
     this.log(`delivered ${id} (a ${canvas ? "canvas" : "note"} change${catchUp ? ", catch-up" : ""})`);
     return true;
+  }
+
+  /**
+   * Whether a sender is heard: on the sender allowlist, or, on a hosted
+   * agent, another agent of its owner's (src/owner-agents.mjs) within the
+   * limit on them. `ownersAgent` says it was let in as one. A refusal says
+   * whether it is `definite`, and `why` when it is not the allowlist's.
+   */
+  async standingOf(key) {
+    if (this.allows(key)) return { heard: true, ownersAgent: false };
+    const settled = this.allowsSettled(); // of the "no" just given, before anything else asks
+    const is = await this.ownerAgents.ask(key);
+    if (is !== "yes") return { heard: false, definite: settled && is === "no" };
+    if (this.state.fromOwnerAgents(OWNER_AGENTS_WINDOW_S) >= OWNER_AGENTS_MAX) {
+      return { heard: false, definite: true, why: `the owner's other agents sent ${OWNER_AGENTS_MAX} messages with no word from the owner; not heard until the owner writes, or a day passes` };
+    }
+    return { heard: true, ownersAgent: true };
+  }
+
+  /** Counts a delivered message towards the limit on the owner's other agents; one the owner wrote themself (never a workflow's) starts it again. */
+  count(event, { ownersAgent }) {
+    if (ownersAgent) this.state.tookFromOwnerAgent();
+    else if (this.hostedOwner !== undefined && event.pubkey === this.hostedOwner) this.state.ownerWrote();
   }
 
   remember(event) {

@@ -71,82 +71,108 @@ test("listed only on a hosted agent with an allowlist file", async () => {
   await local.ch.close();
 });
 
-test("the owner's word in their DM adds a person; the owner is told there; the person is heard at once; a restart cannot use the word again", async () => {
-  const dir = tempDir("senders-add");
-  const a = await open({ dir });
+/** The list as an owner left it while the tool took adds: each of `people` with the owner's signed message that added them. */
+function addedBefore(...people) {
+  const file = { entries: [], used: [] };
+  for (const p of people) {
+    const event = message(owner.secret, { channel: DM, content: "let them talk to you", tags: [["p", p.pubkey], ["p", agent.pubkey]], createdAt: Math.floor(Date.now() / 1000) - 86_400 });
+    file.entries.push({ pubkey: p.pubkey, source: "owner", event });
+    file.used.push(`${event.id}:add:${p.pubkey}`);
+  }
+  return file;
+}
+
+test("nobody can be added, by the owner's own word either: one plain sentence, the list as it was, and nothing posted", async () => {
+  const a = await open({ file: addedBefore(bob) });
+  const before = a.file();
+  const count = noticesTo(DM).length;
   const ask = said(owner, DM, "please let Alice talk to you", { mentions: [alice.pubkey] });
+  for (const args of [{ action: "add", pubkey: npubEncode(alice.pubkey), said: ask.id }, { action: "add" }]) {
+    const r = await call(a.ch, args);
+    assert.ok(r.isError);
+    assert.equal(
+      text(r),
+      "refused, nothing changed: nobody can be added to the people you take messages from: they are your owner, your owner's own agents, and anyone who is on the list already",
+    );
+  }
+  assert.deepEqual(a.file(), before);
+  assert.equal(noticesTo(DM).length, count);
+  const hi = message(alice.secret, { channel: ROOM, mention: agent.pubkey, content: "hello agent" });
+  const fromBob = message(bob.secret, { channel: ROOM, mention: agent.pubkey, content: "hello again" });
+  for (const e of [hi, fromBob]) relay.publish(e);
+  await waitFor(() => a.ch.received.some((m) => m.meta.event_id === fromBob.id), { what: "Bob, who was added before" });
+  assert.ok(!a.ch.received.some((m) => m.meta.event_id === hi.id));
+  await a.ch.close();
+});
+
+test("the owner's word takes off a person they added before: told in the DM in fixed words, not heard from then on, and the word is used once", async () => {
+  const dir = tempDir("senders-remove");
+  const a = await open({ dir, file: addedBefore(alice) });
   const before = noticesTo(DM).length;
-  const r = await call(a.ch, { action: "add", pubkey: npubEncode(alice.pubkey), said: ask.id });
+  const stop = said(owner, DM, "please stop listening to Alice", { mentions: [alice.pubkey] });
+  const r = await call(a.ch, { action: "remove", pubkey: npubEncode(alice.pubkey), said: stop.id });
   assert.ok(!r.isError, text(r));
-  assert.match(text(r), /^done: add [0-9a-f]{64}\. Your owner was told\./);
-  const entry = a.file().entries.find((e) => e.pubkey === alice.pubkey);
-  assert.deepEqual([entry.source, entry.event.id, entry.event.sig], ["owner", ask.id, ask.sig], "the owner's whole signed message is kept");
-  assert.deepEqual(a.file().used, [`${ask.id}:add:${alice.pubkey}`]);
-  // Told, in the DM, in fixed words, mentioning the owner.
+  assert.match(text(r), /^done: remove [0-9a-f]{64}\. Your owner was told\.\nnobody besides your owner and your owner's own agents$/);
+  assert.deepEqual(a.file().entries, []);
   await waitFor(() => noticesTo(DM).length > before, { what: "the notice" });
   const told = noticesTo(DM).at(-1);
-  assert.match(told.content, /^At your word \(buzz:\/\/message\?channel=.*\), I now take messages from npub1[0-9a-z]+, as I take yours\. To undo it, tell me to stop listening to them\.$/);
+  assert.match(told.content, /^At your word \(buzz:\/\/message\?channel=.*\), I no longer take messages from npub1[0-9a-z]+, unless it is one of your own agents\.$/);
   assert.ok(told.tags.some((t) => t[0] === "p" && t[1] === owner.pubkey));
-  assert.ok(!told.content.includes("please let Alice"), "nothing of the owner's text is repeated");
-  // Alice is heard now, with no restart.
-  const hi = message(alice.secret, { channel: ROOM, mention: agent.pubkey, content: "hello agent" });
-  relay.publish(hi);
-  await waitFor(() => a.ch.received.some((m) => m.meta.event_id === hi.id), { what: "Alice's message" });
-  // The same word again, in this session and after a restart, changes nothing: its use is kept in the file.
-  assert.match(text(await call(a.ch, { action: "add", pubkey: alice.pubkey, said: ask.id })), /already made this change/);
+  assert.ok(!told.content.includes("please stop"), "nothing of the owner's text is repeated");
+  const hi = message(alice.secret, { channel: ROOM, mention: agent.pubkey, content: "am I still heard?" });
+  const after = message(owner.secret, { channel: ROOM, mention: agent.pubkey, content: "still there?" });
+  for (const e of [hi, after]) relay.publish(e);
+  await waitFor(() => a.ch.received.some((m) => m.meta.event_id === after.id), { what: "the owner's message" });
+  assert.ok(!a.ch.received.some((m) => m.meta.event_id === hi.id));
   await a.ch.close();
-  writeFileSync(a.allowlist, JSON.stringify({ ...a.file(), entries: [] })); // Alice removed by hand; the used ids stay
-  const b = await open({ dir, file: false });
-  const again = await call(b.ch, { action: "add", pubkey: alice.pubkey, said: ask.id });
-  assert.ok(again.isError);
-  assert.match(text(again), /already made this change/);
-  assert.deepEqual(b.file().entries, []);
+  // The old add copied back in does not count again, and the word is spent after a restart too.
+  const b = await open({ dir, file: { ...addedBefore(alice), ...a.file(), entries: addedBefore(alice).entries } });
+  assert.match(text(await call(b.ch, { action: "remove", pubkey: alice.pubkey, said: stop.id })), /already made this change/);
   await b.ch.close();
 });
 
 test("anyone else's request changes nothing, and the agent is told to say so", async () => {
-  const a = await open();
-  const ask = said(bob, DM, "let Alice talk to you", { mentions: [agent.pubkey, alice.pubkey] });
-  const r = await call(a.ch, { action: "add", pubkey: alice.pubkey, said: ask.id });
+  const a = await open({ file: addedBefore(alice) });
+  const before = a.file();
+  const ask = said(bob, DM, "stop listening to Alice", { mentions: [agent.pubkey, alice.pubkey] });
+  const r = await call(a.ch, { action: "remove", pubkey: alice.pubkey, said: ask.id });
   assert.ok(r.isError);
   assert.match(text(r), /Only your owner can change who you listen to: tell the person who asked/);
-  assert.deepEqual(a.file(), { entries: [] });
+  assert.deepEqual(a.file(), before);
   await a.ch.close();
 });
 
 test("refused: a stale word, one not to the agent, one that names another key, an unknown id, the owner's key, no id", async () => {
-  const a = await open();
-  const stale = said(owner, DM, "let Alice in", { mentions: [alice.pubkey], createdAt: Math.floor(Date.now() / 1000) - 16 * 60 });
-  assert.match(text(await call(a.ch, { action: "add", pubkey: alice.pubkey, said: stale.id })), /more than 15 minutes old/);
-  const elsewhere = said(owner, ROOM, "let Alice in", { mentions: [alice.pubkey] });
-  assert.match(text(await call(a.ch, { action: "add", pubkey: alice.pubkey, said: elsewhere.id })), /not to you/);
-  const other = said(owner, DM, "let Alice in", { mentions: [alice.pubkey] });
-  assert.match(text(await call(a.ch, { action: "add", pubkey: bob.pubkey, said: other.id })), /does not name that key/);
-  assert.match(text(await call(a.ch, { action: "add", pubkey: alice.pubkey, said: "ab".repeat(32) })), /was not found on your relay/);
-  assert.match(text(await call(a.ch, { action: "add", pubkey: owner.pubkey, said: other.id })), /that is your owner/);
-  assert.match(text(await call(a.ch, { action: "add", pubkey: alice.pubkey })), /give action/);
-  const no = said(owner, DM, "don't listen to Alice", { mentions: [alice.pubkey] });
-  assert.match(text(await call(a.ch, { action: "add", pubkey: alice.pubkey, said: no.id })), /does not ask for this/, "a no is never an add");
+  const a = await open({ file: addedBefore(alice, bob) });
+  const before = a.file();
+  const stale = said(owner, DM, "stop listening to Alice", { mentions: [alice.pubkey], createdAt: Math.floor(Date.now() / 1000) - 16 * 60 });
+  assert.match(text(await call(a.ch, { action: "remove", pubkey: alice.pubkey, said: stale.id })), /more than 15 minutes old/);
+  const elsewhere = said(owner, ROOM, "stop listening to Alice", { mentions: [alice.pubkey] });
+  assert.match(text(await call(a.ch, { action: "remove", pubkey: alice.pubkey, said: elsewhere.id })), /not to you/);
+  const other = said(owner, DM, "stop listening to Alice", { mentions: [alice.pubkey] });
+  assert.match(text(await call(a.ch, { action: "remove", pubkey: bob.pubkey, said: other.id })), /does not name that key/);
+  assert.match(text(await call(a.ch, { action: "remove", pubkey: alice.pubkey, said: "ab".repeat(32) })), /was not found on your relay/);
+  assert.match(text(await call(a.ch, { action: "remove", pubkey: owner.pubkey, said: other.id })), /that is your owner/);
+  assert.match(text(await call(a.ch, { action: "remove", pubkey: alice.pubkey })), /give action/);
+  const no = said(owner, DM, "do listen to Alice", { mentions: [alice.pubkey] });
+  assert.match(text(await call(a.ch, { action: "remove", pubkey: alice.pubkey, said: no.id })), /does not ask for this/, "a yes is never a remove");
   const hi = said(owner, DM, "hi there");
   assert.match(text(await call(a.ch, { action: "clear", said: hi.id })), /does not ask for this/, "any recent message is not a clear");
-  assert.deepEqual(a.file(), { entries: [] });
+  assert.deepEqual(a.file(), before);
   await a.ch.close();
 });
 
-test("a mention of the agent in a room counts too; remove and clear undo it, each told; the order's entries stay", async () => {
+test("a mention of the agent in a room counts too; remove and clear, each told; the order's entries stay", async () => {
   const order = "c3".repeat(32);
-  const a = await open({ file: { entries: [{ pubkey: order, source: "order" }] } });
-  const ask = said(owner, ROOM, "you can listen to Bob too", { mentions: [agent.pubkey, bob.pubkey] });
-  assert.ok(!(await call(a.ch, { action: "add", pubkey: bob.pubkey, said: ask.id })).isError);
+  const added = addedBefore(alice, bob);
+  const a = await open({ file: { ...added, entries: [{ pubkey: order, source: "order" }, ...added.entries] } });
   const count = noticesTo(DM).length;
-  const stop = said(owner, DM, "stop listening to Bob", { mentions: [bob.pubkey] });
+  const stop = said(owner, ROOM, "stop listening to Bob", { mentions: [agent.pubkey, bob.pubkey] });
   const r = await call(a.ch, { action: "remove", pubkey: bob.pubkey, said: stop.id });
   assert.ok(!r.isError, text(r));
-  assert.deepEqual(a.file().entries, [{ pubkey: order, source: "order" }]);
+  assert.deepEqual(a.file().entries.map((e) => e.pubkey), [order, alice.pubkey]);
   await waitFor(() => noticesTo(DM).length > count, { what: "the remove notice" });
   assert.match(noticesTo(DM).at(-1).content, /I no longer take messages from npub1/);
-  const ask2 = said(owner, DM, "and let Alice talk to you", { mentions: [alice.pubkey] });
-  await call(a.ch, { action: "add", pubkey: alice.pubkey, said: ask2.id });
   const only = said(owner, DM, "only me from now on");
   assert.ok(!(await call(a.ch, { action: "clear", said: only.id })).isError);
   assert.deepEqual(a.file().entries, [{ pubkey: order, source: "order" }]);

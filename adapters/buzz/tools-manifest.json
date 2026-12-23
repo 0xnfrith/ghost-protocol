@@ -13,9 +13,9 @@
           "skill": {
             "name": "senders",
             "file": "adapters/buzz/skills/senders.md",
-            "description": "List or change who you listen to besides your owner (add, remove or clear), only on your owner's own recent message asking for it. Use it when your owner asks you to start or stop listening to someone.",
-            "human": "Shows who this agent takes messages from besides its owner, and changes that list only when the owner asks for it in a message.",
-            "human_stamp": "2e87d17c2384dffd"
+            "description": "List who you listen to besides your owner and their own agents, or take someone off (remove or clear), only on your owner's own recent message asking for it. Nobody can be added. Use it when your owner asks who can talk to you, or to start or stop listening to someone.",
+            "human": "Shows who this agent takes messages from besides its owner and the owner's own agents, and takes people off that list only when the owner asks for it in a message. Nobody can be added.",
+            "human_stamp": "a081ad580ad2b5e0"
           },
           "params": [
             {
@@ -26,12 +26,12 @@
             {
               "name": "pubkey",
               "note": "optional, string",
-              "description": "add and remove: the person's public key (64 hex or npub1), as your owner's message names it."
+              "description": "remove: the person's public key (64 hex or npub1), as your owner's message names it."
             },
             {
               "name": "said",
               "note": "optional, string",
-              "description": "add, remove and clear: the event id (64 hex) of your owner's message that asks for it."
+              "description": "remove and clear: the event id (64 hex) of your owner's message that asks for it."
             }
           ],
           "evals": []

@@ -1,7 +1,9 @@
 // The channel's durable state: a cursor, the ids it has already delivered,
 // apart from them the ids the sender allowlist refused, and for each thread
 // the last message the agent was shown there (its id and time), from which
-// the next delivery in that thread counts what the agent has not seen.
+// the next delivery in that thread counts what the agent has not seen. And
+// the times of the messages it took from its owner's other agents since the
+// owner last wrote (src/owner-agents.mjs).
 //
 // The file holds event ids, timestamps and, for a refused event, the public
 // key the allowlist refused (its author's, or its workflow's owner's): never
@@ -14,6 +16,8 @@ import { join } from "node:path";
 const MAX_SEEN = 5000;
 /** The most threads whose last seen message is kept; the ones seen longest ago go first. */
 export const MAX_THREADS = 1000;
+/** The most times of the owner's agents' messages kept: more than any limit on them needs. */
+const MAX_AGENT_TIMES = 100;
 /** The most refused ids kept in all, and for any one author. */
 export const MAX_REFUSED = 1000;
 export const MAX_REFUSED_PER_AUTHOR = 20;
@@ -49,6 +53,7 @@ export class State {
     this.seen = new Map(); // id -> created_at
     this.refused = new Map(); // id -> [created_at, refused key], never a delivered id
     this.threads = new Map(); // thread root id -> [created_at, id] of the last message the agent was shown there
+    this.agentTimes = []; // when each message of the owner's other agents was taken, since the owner last wrote
   }
 
   load() {
@@ -82,6 +87,7 @@ export class State {
         }
         this.pruneThreads();
       }
+      if (Array.isArray(data.agentTimes)) this.agentTimes = data.agentTimes.filter(Number.isInteger).slice(-MAX_AGENT_TIMES);
     }
     if (!this.cursor) {
       // First start: begin at now and replay nothing older. Persist the
@@ -167,6 +173,22 @@ export class State {
     this.pruneThreads();
   }
 
+  /** How many messages of the owner's other agents were taken in the last `windowS` seconds, since the owner last wrote. */
+  fromOwnerAgents(windowS) {
+    const floor = this.now() - windowS;
+    return this.agentTimes.filter((at) => at > floor).length;
+  }
+
+  /** Notes one more of them, taken now. The next record() or save() writes it. */
+  tookFromOwnerAgent() {
+    this.agentTimes = [...this.agentTimes, this.now()].slice(-MAX_AGENT_TIMES);
+  }
+
+  /** The owner wrote: the count starts again. The next record() or save() writes it. */
+  ownerWrote() {
+    this.agentTimes = [];
+  }
+
   /** At most MAX_THREADS threads, the ones seen longest ago going first. */
   pruneThreads() {
     if (this.threads.size <= MAX_THREADS) return;
@@ -233,7 +255,7 @@ export class State {
     const tmp = `${this.file}.${process.pid}.tmp`;
     const refused = [...this.refused].map(([id, [at, author]]) => [id, at, author]);
     const threads = [...this.threads].map(([id, [at, last]]) => [id, at, last]);
-    const body = JSON.stringify({ version: 1, cursor: this.cursor, seen: [...this.seen], refused, threads });
+    const body = JSON.stringify({ version: 1, cursor: this.cursor, seen: [...this.seen], refused, threads, agentTimes: this.agentTimes });
     writeFileSync(tmp, body, { mode: 0o600 });
     chmodSync(tmp, 0o600);
     renameSync(tmp, this.file);

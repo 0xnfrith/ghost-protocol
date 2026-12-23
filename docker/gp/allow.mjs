@@ -1,9 +1,9 @@
 // gp allow: the senders besides the owner, in one file that the adapter reads again when it changes (BUZZ_ALLOWLIST_FILE, adapters/buzz/src/allowlist.mjs).
 //   gp allow list | add <key, hex or npub1> | remove <key>
 // The owner is not in the file: it is cfg.owner, always allowed, trusted and the operator, and nothing here adds, removes or changes it. A hosted agent's other senders are `order`
-// entries that each pull rewrites, so removing one by hand is refused, and `owner` entries, which the owner added by their own word through the agent's `senders` tool
-// (adapters/buzz/src/senders.mjs) with their signed message beside each, and which nothing here rewrites; the ones added by hand are `local`. On a hosted agent the adapter
-// counts only `order` and proven `owner` entries, so `gp allow add` is refused there (the owner asks the agent instead). The file's other fields (`used`: the owner's messages
+// entries that each pull rewrites, so removing one by hand is refused, and `owner` entries, which the owner added by their own word through the agent's `senders` tool while it took adds
+// (adapters/buzz/src/senders.mjs; it takes none now, and what is there stays) with their signed message beside each, and which nothing here rewrites; the ones added by hand are `local`. On a hosted agent the adapter
+// counts only `order` and proven `owner` entries, so `gp allow add` is refused there. The file's other fields (`used`: the owner's messages
 // already used) are kept as they are. The file is replaced in one step, as the adapter asks.
 import { existsSync } from "node:fs";
 import { GpError } from "./out.mjs";
@@ -60,7 +60,7 @@ export async function allow(argv, out) {
   if (pubkey === owner) throw new GpError("owner-fixed", "that is the owner: the owner is always allowed, is not in this list, and nothing here changes it");
   const found = entries.find((e) => e.pubkey === pubkey);
   if (sub === "add") {
-    if (hostedBox()) throw new GpError("hosted-owner-only", "on a hosted agent only the order service's senders and the ones its owner adds by their own word count: the owner asks the agent (its senders tool)");
+    if (hostedBox()) throw new GpError("hosted-owner-only", "on a hosted agent nobody can be added: it takes messages from its owner, the owner's own agents, and whoever is on the list already");
     if (found) out.kv("ALLOW", "already");
     else if (entries.length >= MAX_ENTRIES) throw new GpError("too-many", `the list holds ${MAX_ENTRIES} senders at most`);
     else (write([...entries, { pubkey, source: "local" }]), out.kv("ALLOW", "added"));

@@ -45,7 +45,7 @@ import { Activity, activitySettings } from "./activity.mjs";
 import { acquireLock } from "./lock.mjs";
 import { createLog } from "./log.mjs";
 import { channelInfo, directPartners, KIND_GROUP_METADATA } from "./rooms.mjs";
-import { ACTIONS, applyChange, keyArg, listText as sendersListText, notice, readDoc, REFUSALS, saidRefusal, writeDoc } from "./senders.mjs";
+import { ACTIONS, ADDING_ON, applyChange, keyArg, listText as sendersListText, notice, readDoc, REFUSALS, saidRefusal, writeDoc } from "./senders.mjs";
 import { RelayListener } from "./relay.mjs";
 import { join } from "node:path";
 import { parseAdvice } from "./session.mjs";
@@ -342,6 +342,7 @@ async function sendersTool(args) {
   if (config.hostedOwner === undefined) return refuse("no-owner");
   const action = ACTIONS.includes(a.action) ? a.action : undefined;
   if (!action) return refuse("usage");
+  if (action === "add" && !ADDING_ON) return refuse("adding-off");
   let doc;
   try {
     doc = readDoc(config.allowlistFile);

@@ -1,26 +1,13 @@
 // NIP-OA owner attestations: the `auth` tag an owner key signs for one agent
-// key. The owner signs SHA256("nostr:agent-auth:" + <agent pubkey hex> + ":" +
-// <conditions>) with BIP-340 Schnorr; the tag is
-//   ["auth", <owner pubkey hex>, <conditions>, <signature hex>].
-// Conditions are empty, or clauses kind=<n>, created_at<<t> and created_at><t>
-// joined by &, with no spaces and no leading zeros.
-import { createHash } from "node:crypto";
+// key. What the tag is, and its check, are the adapter's (src/attestation.mjs),
+// passed on here; the signing is here alone.
 import { schnorr } from "@noble/curves/secp256k1.js";
+import { adapter } from "./paths.mjs";
+
+export const { conditionsOk, digest, verifyAuthTag } = await import(adapter("src/attestation.mjs"));
 
 const HEX64 = /^[0-9a-f]{64}$/;
-const HEX128 = /^[0-9a-f]{128}$/;
-const CLAUSE = /^(kind=(0|[1-9][0-9]*)|created_at[<>](0|[1-9][0-9]*))$/;
-
 const hex = (b) => Buffer.from(b).toString("hex");
-const unhex = (h) => Uint8Array.from(Buffer.from(h, "hex"));
-
-export function conditionsOk(c) {
-  return c === "" || (typeof c === "string" && c.split("&").every((x) => CLAUSE.test(x)));
-}
-
-export function digest(agentPubkey, conditions) {
-  return createHash("sha256").update(`nostr:agent-auth:${agentPubkey}:${conditions}`).digest();
-}
 
 /** The tag for agentPubkey, signed with ownerSecret (Uint8Array, 32 bytes). */
 export function signAuthTag(ownerSecret, agentPubkey, conditions = "") {
@@ -32,19 +19,6 @@ export function signAuthTag(ownerSecret, agentPubkey, conditions = "") {
   const tag = ["auth", owner, conditions, sig];
   if (!verifyAuthTag(tag, agentPubkey)) throw new Error("the signature did not verify");
   return tag;
-}
-
-/** Whether tag is a well-formed NIP-OA tag whose signature holds for agentPubkey. */
-export function verifyAuthTag(tag, agentPubkey) {
-  if (!Array.isArray(tag) || tag.length !== 4 || tag[0] !== "auth") return false;
-  const [, owner, conditions, sig] = tag;
-  if (![owner, conditions, sig].every((x) => typeof x === "string")) return false;
-  if (!HEX64.test(owner) || !HEX128.test(sig) || !conditionsOk(conditions) || owner === agentPubkey) return false;
-  try {
-    return schnorr.verify(unhex(sig), digest(agentPubkey, conditions), unhex(owner));
-  } catch {
-    return false;
-  }
 }
 
 // The test vector of NIP-OA.md (block/buzz, docs/nips/NIP-OA.md). Each value is

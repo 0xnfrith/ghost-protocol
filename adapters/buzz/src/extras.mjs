@@ -194,12 +194,8 @@ export function mentionsOf(event, except = []) {
   return keys;
 }
 
-/**
- * Display names from kind 0 profiles: Map(key -> name), the newest correctly signed profile of each key
- * deciding, its `display_name`, else its `name`. A name is what that person calls themselves: it proves
- * nothing about who they are.
- */
-export function profileNames(events) {
+/** The newest correctly signed kind 0 profile of each key among `events`: Map(key -> event). */
+export function latestProfiles(events) {
   const latest = new Map();
   for (const e of events) {
     if (!wellFormed(e) || e.kind !== KIND_PROFILE) continue;
@@ -207,8 +203,17 @@ export function profileNames(events) {
     if (seen && !newer(seen, e)) continue;
     if (signed(e)) latest.set(e.pubkey, e);
   }
+  return latest;
+}
+
+/**
+ * Display names from kind 0 profiles: Map(key -> name), the newest correctly signed profile of each key
+ * deciding, its `display_name`, else its `name`. A name is what that person calls themselves: it proves
+ * nothing about who they are.
+ */
+export function profileNames(events) {
   const names = new Map();
-  for (const [key, e] of latest) {
+  for (const [key, e] of latestProfiles(events)) {
     let profile;
     try {
       profile = JSON.parse(e.content);

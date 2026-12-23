@@ -38,7 +38,8 @@ const EXCEPTIONS = {
   "docker/gp/brand.mjs": { names: ["the key in the environment", "the key itself"], why: "it starts Block's Buzz tools, which take only the key" },
   "docker/gp/signer.mjs": { names: ["the key itself"], why: "the image's door to the signer: it passes its functions on" },
   "docker/gp/attest.mjs": { names: ["a key's text"], why: "the owner's key, given by the owner to sign the agent's attestation; never the agent's" },
-  "docker/gp/nipoa.mjs": { names: ["signing with a key"], why: "the same: the owner's signature under an attestation, and its check" },
+  "docker/gp/nipoa.mjs": { names: ["signing with a key"], why: "the same: the owner's signature under an attestation" },
+  "adapters/buzz/src/attestation.mjs": { names: ["signing with a key"], why: "it only checks a signature: the owner's, under an attestation" },
 };
 
 /** The code of a file: its comments are left out (a line's from `//` on, unless it is an address's). */

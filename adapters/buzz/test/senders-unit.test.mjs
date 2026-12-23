@@ -120,8 +120,8 @@ test("keyArg: hex or npub1; the owner's key and the agent's own are refused", ()
 test("notice: fixed words with the key as an npub and the owner's own message; nothing of the message's text", () => {
   const n = notice({ action: "add", pubkey: alice.pubkey, link: "LINK" });
   assert.equal(n, `At your word (LINK), I now take messages from ${npubEncode(alice.pubkey)}, as I take yours. To undo it, tell me to stop listening to them.`);
-  assert.match(notice({ action: "remove", pubkey: alice.pubkey, link: "L" }), /^At your word \(L\), I no longer take messages from npub1/);
-  assert.match(notice({ action: "clear", link: "L" }), /from you alone now/);
+  assert.match(notice({ action: "remove", pubkey: alice.pubkey, link: "L" }), /^At your word \(L\), I no longer take messages from npub1[0-9a-z]+, unless it is one of your own agents\.$/);
+  assert.match(notice({ action: "clear", link: "L" }), /from you and your own agents alone now/);
 });
 
 test("the file: written in one step, 0644, keeping its other fields and the last 500 uses; a missing one reads as empty", () => {
