@@ -19,17 +19,22 @@
 //      root, to put the key back where that version reads it. The keeper does
 //      that only for the owner's own way back to the version that ran before;
 //      refused, nothing is swapped (gp update failed);
-//   3. swaps: stops and removes the agent's container and runs the same one
-//      again (same name, volumes, restart policy and settings) on the new tag;
-//   4. checks it: within 2 minutes, `gp status --json` in the new container
-//      answers with the new version and no error. If not, it is the way back:
-//      the container again on the tag it had, then `gp update failed`;
-//   5. after a good swap it moves itself onto the new tag too (a short-lived
+//   3. reads what is mounted at /data and the agent's public key. If it cannot
+//      tell either, it swaps nothing (gp update failed says why);
+//   4. swaps: stops and removes the agent's container and runs the same one
+//      again (same name, restart policy and settings, and the very volumes it
+//      has, a nameless one too) on the new tag;
+//   5. checks it: within 2 minutes, `gp status --json` in the new container
+//      answers with the new version, the same public key and no error. If not,
+//      it is the way back: the container again on the tag it had, with the same
+//      volumes and the same check, then `gp update failed`;
+//   6. after a good swap it moves itself onto the new tag too (a short-lived
 //      container from the new image replaces this one under the same name),
 //      so the helper always runs the agent's tag.
 // A missing or stopped agent container is waited for; the helper stays up.
 // It logs to stderr (docker logs), never a key or a token.
 import { hostname } from "node:os";
+import { posix } from "node:path";
 import { GpError } from "./out.mjs";
 import { docker as makeDocker } from "./dockerapi.mjs";
 
@@ -78,6 +83,7 @@ export function recreateConfig(c, ref, oldImage) {
     Labels: labels,
     HostConfig: {
       Binds: h.Binds || [],
+      ...(h.Mounts?.length ? { Mounts: h.Mounts } : {}),
       RestartPolicy: h.RestartPolicy || { Name: "no" },
       NetworkMode: h.NetworkMode || "default",
       ...(h.PortBindings && Object.keys(h.PortBindings).length ? { PortBindings: h.PortBindings } : {}),
@@ -88,6 +94,42 @@ export function recreateConfig(c, ref, oldImage) {
   if (JSON.stringify(c.Config.Entrypoint) !== JSON.stringify(imgCfg.Entrypoint)) cfg.Entrypoint = c.Config.Entrypoint;
   if (c.Config.User && c.Config.User !== imgCfg.User) cfg.User = c.Config.User;
   return cfg;
+}
+
+const at = (path) => posix.normalize(String(path)).replace(/(.)\/$/, "$1");
+/** Where a -v line (<source>:<target>[:<options>]) mounts; the source may hold a colon (C:/x). */
+const bindTarget = (bind) => at(bind.match(/^.+:(\/[^:]*)(?::[^:/]*)?$/)?.[1] ?? "");
+
+/** Whether the container's own mounts say what is at /data, in a form that can be attached again: one volume with its name, or one folder. */
+export function dataKnown(c) {
+  const there = (c.Mounts || []).filter((m) => at(m.Destination) === "/data");
+  return there.length === 1 && Boolean((there[0].Type === "volume" && there[0].Name) || (there[0].Type === "bind" && there[0].Source));
+}
+
+/**
+ * The HostConfig fields that attach to a new container what the agent's container c has. What was given with -v, --mount or
+ * --tmpfs stays as it was given. The rest is read from the container's mounts and attached by name: a nameless volume, which
+ * Docker made for the image's VOLUME, for -v /path or for a --mount with no source, and what --volumes-from brought. Without
+ * that, Docker makes a new, empty one.
+ */
+export function sameMounts(c) {
+  const h = c.HostConfig || {};
+  const real = c.Mounts || [];
+  const given = (h.Mounts || []).map((m) => {
+    if (m.Type !== "volume" || m.Source) return m;
+    const name = real.find((x) => x.Type === "volume" && at(x.Destination) === at(m.Target))?.Name;
+    return name ? { ...m, Source: name } : m;
+  });
+  const have = new Set([...(h.Binds || []).map(bindTarget), ...given.map((m) => at(m.Target)), ...Object.keys(h.Tmpfs || {}).map(at)]);
+  const rest = real
+    .filter((m) => !have.has(at(m.Destination)) && ((m.Type === "volume" && m.Name) || (m.Type === "bind" && m.Source)))
+    .map((m) => ({ Type: m.Type, Source: m.Type === "volume" ? m.Name : m.Source, Target: m.Destination, ReadOnly: m.RW === false }));
+  const mounts = [...given, ...rest];
+  return {
+    Binds: h.Binds || [],
+    ...(mounts.length ? { Mounts: mounts } : {}),
+    ...(h.Tmpfs && Object.keys(h.Tmpfs).length ? { Tmpfs: h.Tmpfs } : {}),
+  };
 }
 
 export class Helper {
@@ -160,6 +202,14 @@ export class Helper {
     const b = await this.gp(["update", "begin"]);
     if (b.UPDATE !== "begun") return "busy";
     this.pulled = null;
+    const key = dataKnown(c) ? await this.agentKey() : null;
+    if (!key) {
+      const reason = dataKnown(c) ? "the agent's public key could not be read, so the new version could not be checked for the same agent" : "it cannot be told which volume or folder holds the agent's data (/data)";
+      this.log(`not going to ${to}: ${reason}`);
+      await this.gp(["update", "failed", "--reason", reason]);
+      await this.noSwap();
+      return "failed";
+    }
     const why = await this.keyFor(newRef, to);
     if (why) {
       this.log(`not going to ${to}: ${why}`);
@@ -168,7 +218,7 @@ export class Helper {
     }
     this.log(`${p.UPDATE_REQUEST === "rollback" ? "going back" : "updating"}: ${this.target} from ${from} to ${to}`);
     const oldImage = await this.d.imageInspect(c.Image).catch(() => null);
-    const there = await this.swap(c, oldImage, newRef, to).catch(async (e) => {
+    const there = await this.swap(c, oldImage, newRef, to, key).catch(async (e) => {
       await this.noSwap();
       throw e;
     });
@@ -178,7 +228,7 @@ export class Helper {
       return "updated";
     }
     this.log(`${to} did not pass its check; back to ${oldRef}`);
-    if (await this.swap(c, oldImage, oldRef, from)) {
+    if (await this.swap(c, oldImage, oldRef, from, key)) {
       await this.gp(["update", "failed", "--reason", `${to} did not start`]).catch(() => {});
       return "reverted";
     }
@@ -186,23 +236,47 @@ export class Helper {
     return "failed";
   }
 
-  /** Runs the container again on ref; true when gp status in it answers with version and no error in time. */
-  async swap(c, oldImage, ref, version) {
+  /** gp status --json in the agent's container, or null while it does not answer. */
+  async status() {
+    try {
+      return JSON.parse((await this.d.exec(this.target, ["gp", "status", "--json"], NO_KEY)).stdout);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The public key of the agent that runs now, or null. A few tries: its key process may be starting again. */
+  async agentKey() {
+    for (let i = 0; i < 5; i++) {
+      if (i) await this.sleep(2000);
+      const key = (await this.status())?.agent_pubkey;
+      if (key) return key;
+    }
+    return null;
+  }
+
+  /** Runs the container again on ref, with the mounts it has; true when gp status in it answers in time with version, the agent's public key and no error. */
+  async swap(c, oldImage, ref, version, key) {
     const name = c.Name.replace(/^\//, "");
     const cfg = recreateConfig(c, ref, oldImage);
+    Object.assign(cfg.HostConfig, sameMounts(c));
     await this.d.stop(name, 30);
     await this.d.remove(name); // never its volumes: a nameless /data may hold this agent's key
-    await this.d.create(name, cfg);
-    await this.d.start(name);
+    try {
+      await this.d.create(name, cfg);
+      await this.d.start(name);
+    } catch (e) {
+      this.log(`${ref} did not start: ${e.message}`);
+      return false; // the old container is gone: only the way back brings the agent back
+    }
     const until = Date.now() + this.checkMs;
     while (Date.now() < until) {
-      try {
-        const r = await this.d.exec(name, ["gp", "status", "--json"], NO_KEY);
-        const s = JSON.parse(r.stdout);
-        if (s.version === version && s.state !== "error") return true;
-      } catch {
-        // not up yet
+      const s = await this.status(); // null: not up yet
+      if (s?.agent_pubkey && s.agent_pubkey !== key) {
+        this.log(`${ref} came up with another agent's key`);
+        return false;
       }
+      if (s?.version === version && s.state !== "error" && s.agent_pubkey === key) return true;
       await this.sleep(2000);
     }
     return false;
@@ -216,7 +290,7 @@ export class Helper {
     const id = await this.d.create("", {
       Image: ref,
       Cmd: ["updater", "--replace", me.Id],
-      HostConfig: { Binds: me.HostConfig?.Binds || [], AutoRemove: true, NetworkMode: me.HostConfig?.NetworkMode || "default" },
+      HostConfig: { Binds: me.HostConfig?.Binds || [], ...(me.HostConfig?.Mounts?.length ? { Mounts: me.HostConfig.Mounts } : {}), AutoRemove: true, NetworkMode: me.HostConfig?.NetworkMode || "default" },
     });
     await this.d.start(id);
     this.log(`the helper moves onto ${ref}`);

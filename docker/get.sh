@@ -245,9 +245,23 @@ case "$updater" in ""|yes|no) ;; *) echo "get.sh: --updater is yes or no" >&2; e
 command -v docker >/dev/null 2>&1 || { echo "get.sh: docker is not installed; install Docker (Docker Desktop on macOS) first" >&2; exit 1; }
 docker version --format '{{.Server.Version}}' >/dev/null 2>&1 || { echo "get.sh: Docker is not running; start it (Docker Desktop on macOS) and try again" >&2; exit 1; }
 
+# gp_other_data <slug>: when a container gp-<slug> is here whose data is not in the volume gp-<slug>-data, says where the data is and
+# what to do, and returns 0. This script would put a new agent, with a new key, in that agent's place.
+gp_other_data() {
+    _at="$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}{{end}}{{end}}' "gp-$1" 2>/dev/null)" || return 1
+    case "$_at" in
+        "volume gp-$1-data") return 1 ;;
+        "volume "?*) _where="in the volume ${_at#volume }"; _do="update it by hand with that volume" ;;
+        "bind "?*) _where="in the folder ${_at#bind }"; _do="update it by hand with that folder" ;;
+        *) _where="in no volume or folder that Docker names"; _do="save what you need from it first" ;;
+    esac
+    echo "get.sh: nothing was changed, because the agent gp-$1 on this machine has its data $_where and not in the volume gp-$1-data, so a new agent with a new key would have taken its place: $_do (the quick start, under Update), or choose another --name for a new agent." >&2
+}
+
 if [ "$edit" = 1 ]; then
     slug="$(docker run --rm "$IMAGE" gp slug "$name" 2>/dev/null | sed -n 's/^GP_SLUG=//p')" || true
     [ -n "$slug" ] || { echo "get.sh: the name was refused" >&2; exit 1; }
+    if gp_other_data "$slug"; then exit 1; fi
     # The agent's container is the one with its data volume at /data.
     vol="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "gp-$slug" 2>/dev/null)" || vol=""
     [ "$vol" = "gp-$slug-data" ] || { echo "get.sh: no agent gp-$slug with its data volume gp-$slug-data on this machine" >&2; exit 1; }
@@ -288,6 +302,7 @@ fi
 [ "${GP_NO_PULL:-}" = 1 ] || docker pull "$IMAGE" >&2
 slug="$(docker run --rm "$IMAGE" gp slug "$name" | sed -n 's/^GP_SLUG=//p')"
 [ -n "$slug" ] || { echo "get.sh: the name was refused" >&2; exit 1; }
+if gp_other_data "$slug"; then exit 1; fi # before init, which makes the volume and a key
 out="$(docker run --rm -v "gp-$slug-data:/data" "$IMAGE" init --name "$name" --relay "$relay" --owner "$owner")" || { printf '%s\n' "$out" >&2; exit 1; }
 if docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "gp-$slug" 2>/dev/null | grep -q '^GP_FOLDERS=' && [ -z "$FOLDER_JSON" ]; then
     echo "get.sh: the folders the agent had before are not shared now: give them again with --folder (or --edit-folders later)" >&2

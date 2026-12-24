@@ -597,6 +597,35 @@ check "get.sh refuses a missing setting" sh -c "! GP_IMAGE='$IMAGE' GP_NO_PULL=1
 for _ in $(seq 1 30); do docker exec "gp-$slug" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
 starts_right "gp-$slug" "get.sh"
 
+# An agent of that name that a person started by hand, with its data in a volume of another name or in a folder of the computer: get.sh
+# and get.ps1 change nothing, and say where the data is.
+other_folder="$(mktemp -d)"
+chmod 0777 "$other_folder"
+# keeps_other <script> <"volume <name>" or "folder <path>"> <command...>: it refuses, and the container and its files are what they were.
+keeps_other() {
+    local n="gp-$other" where="$2" was said rc=0; shift 2
+    was="$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$n") $(kept_files "$n")"
+    said="$("$@" 2>&1 >/dev/null)" || rc=$?
+    [ "$rc" = 1 ] && [ "$(wc -l <<<"$said")" = 1 ] && grep -qF "has its data in the $where and not in the volume $n-data" <<<"$said" \
+        && [ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$n") $(kept_files "$n")" = "$was" ] && volume_is_gone "$n-data"
+}
+volume mine
+for where in "volume $v" "folder $other_folder"; do
+    other="$(tr '[:upper:]' '[:lower:]' <<<"$run_id")-${where%% *}"
+    containers+=("gp-$other"); volumes+=("gp-$other-data")
+    run_in "${where#* }" init --name "$other" --relay ws://127.0.0.1:9 --owner "$owner" >/dev/null 2>&1
+    docker run -d --name "gp-$other" --restart unless-stopped -v "${where#* }:/data" "$IMAGE" >/dev/null
+    for _ in $(seq 1 30); do docker exec "gp-$other" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
+    leave_note "gp-$other"
+    check "get.sh leaves an agent alone whose data is in a ${where%% *} of its own" keeps_other get.sh "$where" env GP_IMAGE="$IMAGE" GP_NO_PULL=1 sh docker/get.sh --name "$other" --relay ws://127.0.0.1:9 --owner "$owner" --updater yes
+    if command -v pwsh >/dev/null 2>&1; then
+        check "get.ps1 leaves an agent alone whose data is in a ${where%% *} of its own" keeps_other get.ps1 "$where" env GP_IMAGE="$IMAGE" GP_NO_PULL=1 GP_GET_NO_TTY=1 pwsh -NoProfile -NonInteractive -File docker/get.ps1 -Name "$other" -Relay ws://127.0.0.1:9 -Owner "$owner" -Updater yes
+    fi
+    docker rm -f "gp-$other" >/dev/null
+done
+# (Its files are root's and node's of the container: a container takes them away.)
+docker run --rm -v "$other_folder:/data" --entrypoint find "$IMAGE" /data -mindepth 1 -delete && rmdir "$other_folder"
+
 # The Buzz Desktop path (This computer): init, then the agent's container with
 # nothing else, as the plugin runs them; the sign-in stands in as a file.
 # (Not $out: the get.sh lines below still read the agent's key from it.)
@@ -797,27 +826,101 @@ check "a version that fails its check: the handoff note says the update failed" 
 check "and the helper went back to 1.0.0" wait_for version '"1.0.0"' 30
 check "after the failed update gp status says update-failed" test "$(status_field state) $(status_field error.code)" = '"error" "update-failed"'
 
-# An agent run by hand with no -v: its /data is a nameless volume, which holds its key and memory. An update replaces the agent's
-# container, and must leave that volume and what is in it.
-n="$run_id-nameless"
-containers+=("$n" "$n.updater")
-docker create --name "$n" --restart unless-stopped "$repo:1.0.0" >/dev/null
-nameless="$(data_volume "$n")"
-volumes+=("$nameless")
-docker run --rm -v "$nameless:/data" "$repo:1.0.0" init --name "Nameless Test" --relay ws://127.0.0.1:9 --owner "$owner" >/dev/null
-docker start "$n" >/dev/null
-docker run -d --name "$n.updater" --restart unless-stopped -v "$test_sock:/var/run/docker.sock" "$repo:1.0.0" updater --target "$n" --poll 2 >/dev/null
-for _ in $(seq 1 30); do docker exec "$n" test -s /data/.gp/updater-seen 2>/dev/null && break; sleep 1; done
-leave_note "$n"
-kept="$(kept_files "$n")"
-docker exec "$n" gp update offer 1.1.0 >/dev/null
-docker exec "$n" gp update request >/dev/null 2>&1 || true
-swapped=0
-for _ in $(seq 1 90); do [ "$(docker inspect -f '{{.Config.Image}}' "$n" 2>/dev/null)" = "$repo:1.1.0" ] && swapped=1 && break; sleep 1; done
-check "an agent whose /data is a nameless volume: an update replaces its container" test "$swapped" = 1
-check "and does not delete that volume" volume_is_there "$nameless"
-check "which still holds the agent's key and its note, unchanged" test "$(docker run --rm -v "$nameless:/data" --entrypoint sha256sum "$IMAGE" /data/.gp-key/agent.key /data/work/note)" = "$kept"
-docker rm -fv "$n.updater" >/dev/null
+# Agents a person ran by hand, by each way to attach /data: after an update, and after a new version that fails its check, the same
+# agent (its key, its note) runs on the same volume, and no volume with a key is deleted. They run beside each other: a failed check
+# takes the helper two minutes.
+# by_hand <tag> <version to go to> <docker create options...>: an agent with a helper beside it, asked to update.
+declare -A hand_volume hand_kept
+by_hand() {
+    local n="$run_id-$1" to="$2" _; shift 2
+    containers+=("$n" "$n.updater")
+    docker create --name "$n" --restart unless-stopped "$@" "$repo:1.0.0" >/dev/null
+    hand_volume[$n]="$(data_volume "$n")"
+    if [ -n "${hand_volume[$n]}" ]; then
+        volumes+=("${hand_volume[$n]}")
+        docker run --rm -v "${hand_volume[$n]}:/data" "$repo:1.0.0" init --name "By Hand" --relay ws://127.0.0.1:9 --owner "$owner" >/dev/null 2>&1
+    fi
+    docker start "$n" >/dev/null
+    docker run -d --name "$n.updater" --restart unless-stopped -v "$test_sock:/var/run/docker.sock" "${helper_image:-$repo:1.0.0}" updater --target "$n" --poll 2 >/dev/null
+    for _ in $(seq 1 60); do docker exec "$n" test -s /data/.gp/updater-seen 2>/dev/null && break; sleep 1; done
+    leave_note "$n"
+    hand_kept[$n]="$(kept_files "$n")"
+    docker exec "$n" gp update offer "$to" >/dev/null
+    docker exec "$n" gp update request >/dev/null 2>&1 || true
+}
+# by_hand_is <tag> <version> <seconds>: in time, gp status in it is of that version, no swap is under way, and volume, key and note are what they were.
+by_hand_is() {
+    local n="$run_id-$1" _
+    for _ in $(seq 1 "$3"); do
+        docker exec "$n" gp status --json 2>/dev/null | jq -e --arg v "$2" '.version == $v and .state != "updating" and .agent_pubkey != null' >/dev/null && break
+        sleep 1
+    done
+    [ "$(docker exec "$n" gp status --json 2>/dev/null | jq -r .version)" = "$2" ] && [ "$(data_volume "$n") $(kept_files "$n")" = "${hand_volume[$n]} ${hand_kept[$n]}" ]
+}
+went_back() { local _; for _ in $(seq 1 150); do docker exec "$run_id-$1" jq -e '.result == "failed"' /data/.gp/handoff.json >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+# 1.3.0 answers with another agent's key.
+tag_as 1.3.0 "RUN sed -i 's/agent_pubkey: agentPubkey,/agent_pubkey: \"cd\".repeat(32),/' /opt/gp/status.mjs"
+# What the helper did before it attached the agent's own volume (only -v came across, and no key was compared), with a shorter check.
+tag_as 0.7.0 "RUN sed -i -e '/Object.assign(cfg.HostConfig, sameMounts(c));/d' -e 's/^export const CHECK_MS = .*/export const CHECK_MS = 15000;/' /opt/gp/updater.mjs && ! grep -q 'sameMounts(c));' /opt/gp/updater.mjs"
+by_hand none-ok 1.1.0
+by_hand mount-ok 1.1.0 --mount "type=volume,source=$run_id-mount-ok,target=/data"
+by_hand none-bad 1.2.0
+by_hand mount-bad 1.2.0 --mount "type=volume,source=$run_id-mount-bad,target=/data"
+by_hand other-key 1.3.0 -v "$run_id-other-key:/data"
+helper_image="$repo:0.7.0" by_hand lost 1.1.0
+by_hand memory 1.1.0 --tmpfs /data:mode=1777 -e GP_RELAY_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" -e BUZZ_RELAY_URL=ws://127.0.0.1:9 -e BUZZ_ALLOWED_PUBKEYS="$owner"
+check "a nameless volume: after an update the same agent runs on it" by_hand_is none-ok 1.1.0 120
+check "--mount: after an update the same agent runs on its volume" by_hand_is mount-ok 1.1.0 120
+check "an agent whose data is on no volume or folder is not updated, and says why" went_back memory
+check "and it keeps running, in the same container" test "$(docker inspect -f '{{.State.Running}} {{.Config.Image}} {{.RestartCount}}' "$run_id-memory") $(kept_files "$run_id-memory")" = "true $repo:1.0.0 0 ${hand_kept[$run_id-memory]}"
+check "a new version that comes up with another key: the helper goes back" went_back other-key
+check "and the same agent runs again" by_hand_is other-key 1.0.0 60
+check "a nameless volume: a version that fails its check, and the helper goes back" went_back none-bad
+check "and the same agent runs on that volume again" by_hand_is none-bad 1.0.0 60
+check "--mount: a version that fails its check, and the helper goes back" went_back mount-bad
+check "and the same agent runs on its volume again" by_hand_is mount-bad 1.0.0 60
+
+# The quick start's own commands, run as they stand there: its section on getting the data back, on an agent that an update cut off
+# from its data, and its commands to remove an agent.
+# doc_code <heading> <n>: the nth code block under that heading of the quick start, for the container in $lost.
+doc_code() {
+    awk -v h="## $1" -v n="$2" '/^## /{on=($0==h)} on && /^ *```sh$/{k++; next} /^ *```$/{if (on && k==n) exit; next} on && k==n' docs/quick-start.md \
+        | sed -e 's/^ *//' -e "s|gp-my-agent|$lost|g" -e "s|<image>:<version>|${lost_image:-}|g" -e "s|<volume>|${old:-}|g"
+}
+doc_run() { local code; code="$(doc_code "$@")"; [ -n "$code" ] && bash -ec "$code"; }
+back="Get the agent's data back after an update"
+lost="$run_id-lost" lost_image="" old=""
+volumes+=("$lost-data")
+key_was="$(docker run --rm -v "${hand_volume[$lost]}:/data:ro" "$repo:1.0.0" gp status 2>/dev/null | grep '^GP_AGENT_PUBKEY=.')"
+for _ in $(seq 1 90); do volumes+=("$(data_volume "$lost")"); docker logs "$lost.updater" 2>&1 | grep -q 'did not come back' && break; sleep 1; done
+# (Asked again for a minute: a container in that error ends every half minute, and answers nothing while Docker starts it again.)
+not_set_up() { local _; for _ in $(seq 1 60); do grep -qx 'GP_ERROR=not-set-up' <<<"$(docker exec "$1" gp status 2>/dev/null)" && return 0; sleep 1; done; return 1; }
+check "(an update that attaches only -v leaves the agent in error, on an empty volume)" not_set_up "$lost"
+lost_image="$(doc_run "$back" 1)"
+check "the quick start, getting the data back: the image is the version from before" test "$lost_image" = "$repo:1.0.0"
+check "the quick start: the agent's old volume is on the list" grep -qw "${hand_volume[$lost]}" <<<"$(doc_run "$back" 2)"
+old="$(data_volume "$lost")"
+check "the quick start: an empty volume shows no public key" grep -qx 'GP_AGENT_PUBKEY=' <<<"$(doc_run "$back" 3 2>/dev/null)"
+old="${hand_volume[$lost]}"
+check "the quick start: the agent's old volume shows its public key" grep -qxF "$key_was" <<<"$(doc_run "$back" 3 2>/dev/null)"
+check "the quick start: the name for the copy is free" test -z "$(doc_run "$back" 4)"
+doc_run "$back" 5
+doc_run "$back" 6 >/dev/null
+for _ in $(seq 1 60); do doc_run "$back" 7 2>/dev/null | grep -qxF "$key_was" && break; sleep 1; done
+check "the quick start: the agent is back with its key and its note, on a volume with a name" test "$(data_volume "$lost") $(kept_files "$lost")" = "$lost-data ${hand_kept[$lost]}"
+check "the quick start: and the old volume is still there" volume_is_there "$old"
+helper_volume="$(data_volume "$lost.updater")"
+doc_run "Stop, restart, remove" 1 >/dev/null
+check "the quick start, remove but keep the data: the containers and the helper's nameless volume are gone" sh -c "! docker inspect '$lost' >/dev/null 2>&1 && ! docker inspect '$lost.updater' >/dev/null 2>&1"
+check "and nothing is left of the helper's" volume_is_gone "$helper_volume"
+check "and the agent's volume is there" volume_is_there "$lost-data"
+# The same commands on an agent in a nameless volume: it stays.
+lost="$run_id-none-ok"
+doc_run "Stop, restart, remove" 1 >/dev/null
+check "the quick start, remove but keep the data: an agent's nameless volume stays" volume_is_there "${hand_volume[$lost]}"
+# shellcheck disable=SC2016 # expands in sh
+check "no update deleted a volume that holds an agent's key" sh -c 'for v in "$@"; do [ -z "$v" ] || docker volume inspect "$v" >/dev/null 2>&1 || exit 1; done' - "${hand_volume[@]}"
+for n in mount-ok none-bad mount-bad other-key memory; do docker rm -f -v "$run_id-$n.updater" >/dev/null 2>&1 || true; docker rm -f "$run_id-$n" >/dev/null 2>&1 || true; done
 
 # A hosted container (docker/gp/hosted.mjs) whose order service does not answer: the entrypoint says why and goes to error, with no agent key made. It sleeps before it
 # exits, so a restart policy does not spin. And what gp hosted and gp allow say where no order service made the agent.

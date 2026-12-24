@@ -11,7 +11,7 @@ process.env.GP_IMAGE_VERSION = "1.0.0";
 const { L } = await import("../layout.mjs");
 const { readJson, writeJson } = await import("../setup.mjs");
 const { update, finish } = await import("../update.mjs");
-const { Helper, replaceHelper, parseRef, gpLines, recreateConfig } = await import("../updater.mjs");
+const { Helper, replaceHelper, parseRef, gpLines, recreateConfig, dataKnown, sameMounts } = await import("../updater.mjs");
 const { docker, demux } = await import("../dockerapi.mjs");
 mkdirSync(join(data, ".gp"), { recursive: true });
 test.after(() => rmSync(data, { recursive: true, force: true }));
@@ -128,15 +128,28 @@ test("image references, GP_ lines, and the create request that keeps the docker 
   });
 });
 
-// A stand-in for Docker: one agent container whose gp answers like update.mjs's.
-function fakeDocker({ newWorks = true, pullFails = false, busyTimes = 0, image = "r/ghost-protocol:1.0.0" } = {}) {
-  const st = { image, version: "1.0.0", request: "update", to: "1.1.0", running: true, calls: [], busy: busyTimes, failed: null };
+const KEY = "ab".repeat(32);
+const HASH = "d".repeat(64);
+const vol = (Name, Destination = "/data", RW = true) => ({ Type: "volume", Name, Source: `/var/lib/docker/volumes/${Name}/_data`, Destination, RW });
+/** How an agent's container can have its data attached: what docker inspect says of it, and the volume it is. */
+const ATTACHED = {
+  "-v, a named volume": { HostConfig: { Binds: ["gp-a-data:/data"] }, Mounts: [vol("gp-a-data")], data: "gp-a-data" },
+  "no -v, a nameless volume": { HostConfig: { Binds: null }, Mounts: [vol(HASH)], data: HASH },
+  "--mount, a named volume": { HostConfig: { Mounts: [{ Type: "volume", Source: "gp-a-data", Target: "/data" }] }, Mounts: [vol("gp-a-data")], data: "gp-a-data" },
+  "--mount, no source": { HostConfig: { Mounts: [{ Type: "volume", Target: "/data" }] }, Mounts: [vol(HASH)], data: HASH },
+};
+
+// A stand-in for Docker: one agent container whose gp answers like update.mjs's. As Docker does, it gives a container with
+// nothing at /data a new, empty volume; the agent's key is in the volume `attached` has.
+function fakeDocker({ newWorks = true, pullFails = false, busyTimes = 0, image = "r/ghost-protocol:1.0.0", attached = ATTACHED["-v, a named volume"], newKey, createFails } = {}) {
+  const keys = { [attached.data]: KEY };
+  const st = { data: attached.data, HostConfig: attached.HostConfig, Mounts: attached.Mounts, image, version: "1.0.0", request: "update", to: "1.1.0", running: true, calls: [], busy: busyTimes, failed: null };
   const d = {
     st,
     async inspect(n) {
       if (n === "me") return { Id: "me1", Config: { Image: "r/ghost-protocol:1.0.0", Cmd: ["updater", "--target", "gp-a"] }, HostConfig: { Binds: ["/var/run/docker.sock:/var/run/docker.sock"] } };
       if (!st.running) return null;
-      return { Name: "/gp-a", Image: "sha:old", State: { Running: true }, Config: { Image: st.image, Env: [], Cmd: ["agent"] }, HostConfig: { Binds: ["gp-a-data:/data"], RestartPolicy: { Name: "unless-stopped" } } };
+      return { Name: "/gp-a", Image: "sha:old", State: { Running: true }, Config: { Image: st.image, Env: [], Cmd: ["agent"] }, Mounts: st.Mounts, HostConfig: { ...st.HostConfig, RestartPolicy: { Name: "unless-stopped" } } };
     },
     async imageInspect(ref) {
       return ref === "r/ghost-protocol:1.1.0" || ref === "sha:old" ? { Config: { Env: [], Cmd: ["agent"] } } : null;
@@ -147,7 +160,13 @@ function fakeDocker({ newWorks = true, pullFails = false, busyTimes = 0, image =
     },
     async stop(n) { st.calls.push(`stop ${n}`); },
     async remove(n, o) { st.calls.push(`rm ${n}${o?.volumes ? " and its nameless volumes" : ""}`); st.running = false; },
-    async create(n, cfg) { st.calls.push(`create ${n || "-"} ${cfg.Image}`); if (n === "gp-a") st.image = cfg.Image; return "id-" + st.calls.length; },
+    async create(n, cfg) { st.calls.push(`create ${n || "-"} ${cfg.Image}`); if (createFails && cfg.Image.endsWith(createFails)) throw new Error("invalid mount config");
+      if (n === "gp-a") {
+        st.image = cfg.Image;
+        const m = cfg.HostConfig.Mounts?.find((x) => x.Target === "/data");
+        st.data = cfg.HostConfig.Binds.find((b) => b.endsWith(":/data"))?.split(":")[0] ?? m?.Source ?? `empty-${st.calls.length}`;
+      }
+      return "id-" + st.calls.length; },
     async start(n) { st.calls.push(`start ${n}`); if (n === "gp-a") { st.running = true; st.version = st.image.split(":").pop(); } },
     async exec(n, cmd) {
       const a = cmd.slice(1).join(" ");
@@ -160,7 +179,7 @@ function fakeDocker({ newWorks = true, pullFails = false, busyTimes = 0, image =
       if (a.startsWith("update failed")) { st.failed = a; return { code: 0, stdout: "GP_UPDATE=failed\n" }; }
       if (a === "status --json") {
         if (st.version === "1.1.0" && !newWorks) throw new Error("is not running");
-        return { code: 0, stdout: JSON.stringify({ version: st.version, state: "running" }) };
+        return { code: 0, stdout: JSON.stringify({ version: st.version, state: "running", agent_pubkey: (st.version === "1.1.0" && newKey) || (keys[st.data] ?? null) }) };
       }
       throw new Error(`unexpected exec ${a}`);
     },
@@ -249,6 +268,68 @@ test("the helper: a new version that fails its check is the way back; a pull tha
   const d3 = fakeDocker();
   d3.st.running = false;
   assert.equal(await helper(d3).step(), "waiting", "no agent container: it waits");
+});
+
+for (const [how, attached] of Object.entries(ATTACHED)) {
+  test(`the helper: the agent keeps its volume and key after an update and after the way back: ${how}`, async () => {
+    const d = fakeDocker({ attached });
+    assert.equal(await helper(d).step(), "updated");
+    assert.deepEqual([d.st.version, d.st.data], ["1.1.0", attached.data]);
+    const back = fakeDocker({ attached, newWorks: false });
+    assert.equal(await helper(back).step(), "reverted");
+    assert.deepEqual([back.st.version, back.st.data], ["1.0.0", attached.data]);
+    for (const x of [d, back]) assert.ok(!x.st.calls.some((c) => c.includes("volumes")), "the agent's container is never removed with its volumes");
+  });
+}
+
+test("the helper: a new version with another agent's key, or none, is the way back", async () => {
+  const other = fakeDocker({ newKey: "cd".repeat(32) });
+  assert.equal(await helper(other).step(), "reverted");
+  assert.deepEqual([other.st.version, other.st.data], ["1.0.0", "gp-a-data"]);
+  const none = fakeDocker();
+  const { exec } = none;
+  none.exec = async (n, cmd) => (cmd[1] === "status" && none.st.version === "1.1.0" ? { code: 0, stdout: JSON.stringify({ version: "1.1.0", state: "connecting", agent_pubkey: null }) } : exec(n, cmd));
+  assert.equal(await helper(none).step(), "reverted");
+  assert.equal(none.st.version, "1.0.0");
+});
+
+test("the helper: a new container that Docker does not make is the way back", async () => {
+  const d = fakeDocker({ createFails: ":1.1.0" });
+  assert.equal(await helper(d).step(), "reverted");
+  assert.deepEqual([d.st.running, d.st.version, d.st.data], [true, "1.0.0", "gp-a-data"]);
+});
+
+test("the helper: an agent whose data or key cannot be told is not updated, and keeps running", async () => {
+  const untouched = (d) => assert.deepEqual([d.st.running, d.st.version, d.st.calls], [true, "1.0.0", ["pull r/ghost-protocol:1.1.0"]]);
+  const tmpfs = fakeDocker({ attached: { HostConfig: { Tmpfs: { "/data": "" } }, Mounts: [], data: "memory" } });
+  assert.equal(await helper(tmpfs).step(), "failed");
+  assert.match(tmpfs.st.failed, /cannot be told which volume or folder holds the agent's data/);
+  untouched(tmpfs);
+  const keyless = fakeDocker({ attached: { ...ATTACHED["-v, a named volume"], data: "elsewhere" } });
+  keyless.st.data = "gp-a-data";
+  assert.equal(await helper(keyless).step(), "failed");
+  assert.match(keyless.st.failed, /public key could not be read/);
+  untouched(keyless);
+});
+
+test("the mounts of the new container: what was given stays as given, and what Docker made or brought is attached by name", () => {
+  const known = (Mounts) => dataKnown({ Mounts });
+  assert.ok(known([vol("x")]) && known([{ Type: "bind", Source: "/srv/a", Destination: "/data", RW: true }]));
+  assert.ok(!known([]) && !known(undefined) && !known([vol("")]) && !known([{ Type: "tmpfs", Source: "", Destination: "/data" }]) && !known([vol("x"), vol("y")]) && !known([vol("x", "/data/work")]));
+  const sub = { Type: "volume", Source: "v", Target: "/data/", VolumeOptions: { Subpath: "a" } };
+  assert.deepEqual(sameMounts({ HostConfig: { Mounts: [sub] }, Mounts: [vol("v")] }), { Binds: [], Mounts: [sub] }, "its options too");
+  assert.deepEqual(sameMounts({ HostConfig: { Binds: ["C:/x:/host/x:ro", "gp-a-data:/data"], Tmpfs: { "/scratch": "size=1m" } }, Mounts: [vol("gp-a-data"), { Type: "bind", Source: "/x", Destination: "/host/x", RW: false }] }), {
+    Binds: ["C:/x:/host/x:ro", "gp-a-data:/data"],
+    Tmpfs: { "/scratch": "size=1m" },
+  });
+  assert.deepEqual(
+    sameMounts({ HostConfig: { VolumesFrom: ["other"] }, Mounts: [vol(HASH), vol("cache", "/cache", false), { Type: "bind", Source: "/srv/b", Destination: "/b", RW: true }] }).Mounts,
+    [
+      { Type: "volume", Source: HASH, Target: "/data", ReadOnly: false },
+      { Type: "volume", Source: "cache", Target: "/cache", ReadOnly: true },
+      { Type: "bind", Source: "/srv/b", Target: "/b", ReadOnly: false },
+    ],
+  );
 });
 
 test("the helper's replacement removes the old helper with its nameless volume, and runs the same one on the new image", async () => {

@@ -145,7 +145,7 @@ test("get.sh starts the update helper with gp_helper_socket's socket, never a fi
 
 // A whole install with a stand-in docker that notes its arguments: an earlier helper is removed with the nameless volume Docker made for
 // it (-v), and the agent's own container without (a nameless volume there may hold the agent's key).
-function removals(command, args) {
+function install(command, args, mount) {
   const dir = mkdtempSync(join(tmpdir(), "get-rm-"));
   made.push(dir);
   const log = join(dir, "log");
@@ -154,6 +154,8 @@ printf '%s\\n' "$*" >>'${log}'
 case "$*" in
     *"gp slug"*) echo GP_SLUG=a ;;
     *" init "*) echo GP_AGENT_PUBKEY=${"a".repeat(64)} ;;
+    "inspect --type container --format {{json"*) ${mount ? `echo '${JSON.stringify([mount])}'` : "exit 1"} ;;
+    "inspect --type container"*) ${mount ? `echo '${mount.Type} ${mount.Type === "volume" ? mount.Name : mount.Source}'` : "exit 1"} ;;
 esac
 `;
   writeFileSync(join(dir, "docker"), fake, { mode: 0o755 });
@@ -161,8 +163,12 @@ esac
     encoding: "utf8",
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir, GP_IMAGE: "r/ghost-protocol:1.0.0", GP_NO_PULL: "1", GP_GET_NO_TTY: "1" },
   });
+  return { ...r, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+}
+function removals(command, args, mount) {
+  const r = install(command, args, mount);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  return readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("rm "));
+  return r.calls.filter((l) => l.startsWith("rm "));
 }
 const REMOVALS = ["rm -f gp-a", "rm -f -v gp-a.updater"];
 
@@ -175,6 +181,43 @@ for (const shell of shells) {
 test("get.ps1 (pwsh): an earlier helper is removed with its nameless volume, the agent's own container without", { skip: !pwsh && "pwsh is not here" }, () => {
   const args = ["-NoProfile", "-NonInteractive", "-File", GET_PS1, "-Name", "a", "-Relay", "ws://127.0.0.1:9", "-Owner", "b".repeat(64), "-Updater", "yes"];
   assert.deepEqual(removals("pwsh", args), REMOVALS);
+});
+
+// A container of that name whose data is somewhere else: nothing is changed, and one sentence says where the data is and what to do.
+const vol = (Name) => ({ Type: "volume", Name, Source: `/var/lib/docker/volumes/${Name}/_data`, Destination: "/data" });
+const ELSEWHERE = [
+  [vol("mine"), "in the volume mine and"],
+  [vol("d".repeat(64)), `in the volume ${"d".repeat(64)} and`],
+  [{ Type: "bind", Source: "/srv/my agent", Destination: "/data" }, "in the folder /srv/my agent and"],
+];
+function keepsOther(command, args) {
+  for (const [mount, says] of ELSEWHERE) {
+    const r = install(command, args, mount);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.deepEqual(r.calls.filter((l) => !/^(version|inspect|run --rm \S+ gp slug) ?/.test(l)), [], "nothing but questions to Docker");
+    const said = r.stderr.trim().split("\n");
+    assert.equal(said.length, 1, r.stderr);
+    assert.match(said[0], /nothing was changed/);
+    assert.ok(said[0].includes(says), said[0]);
+    assert.match(said[0], /update it by hand with that (volume|folder)/);
+    assert.equal(r.stdout, "");
+  }
+  assert.deepEqual(removals(command, args, vol("gp-a-data")).slice(0, 1), ["rm -f gp-a"], "its own volume: it installs again");
+}
+for (const shell of shells) {
+  test(`get.sh (${shell}): an agent of that name with its data elsewhere is left alone`, () => {
+    keepsOther(shell, [GET_SH, "--name", "a", "--relay", "ws://127.0.0.1:9", "--owner", "b".repeat(64), "--updater", "yes"]);
+    const edit = install(shell, [GET_SH, "--name", "a", "--edit-folders"], vol("mine"));
+    assert.equal(edit.status, 1);
+    assert.match(edit.stderr, /nothing was changed.* in the volume mine and/);
+  });
+}
+test("get.ps1 (pwsh): an agent of that name with its data elsewhere is left alone", { skip: !pwsh && "pwsh is not here" }, () => {
+  const run = ["-NoProfile", "-NonInteractive", "-File", GET_PS1, "-Name", "a"];
+  keepsOther("pwsh", [...run, "-Relay", "ws://127.0.0.1:9", "-Owner", "b".repeat(64), "-Updater", "yes"]);
+  const edit = install("pwsh", [...run, "-EditFolders"], vol("mine"));
+  assert.equal(edit.status, 1);
+  assert.match(edit.stderr, /nothing was changed.* in the volume mine and/);
 });
 
 test("proof.sh, the folders proof for a Mac, runs here with no failure (its Docker, picker and install steps skipped)", () => {

@@ -279,11 +279,29 @@ function Start-GpAgent([string]$slug) {
     finally { Remove-Item Env:GP_FOLDERS -ErrorAction SilentlyContinue }
 }
 
+# Get-GpOtherData <slug>: when a container gp-<slug> is here whose data is not in the volume gp-<slug>-data, the sentence that says where
+# the data is and what to do; else nothing. This script would put a new agent, with a new key, in that agent's place.
+# (The mounts come as JSON: Windows PowerShell 5.1 drops the double quotes a template with "/data" needs.)
+function Get-GpOtherData([string]$slug) {
+    $json = docker inspect --type container --format '{{json .Mounts}}' "gp-$slug" 2>$null
+    if ($LASTEXITCODE -ne 0) { return }
+    $where = 'in no volume or folder that Docker names'; $do = 'save what you need from it first'
+    foreach ($m in ("$json" | ConvertFrom-Json)) {
+        if ($m.Destination -ne '/data') { continue }
+        if ($m.Type -eq 'volume' -and $m.Name -eq "gp-$slug-data") { return }
+        if ($m.Type -eq 'volume' -and $m.Name) { $where = "in the volume $($m.Name)"; $do = 'update it by hand with that volume' }
+        elseif ($m.Type -eq 'bind') { $where = "in the folder $($m.Source)"; $do = 'update it by hand with that folder' }
+    }
+    "get.ps1: nothing was changed, because the agent gp-$slug on this machine has its data $where and not in the volume gp-$slug-data, so a new agent with a new key would have taken its place: $do (the quick start, under Update), or choose another -Name for a new agent."
+}
+
 if ($EditFolders) {
     $slug = (docker run --rm $Image gp slug $Name | Select-String '^GP_SLUG=(.*)$').Matches.Groups[1].Value
     if (-not $slug) { Write-Error 'get.ps1: the name was refused'; exit 1 }
-    $vol = docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "gp-$slug" 2>$null
-    if ($vol -ne "gp-$slug-data") { Write-Error "get.ps1: no agent gp-$slug with its data volume gp-$slug-data on this machine"; exit 1 }
+    $other = Get-GpOtherData $slug
+    if ($other) { [Console]::Error.WriteLine($other); exit 1 }
+    docker inspect --type container "gp-$slug" *> $null
+    if ($LASTEXITCODE -ne 0) { Write-Error "get.ps1: no agent gp-$slug with its data volume gp-$slug-data on this machine"; exit 1 }
     $Image = docker inspect --format '{{.Config.Image}}' "gp-$slug"
     Select-GpFolders
     # The old container steps aside, stopped, and comes back if the new one does not start.
@@ -305,6 +323,8 @@ if ($EditFolders) {
 if ($env:GP_NO_PULL -ne '1') { docker pull $Image | Write-Host; if ($LASTEXITCODE -ne 0) { exit 1 } }
 $slug = (docker run --rm $Image gp slug $Name | Select-String '^GP_SLUG=(.*)$').Matches.Groups[1].Value
 if (-not $slug) { Write-Error 'get.ps1: the name was refused'; exit 1 }
+$other = Get-GpOtherData $slug # before init, which makes the volume and a key
+if ($other) { [Console]::Error.WriteLine($other); exit 1 }
 $out = docker run --rm -v "gp-$slug-data:/data" $Image init --name $Name --relay $Relay --owner $Owner
 if ($LASTEXITCODE -ne 0) { $out | Write-Host; exit 1 }
 Select-GpFolders

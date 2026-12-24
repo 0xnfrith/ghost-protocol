@@ -167,7 +167,9 @@ A release is a new image. Your data (the key, the sign-in, the agent's memory) l
 
 A new release starts as a pre-release, and stays one until the release check has run it cleanly: installed with its own `get.sh` and watched on GitHub's runner. Until then neither `latest/download` nor the agent's update check offers it; you can still install it by its exact version.
 
-- **With the update helper** (a second container, `gp-my-agent.updater`, which holds the Docker socket and is started only if you said yes at install): `docker exec gp-my-agent gp update request`. The agent finishes what it is doing, then the helper swaps in the new version. `gp status` shows `updating`, then `running` with the new `GP_VERSION`. For a few seconds the container may be missing: that is the swap.
+- **With the update helper** (a second container, `gp-my-agent.updater`, which holds the Docker socket and is started only if you said yes at install): `docker exec gp-my-agent gp update request`. The agent finishes what it is doing, then the helper swaps in the new version. `gp status` shows `updating`, then `running` with the new `GP_VERSION`. For a few seconds the container may be missing: that is the swap. The new container gets the volume the agent has at `/data`, however it was attached, and the update counts as done only when the same agent, by its public key, answers in it; otherwise the helper goes back to the version before, on the same volume. When it cannot tell where the agent's data is, it does not update, and `gp status` says why.
+
+  **If you started the agent yourself without `-v`, or with `--mount`,** do its next update by hand, with its volume's name after `-v` as shown below. The update is done by the helper that runs now, and one from an older version leaves such an agent without its data ([how to get it back](#get-the-agents-data-back-after-an-update)). Once the agent has its volume by `-v`, every helper keeps it.
 - **By hand**, with no helper. Take the new release's image (the release page names it), and run:
 
   ```sh
@@ -176,7 +178,13 @@ A new release starts as a pre-release, and stays one until the release check has
   docker run -d --name gp-my-agent --restart unless-stopped -v gp-my-agent-data:/data <image>:<new version>
   ```
 
-  Use the same volume and the same name. Or run the new release's `get.sh` again with the same name, relay and owner: it does these steps for you.
+  Use the same volume and the same name. The installers and Buzz name the volume `gp-my-agent-data`. If you started the agent yourself, ask Docker for its volume, or the folder of your computer that it uses, before you remove the container, and use that in place of `gp-my-agent-data`:
+
+  ```sh
+  docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{if .Name}}{{.Name}}{{else}}{{.Source}}{{end}}{{end}}{{end}}' gp-my-agent
+  ```
+
+  For an agent that Buzz or an installer made, you can also run the new release's `get.sh` again with the same name, relay and owner: it does these steps for you. For an agent of that name whose data is somewhere else, the installers change nothing and say where the data is.
 
 `gp status` says in `GP_UPDATE_AVAILABLE` whether a new version is known.
 
@@ -210,16 +218,75 @@ Nothing in the data volume is removed by either.
 ## Stop, restart, remove
 
 - Restart: `docker restart gp-my-agent`. Stop: `docker stop gp-my-agent`.
-- Remove the agent but keep its data: `docker rm -f gp-my-agent gp-my-agent.updater`. Installing again with the same name finds the same key and sign-in.
+- Remove the agent but keep its data. The second line is for the update helper, if you have one:
+
+  ```sh
+  docker rm -f gp-my-agent
+  docker rm -f -v gp-my-agent.updater
+  ```
+
+  Installing again with the same name finds the same key and sign-in. The helper's `-v` also removes the empty, nameless volume Docker made for it. **Never put `-v` on the agent's own container:** an agent you started yourself without a named volume has its key and memory in a nameless volume, and `-v` deletes that.
 - Remove everything. This deletes the agent's key, its sign-in and its memory, and cannot be undone:
 
   ```sh
-  docker rm -f gp-my-agent gp-my-agent.updater
+  docker rm -f gp-my-agent
+  docker rm -f -v gp-my-agent.updater
   docker volume rm gp-my-agent-data
   docker image rm <image>:<version>
   ```
 
   An agent whose key was deleted cannot be brought back: a new install makes a new key, a new agent.
+
+## Get the agent's data back after an update
+
+This is for an agent you started yourself with `docker run`, without `-v`, or with `--mount`. The update helper of an older version did not attach such an agent's volume again. After the update `gp status` says `GP_STATE=error` and `the agent is not set up: run init`, and `GP_AGENT_PUBKEY` is empty. The key and the memory are not deleted: they are in a volume that no container uses now. Agents made by Buzz, `get.sh` or `get.ps1` are not affected.
+
+**First, do not clean up Docker, and do not run `init`.** `docker volume prune` and `docker system prune --volumes` can delete exactly this volume.
+
+1. See which image the agent runs. The helper has gone back to the version from before the update by then: it gives the new one two minutes first. Use what this prints as `<image>:<version>` below:
+
+   ```sh
+   docker inspect --format '{{.Config.Image}}' gp-my-agent
+   ```
+
+2. List the volumes that no container uses. There can be several: the failed update left an empty one, and earlier updates may each have left one of the helper's.
+
+   ```sh
+   docker volume ls --filter dangling=true
+   ```
+
+3. Look inside each one, read-only. The agent's old data is the volume for which `GP_AGENT_PUBKEY` is not empty. If that is so for more than one, the right one shows your agent's public key, as on its Buzz profile. `GP_STATE=updating` or an error about the update is normal here.
+
+   ```sh
+   docker run --rm -v <volume>:/data:ro <image>:<version> gp status
+   ```
+
+4. Copy it into a volume with a name. If it has a name already, because you gave it one with `--mount`, skip this step and use that name in step 5. Otherwise its name is 64 letters and digits, and you copy it. This must print nothing before you copy; if it prints a volume, that name is taken, so use another name here and in step 5:
+
+   ```sh
+   docker volume ls -q --filter "name=^gp-my-agent-data$"
+   ```
+
+   ```sh
+   docker run --rm -v <volume>:/from:ro -v gp-my-agent-data:/to --entrypoint cp <image>:<version> -a /from/. /to/
+   ```
+
+5. Remove the agent that is in error, never with `-v`, and start it again on the copy. Add any other options you gave `docker run` the first time, such as folders:
+
+   ```sh
+   docker rm -f gp-my-agent
+   docker run -d --name gp-my-agent --restart unless-stopped -v gp-my-agent-data:/data <image>:<version>
+   ```
+
+6. Check it:
+
+   ```sh
+   docker exec gp-my-agent gp status
+   ```
+
+   `GP_AGENT_PUBKEY` is your agent's public key again. The data still holds the update that did not finish, so `gp status` may first say `GP_STATE=updating` (for at most 15 minutes) and then `GP_ERROR=update-failed` with `GP_STATE=error` (for ten minutes). Both go away by themselves. What must not be there any more is `the agent is not set up: run init`.
+
+Keep the old volume until the agent is back and answers you. Then `docker volume rm <volume>` removes it. From now on an update keeps the agent's data, and a plain `docker volume prune` leaves it alone, because it has a name (with `--all` it does not).
 
 ## Licence
 
