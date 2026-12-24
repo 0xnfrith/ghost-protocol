@@ -75,7 +75,7 @@ out=$(scan tree "$tree")
 check_eq "case: the case-sensitive word needs its case" "$(grep -c 'words:3' <<<"$out" || true)" "0"
 check_eq "case: the other words ignore case" "$(grep -c 'words:2' <<<"$out" || true)" "1"
 
-# The product's public name and its shop's address (PUBLIC_NAMES in the scan): these forms, in three docs, and nothing else.
+# The product's public name and its shop's address (PUBLIC_NAMES in the scan): these forms, in the files of PUBLIC_NAMES_IN, and nothing else.
 N="Mega""tech"
 A="https://mega""tech.systems/buy/personal/"
 at_path() { # path text: scans a tree that holds only this file, with this text on its second line
@@ -85,7 +85,7 @@ at_path() { # path text: scans a tree that holds only this file, with this text 
   GIT_INDEX_FILE=$i git -C "$R" update-index --add --cacheinfo "100644,$b,$1"
   "$SCAN" --public-only tree "$(GIT_INDEX_FILE=$i git -C "$R" write-tree)"
 }
-for f in README.md AGENTS.md docs/quick-start.md; do
+for f in README.md AGENTS.md docs/quick-start.md docker/gp/plantools.mjs; do
   check "$f: the public name and address pass" at_path "$f" "hosted by $N, **$N**, ($N) and $N's [$A]($A) $A"
   n=0
   # In order: another case (two), then the name with a hyphen, a dot, a slash or a letter behind it, a letter or an @ before it, a
@@ -99,11 +99,11 @@ for f in README.md AGENTS.md docs/quick-start.md; do
     check "$f: refused form $n: by the word's rule" grep -q "^$f:2: public-word-3" <<<"$out"
   done
 done
-for f in docs/hosted.md src/README.md docs/README.md readme.md; do
+for f in docs/hosted.md docker/gp/profiletool.mjs src/README.md docs/README.md readme.md; do
   check_not "$f: the public name is refused in any other file" at_path "$f" "hosted by $N"
   check_not "$f: the public address is refused in any other file" at_path "$f" "see $A"
 done
-for f in README.md AGENTS.md docs/quick-start.md; do
+for f in README.md AGENTS.md docs/quick-start.md docker/gp/plantools.mjs; do
   check_not "$f: an internal name beside the public one still stops the scan" at_path "$f" "hosted by $N, sect""ion-9"
 done
 for m in "hosted by $N" "see $A"; do
@@ -112,6 +112,17 @@ for m in "hosted by $N" "see $A"; do
   c=$(git -C "$R" commit-tree -m "A subject" -m "$m" "$clean")
   check_not "the public names are refused in a commit's body" "$SCAN" --public-only commit "$c"
 done
+
+# The name of the agent's own MCP server (PUBLIC_SERVER in the scan): in any file, exactly so; not in a longer name, a host or a commit.
+S="buzz-mega""tech"
+for m in "$S" "\`$S\`" "mcp__${S}__send" "skill://$S/x" "$S." "\"$S\","; do
+  check "the server's name passes in any file" at_path "src/any.mjs" "see $m here"
+done
+for m in "$S-ops" "x$S" "x-$S" "$S.example" "${S}x" "${S^^}" "https://$S.systems/" "a.$S" "$S\\u200b-ops"; do
+  check_not "another form of the server's name is refused" at_path "src/any.mjs" "see $m here"
+done
+c=$(git -C "$R" commit-tree -m "Add $S" "$clean")
+check_not "the server's name is refused in a commit's subject" "$SCAN" --public-only commit "$c"
 
 # A path is scanned too, and a path that is never public is a hit.
 rm -f "$R/src/seed.txt"

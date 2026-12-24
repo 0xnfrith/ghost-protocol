@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The hosted-guard hook's logic. The rule and why: see hosted-guard next to this file and src/owner-guard.mjs.
 //
-// PreToolUse hook on every Buzz MCP tool of a hosted agent, and on every tool of the buzz channel. Reads the hook input JSON on stdin and prints nothing (allow) or a PreToolUse deny:
+// PreToolUse hook on every Buzz MCP tool of a hosted agent, on every tool of the buzz channel and on every tool of the agent's own server (buzz-megatech). Reads the hook input JSON on stdin and prints nothing (allow) or a PreToolUse deny:
 //   {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}
 //
 // It acts only when GP_GUARD_FILE is in the environment (the entrypoint sets it for an agent an order service made, with GP_GUARD_OWNER, the owner's key): anywhere else it prints nothing.
@@ -12,11 +12,14 @@
 import { appendFileSync, chmodSync, mkdirSync, openSync, closeSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { allowedTools, classify, refusal } from "../src/owner-guard.mjs";
+import { allowedTools, allows, classify, refusal, serverRefusal, serverToolKind } from "../src/owner-guard.mjs";
 
 // Any name after `buzz__`, or after `buzz-channel__` (the buzz channel's own tools, on a list of their own): a tool whose name is not made of lower-case letters and `_` is on no
 // list, so it is refused.
 const TOOL_RE = /^mcp__.*buzz__(.+)$/s;
+// And after `buzz-megatech__` (the agent's own server, docker/gp/profiletool.mjs): some of its tools come from the server that hosts the agent, which adds to them by itself, so there only a name that
+// deletes or takes away is held back (serverToolKind).
+const SERVER_TOOL_RE = /^mcp__.*buzz-megatech__(.+)$/s;
 const CHANNEL_TOOL_RE = /^mcp__.*buzz-channel__(.+)$/s;
 const UNREADABLE = "Refused: the owner guard could not read this call, so it cannot tell whether it deletes something. Nothing was changed. Don't retry. Tell your owner in the thread what you wanted to do.";
 
@@ -53,18 +56,19 @@ function main() {
   // The hook is wired for Buzz tools alone, so a call it cannot read is refused: it cannot be told from one that deletes.
   if (typeof name !== "string") return refuse(UNREADABLE, "other", String(data?.session_id ?? ""));
   const c = CHANNEL_TOOL_RE.exec(name);
-  const m = c ?? TOOL_RE.exec(name);
+  const s = SERVER_TOOL_RE.exec(name);
+  const m = c ?? s ?? TOOL_RE.exec(name);
   if (!m) return;
   const tool = m[1];
-  const kind = classify(tool, c !== null);
+  const kind = s ? serverToolKind(tool) : classify(tool, c !== null);
   const shown = /^[a-z_]{1,64}$/.test(tool) ? tool : "other"; // the log never holds a name that is not a tool's
   if (kind === "safe") return;
   const session = String(data.session_id ?? "");
-  if (kind === "destructive" && allowedTools(file, process.env.GP_GUARD_OWNER ?? "").has(tool)) {
+  if (kind === "destructive" && allows(allowedTools(file, process.env.GP_GUARD_OWNER ?? ""), tool)) {
     log(session, "allow", shown);
     return;
   }
-  refuse(refusal(tool, c !== null), shown, session);
+  refuse(s ? serverRefusal(shown) : refusal(tool, c !== null), shown, session);
 }
 
 function refuse(reason, shown, session) {

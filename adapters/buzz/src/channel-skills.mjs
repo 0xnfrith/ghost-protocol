@@ -1,5 +1,5 @@
 // The skills of the Buzz channel's tools (src/channel-tools.mjs), one file each in skills/, served by the channel itself in the
-// two ways an MCP server gives text, as gp-profile serves its storage skills (docker/gp/storageskills.mjs):
+// two ways an MCP server gives text, as buzz-megatech serves its storage skills (docker/gp/storageskills.mjs):
 //   - as resources, skill://buzz-channel/<tool> (text/markdown), which the agent reads before it calls the tool: the server's
 //     instructions tell it to;
 //   - as prompts named after the tool, which the owner can run as a slash command.

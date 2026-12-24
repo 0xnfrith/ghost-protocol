@@ -1005,7 +1005,7 @@ attach_key() { docker exec -i -u node -e CLAUDE_PLUGIN_OPTION_BUZZ_MCP_ROOT=/dat
 check "attach: with the key process, a shared folder's file goes to its files folder" grep -q '"files": \["/srv/ghost-protocol/gp-key/files/[0-9a-f]\{8\}-plan.txt"\]' <<<"$(attach_key "{\"text\":\"x\",\"files\":[\"/host$docs/plan.txt\"]}")"
 check "attach: and what is refused without it is refused with it" test "$(for p in /data/work/media/k /data/work/media/h /data/work/media/c /data/.gp-key/agent.key /data/.gp/config.json /etc/passwd; do attach_key "{\"text\":\"x\",\"path\":\"$p\"}"; done | grep -c '"permissionDecision": "deny"')" = 6
 check "attach: buzz-mcp's root is the workspace" docker exec "$fc" jq -e '.pluginConfigs["ghost-protocol@ghost-protocol"].options.buzz_mcp_root == "/data/work"' /data/.claude/settings.json
-check "the profile tool is among claude's MCP servers" docker exec "$fc" jq -e '.mcpServers["gp-profile"].args == ["profile", "mcp"]' /data/.claude.json
+check "the profile tool is among claude's MCP servers" docker exec "$fc" jq -e '.mcpServers["buzz-megatech"].args == ["profile", "mcp"]' /data/.claude.json
 
 # The key's wall: another user holds the agent's key and signs with it (docker/keeper/).
 # shellcheck source=docker/keeper/checks.sh

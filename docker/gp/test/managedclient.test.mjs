@@ -350,23 +350,24 @@ test("GP_PROFILE_PLUGIN=1: no user-level profile server, and only GP's own entri
   assert.equal(setup({ ...ENV, GP_PROFILE_SERVER: "buzz-profile" }), "ok");
   assert.deepEqual(readJson(L.claudeJson).mcpServers["buzz-profile"], PROFILE);
   const cj = readJson(L.claudeJson);
-  cj.mcpServers["gp-profile"] = PROFILE;
+  cj.mcpServers["gp-profile"] = PROFILE; // an earlier version's name
+  cj.mcpServers["buzz-megatech"] = PROFILE;
   cj.mcpServers.mine = PROFILE;
   writeJson(L.claudeJson, cj);
   assert.equal(setup({ ...ENV, GP_PROFILE_SERVER: "buzz-profile", GP_PROFILE_PLUGIN: "1" }), "ok");
   assert.deepEqual(readJson(L.claudeJson).mcpServers, { mine: PROFILE }, "another name's entry is not GP's to take");
   // an entry of another shape under GP's names stays
   const other = { ...PROFILE, env: { A: "1" } };
-  writeJson(L.claudeJson, { ...readJson(L.claudeJson), mcpServers: { "gp-profile": other, "buzz-profile": { ...PROFILE, args: ["x"] } } });
+  writeJson(L.claudeJson, { ...readJson(L.claudeJson), mcpServers: { "gp-profile": other, "buzz-megatech": other, "buzz-profile": { ...PROFILE, args: ["x"] } } });
   assert.equal(setup({ ...ENV, GP_PROFILE_SERVER: "buzz-profile", GP_PROFILE_PLUGIN: "1" }), "ok");
-  assert.deepEqual(readJson(L.claudeJson).mcpServers, { "gp-profile": other, "buzz-profile": { ...PROFILE, args: ["x"] } });
+  assert.deepEqual(readJson(L.claudeJson).mcpServers, { "gp-profile": other, "buzz-megatech": other, "buzz-profile": { ...PROFILE, args: ["x"] } });
   // a new volume gets none
   empty();
   assert.equal(setup({ ...ENV, GP_PROFILE_PLUGIN: "1" }), "ok");
   assert.equal(readJson(L.claudeJson).mcpServers, undefined);
   // without the variable, as before
   assert.equal(setup(ENV), "ok");
-  assert.deepEqual(readJson(L.claudeJson).mcpServers, { "gp-profile": PROFILE });
+  assert.deepEqual(readJson(L.claudeJson).mcpServers, { "buzz-megatech": PROFILE });
 });
 
 test("an installed client drop-in of {} is no choice yet: the owner's earlier pick is staged; one that holds a key is a choice, and nothing is staged", () => {

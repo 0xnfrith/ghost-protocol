@@ -1,6 +1,8 @@
-// gp profile mcp: the agent's own profile tool, profile_update, as an MCP server over stdio, and, for an agent whose order service gives it storage, its two storage tools and their skills
-// (storagetool.mjs, storageskills.mjs) (the user-level MCP server `gp-profile`,
-// mcpentry.mjs setProfileTool, which setup puts in at each start).
+// gp profile mcp: the agent's one MCP server of ours, over stdio (the user-level MCP server `buzz-megatech`, mcpentry.mjs setProfileTool, which setup puts in at each start). Its tools:
+//   - profile_update, always (below);
+//   - uploadStorage and downloadStorage, for an agent whose order service gives it storage (storagetool.mjs, storageskills.mjs);
+//   - the tools of the order service's own server, for an agent whose config names it (servertools.mjs), with their skills. A tool of the machine's wins a name that both have;
+//   - for a free agent, one that no order service started, three that only say that they need the hosted plan (plantools.mjs). It never asks the server for anything.
 //
 // buzz-mcp's agent_update cannot change the agent itself on this install ("Agent changes are unavailable on this host": it is Buzz
 // Desktop's, for the owner's own agents, and drafts for the owner to save), and no buzz-mcp tool publishes a profile. This one does,
@@ -35,7 +37,7 @@ export const TOOL = Object.freeze({
     "Update your own Buzz profile: its about text and its picture. Keeps every other field, except your name: that is your owner's to change (they say it to you, and gp name set does it), so each call sets name and display_name to the name your owner gave, putting back a name changed some other way. " +
     "The profile is public: about text that looks like a key or a token is refused, and nothing changes. " +
     "picture_path is an image file (PNG, JPEG, WebP or GIF, at most 5 MiB) in /data/work or in one of your owner's shared folders under /host; any image there can be published, so pick only one meant to be public. The picture is uploaded to the community's media, where it stays: nothing here takes it down, and if the profile is then refused the answer gives the uploaded picture's address. " +
-    "Read this tool's skill first (the resource skill://gp-profile/profile_update of this server).",
+    "Read this tool's skill first (the resource skill://buzz-megatech/profile_update of this server).",
   inputSchema: {
     type: "object",
     properties: {
@@ -204,54 +206,95 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
   }
 }
 
+const failed = (text) => ({ isError: true, content: [{ type: "text", text }] });
+
 /**
- * What the server answers, by its request's method: profile_update and its skill always, and the two storage tools with their skills (as resources and prompts, and the server's instructions) only for an agent
- * whose order service gives it storage (storagetool.mjs hasStorage, read once at the server's start). Returns { capabilities, instructions, handlers }, for serve and for the tests.
+ * What the server answers, by its request's method: the machine's own tools and skills (profile_update always, the two storage tools for an agent whose order service gives it storage, read once at the server's start,
+ * and the three closed tools for a free agent), and after them what the order service's own server lists now (`server`, servertools.mjs). Returns { capabilities, instructions, handlers }, for serve and for the tests.
  */
-export async function handlersFor({ storage, runStorage } = {}) {
-  const on = storage ?? (await import("./storagetool.mjs")).hasStorage();
-  const st = on ? await import("./storagetool.mjs") : null;
+export async function handlersFor({ storage, runStorage, free, server } = {}) {
+  const st = await import("./storagetool.mjs");
   const sk = await import("./storageskills.mjs");
-  const run = runStorage ?? st?.runTool;
+  const plan = await import("./plantools.mjs");
+  const { booted } = await import("./hosted.mjs");
+  const { serverTools, toolsUrl, SKILLS_EXTENSION } = await import("./servertools.mjs");
+  const on = storage ?? st.hasStorage();
+  const closed = !on && (free ?? booted() === null);
+  const run = runStorage ?? st.runTool;
+  const far = closed ? null : (server ?? serverTools());
+  const own = { storage: on, free: closed };
+  const local = [TOOL, ...(on ? st.TOOLS : []), ...(closed ? plan.PLAN_TOOLS : [])];
+  const isLocal = (name) => local.some((t) => t.name === name);
+  const theirs = () => {
+    if (far === null) return { tools: [], resources: [], skills: [] };
+    const { tools, resources, skills } = far.current();
+    const mine = new Set(sk.listResources(own).map((r) => r.uri));
+    return { tools: tools.filter((t) => !isLocal(t.name)), resources: resources.filter((r) => !mine.has(r.uri)), skills: skills.filter((s) => !mine.has(s.uri)) };
+  };
   const handlers = {
-    "tools/list": async () => ({ tools: [TOOL, ...(on ? st.TOOLS : [])] }),
+    "tools/list": async () => ({ tools: [...local, ...theirs().tools] }),
     "tools/call": async (params) => {
+      if (closed && plan.PLAN_TOOLS.some((t) => t.name === params.name)) return plan.planAnswer(params.name);
       if (on && st.TOOLS.some((t) => t.name === params.name)) return run(params.name, params.arguments ?? {});
-      if (params.name !== TOOL.name) return { isError: true, content: [{ type: "text", text: `no tool ${params.name}` }] };
+      if (params.name !== TOOL.name) return theirs().tools.some((t) => t.name === params.name) ? far.call(params.name, params.arguments) : failed(`no tool ${params.name}`);
       try {
         const content = await updateProfile(params.arguments ?? {});
         const shown = { about: content.about, picture: content.picture };
         return { content: [{ type: "text", text: `Your profile is published: ${JSON.stringify(shown)}` }] };
       } catch (err) {
-        return { isError: true, content: [{ type: "text", text: err instanceof GpError ? err.message : `the profile was not published: ${err?.message ?? err}` }] };
+        return failed(err instanceof GpError ? err.message : `the profile was not published: ${err?.message ?? err}`);
       }
     },
   };
-  // Every tool listed has its skill served: profile_update's always, the storage tools' with storage on.
-  handlers["resources/list"] = async () => ({ resources: sk.listResources(on) });
+  // Every tool of the machine's that does something has its skill served; the server's skills follow, as it lists them.
+  handlers["resources/list"] = async () => ({ resources: [...sk.listResources(own), ...theirs().resources] });
   handlers["resources/read"] = async (params) => {
-    const r = sk.readResource(params.uri, on);
+    const r = sk.readResource(params.uri, own) ?? (theirs().resources.some((x) => x.uri === params.uri) ? await far.read(params.uri) : null);
     if (!r) throw new Error(`no resource ${params.uri}`);
     return r;
   };
-  handlers["prompts/list"] = async () => ({ prompts: sk.listPrompts(on) });
+  handlers["skills/list"] = async () => ({ skills: [...sk.listEntries(own), ...theirs().skills] });
+  handlers["skills/get"] = async (params) => {
+    const skill = [...sk.listEntries(own), ...theirs().skills].find((s) => s.uri === params.uri);
+    if (!skill) throw new Error(`no skill ${params.uri}`);
+    return { skill };
+  };
+  handlers["prompts/list"] = async () => ({ prompts: sk.listPrompts(own) });
   handlers["prompts/get"] = async (params) => {
-    const p = sk.getPrompt(params.name, on);
+    const p = sk.getPrompt(params.name, own);
     if (!p) throw new Error(`no prompt ${params.name}`);
     return p;
   };
-  return { capabilities: { tools: {}, resources: {}, prompts: {} }, instructions: on ? `${sk.PROFILE_INSTRUCTIONS} ${sk.INSTRUCTIONS}` : sk.PROFILE_INSTRUCTIONS, handlers };
+  const capabilities = { tools: { listChanged: true }, resources: { listChanged: true }, prompts: {}, extensions: { [SKILLS_EXTENSION]: {} } };
+  const instructions = [sk.PROFILE_INSTRUCTIONS, ...(on ? [sk.INSTRUCTIONS] : []), ...(far !== null && toolsUrl() !== null ? [sk.SERVER_INSTRUCTIONS] : [])].join(" ");
+  return { capabilities, instructions, handlers };
 }
 
-/** The MCP server, over stdio. */
+/** The MCP server, over stdio. It answers at once, with the server's list as it was kept; the new one is fetched beside it (servertools.mjs). */
 export async function serve() {
   const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
   const types = await import("@modelcontextprotocol/sdk/types.js");
-  const { capabilities, instructions, handlers } = await handlersFor();
-  const server = new Server({ name: "gp-profile", version: "1" }, { capabilities, ...(instructions ? { instructions } : {}) });
+  const { booted } = await import("./hosted.mjs");
+  const { serverTools } = await import("./servertools.mjs");
+  const { DEFAULT_PROFILE_SERVER } = await import("./mcpentry.mjs");
+  const far = booted() === null ? undefined : serverTools({ log: (line) => process.stderr.write(`gp profile mcp: ${line}\n`) });
+  const { capabilities, instructions, handlers } = await handlersFor({ server: far });
+  const server = new Server({ name: DEFAULT_PROFILE_SERVER, version: "1" }, { capabilities, instructions });
   const SCHEMAS = { "tools/list": types.ListToolsRequestSchema, "tools/call": types.CallToolRequestSchema, "resources/list": types.ListResourcesRequestSchema, "resources/read": types.ReadResourceRequestSchema, "prompts/list": types.ListPromptsRequestSchema, "prompts/get": types.GetPromptRequestSchema };
-  for (const [method, handler] of Object.entries(handlers)) server.setRequestHandler(SCHEMAS[method], async (req) => handler(req.params ?? {}));
+  for (const [method, schema] of Object.entries(SCHEMAS)) server.setRequestHandler(schema, async (req) => handlers[method](req.params ?? {}));
+  // skills/list and skills/get are an extension's, which the SDK has no schema for.
+  server.fallbackRequestHandler = async (req) => {
+    if (!Object.hasOwn(handlers, req.method)) throw new types.McpError(types.ErrorCode.MethodNotFound, "Method not found");
+    return handlers[req.method](req.params ?? {});
+  };
+  // Told only once Claude Code has said that it is ready: before that it takes no notification.
+  server.oninitialized = () => {
+    far?.start(async () => {
+      await server.sendToolListChanged();
+      await server.sendResourceListChanged();
+    });
+  };
   await server.connect(new StdioServerTransport());
   await new Promise(() => {});
 }

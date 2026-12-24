@@ -99,7 +99,7 @@ DEFAULT_LINES = 5
 DEFAULT_CHARS = 400
 # send, and reply_in_subthread (a reply under `parent`, so never a root: it is
 # held to the limits only when it names no parent).
-SEND_RE = re.compile(r"^mcp__.*buzz__(send|reply_in_subthread)$")
+SEND_RE = re.compile(r"^mcp__.*(?:buzz|buzz-megatech)__(send|reply_in_subthread)$")
 # A link's body: the URL characters of RFC 3986 and %, nothing else (no
 # zero-width space, no other Unicode), so prose cannot pass as one link.
 URL_RE = re.compile(r"\b(?:https?|buzz)://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", re.I)
@@ -115,7 +115,7 @@ UNTIL_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):
 MEDIA_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|mp4)$", re.I)
 MEDIA_CHARS = 20               # what one embedded image or video counts for
 NAME_MAX_BYTES = 255           # buzz-mcp's cap on an attachment's name
-SEND_NAMES = (b"buzz__send", b"buzz__reply_in_subthread")
+SEND_NAMES = (b"buzz__send", b"buzz__reply_in_subthread", b"buzz-megatech__send", b"buzz-megatech__reply_in_subthread")
 # Hook input nests a few levels at most. Past this depth the input counts as
 # unreadable, so the verdict does not depend on how deep the machine's Python
 # can parse (with an unlimited stack, Python 3.14 parses 100,000 levels).

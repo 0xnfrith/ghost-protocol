@@ -83,10 +83,11 @@
       "no_skill": []
     },
     {
-      "server": "gp-profile",
+      "server": "buzz-megatech",
       "code": [
         "docker/gp/profiletool.mjs",
-        "docker/gp/storagetool.mjs"
+        "docker/gp/storagetool.mjs",
+        "docker/gp/plantools.mjs"
       ],
       "tools": [
         {
@@ -115,7 +116,7 @@
         },
         {
           "tool": "uploadStorage",
-          "listed": "for an agent whose order service gives it storage",
+          "listed": "for an agent whose order service gives it storage; a free agent has the name alone, and hears that it needs the hosted plan",
           "skill": {
             "name": "uploadStorage",
             "file": "docker/gp/skills/uploadStorage.md",
@@ -144,7 +145,7 @@
         },
         {
           "tool": "downloadStorage",
-          "listed": "for an agent whose order service gives it storage",
+          "listed": "for an agent whose order service gives it storage; a free agent has the name alone, and hears that it needs the hosted plan",
           "skill": {
             "name": "downloadStorage",
             "file": "docker/gp/skills/downloadStorage.md",
@@ -179,6 +180,19 @@
               "description": "delete only, and required there: true, once your owner said to delete this file."
             }
           ],
+          "evals": []
+        },
+        {
+          "tool": "send_request",
+          "listed": "for a free agent, which hears that it needs the hosted plan",
+          "skill": {
+            "name": "send_request",
+            "file": "docker/gp/skills/send_request.md",
+            "description": "Feedback to the makers of GHOST Protocol, which comes with the hosted plan. On a free agent the tool sends nothing, and says where your owner can go instead.",
+            "human": "Says that sending feedback from an agent comes with the hosted plan, and names the public page for issues. It sends nothing.",
+            "human_stamp": "f32dbac0eea3df4a"
+          },
+          "params": [],
           "evals": []
         }
       ],

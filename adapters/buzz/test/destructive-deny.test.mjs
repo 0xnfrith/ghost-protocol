@@ -69,7 +69,7 @@ test("an empty option, or one that names nothing of the list, allows all ten", (
 });
 
 test("a tool named in the option is refused, and only that one", () => {
-  for (const name of [`${PLUGIN}channel_archive`, "mcp__buzz__channel_archive"]) {
+  for (const name of [`${PLUGIN}channel_archive`, "mcp__buzz__channel_archive", "mcp__buzz-megatech__channel_archive"]) {
     const r = run(call(name), "channel_archive");
     verdict(r, "deny", "channel_archive", "buzz_deny_tools");
     assert.match(r.log, /decision=deny tool=channel_archive$/m);

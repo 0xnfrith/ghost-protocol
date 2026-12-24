@@ -22,6 +22,7 @@ mjs="$(dirname "$0")/hosted-guard.mjs"
 if [ -r "$mjs" ] && command -v node >/dev/null 2>&1; then
     out=$(printf '%s' "$input" | node "$mjs") && { [ -z "$out" ] || printf '%s\n' "$out"; exit 0; }
 fi
+# The agent's own server is not Buzz: without the logic nothing says whether its tool deletes, so it is refused with the rest.
 case "$(printf '%s' "$input" | sed -n 's/.*"tool_name" *: *"mcp__[^"]*buzz__\([a-z_]*\)".*/\1/p' | head -n 1)" in
     send | reply_in_subthread | react | read | dm) exit 0 ;;
 esac

@@ -20,7 +20,8 @@
 //   .gp/claude-defaults.json   the Claude Code settings the image set once (model, effort), and those it found set or the owner picked
 //   .gp/claude-md.json         the sha256 of the CLAUDE.md the image last wrote in the home
 //   .gp/allowlist.json     the senders besides the owner, which the adapter reads again when it changes (gp allow, allow.mjs)
-//   .gp/hosted.json        {order_url, agent_pubkey, booted_at}: the agent was made by an order service (gp hosted, hosted.mjs)
+//   .gp/hosted.json        {order_url, agent_pubkey, booted_at, storage, tools_url}: the agent was made by an order service (gp hosted, hosted.mjs)
+//   .gp/server-tools.json  {url, agent, tools, resources, skills}: the server's own tools as it last listed them for this agent (servertools.mjs)
 //   .gp/pack.json          {name, sha256, skills, installed_at}: the skills pack that is installed (pack.mjs)
 //   .gp/pulse.json         {status, at}: the last busy or idle the order service took (gp hosted pulse, pulse.mjs)
 //   .gp/waking-gifs.json   {relay, there}: the waking gifs found or put on the agent's relay (gp hosted gifs, wakinggifs.mjs)
@@ -91,6 +92,7 @@ export const L = {
   claudeMdState: join(GPDIR, "claude-md.json"),
   allowlist: join(GPDIR, "allowlist.json"),
   hosted: join(GPDIR, "hosted.json"),
+  serverTools: join(GPDIR, "server-tools.json"),
   wakingGifs: join(GPDIR, "waking-gifs.json"),
   pack: join(GPDIR, "pack.json"),
   backup: join(GPDIR, "backup.json"),

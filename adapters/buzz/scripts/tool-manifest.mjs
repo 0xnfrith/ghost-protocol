@@ -10,7 +10,8 @@
 //                                               still true (or you made it so): sets the file's human_stamp to its body now
 //
 // The tools come from the servers' own lists, never a hand-typed one: the Buzz channel's src/channel-tools.mjs (all three,
-// whatever features are on: `listed` says when each one is) and gp-profile's docker/gp/profiletool.mjs and storagetool.mjs. Each
+// whatever features are on: `listed` says when each one is) and buzz-megatech's docker/gp/profiletool.mjs, storagetool.mjs and
+// plantools.mjs (what the server that hosts an agent adds to that list is that server's own to show). Each
 // tool's skill is the skill file its server serves. A tool's eval cases are the `claude plugin eval` cases under skill-evals/
 // (skill-evals/<server>/<case>/prompt.md and graders/<grader>.md) whose tool_used graders name it; a tool with none shows an
 // empty list, "not evaluated".
@@ -38,6 +39,7 @@ const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 export async function servers() {
   const profile = await import("../../../docker/gp/profiletool.mjs");
   const storage = await import("../../../docker/gp/storagetool.mjs");
+  const plan = await import("../../../docker/gp/plantools.mjs");
   return [
     {
       server: "buzz-channel",
@@ -46,10 +48,10 @@ export async function servers() {
       tools: CHANNEL_TOOLS.map(({ tool, listed }) => ({ tool, listed })),
     },
     {
-      server: "gp-profile",
-      code: ["docker/gp/profiletool.mjs", "docker/gp/storagetool.mjs"],
+      server: "buzz-megatech",
+      code: ["docker/gp/profiletool.mjs", "docker/gp/storagetool.mjs", "docker/gp/plantools.mjs"],
       skillDir: join(REPO, "docker", "gp", "skills"),
-      tools: [{ tool: profile.TOOL, listed: "always" }, ...storage.TOOLS.map((tool) => ({ tool, listed: "for an agent whose order service gives it storage" }))],
+      tools: [{ tool: profile.TOOL, listed: "always" }, ...storage.TOOLS.map((tool) => ({ tool, listed: "for an agent whose order service gives it storage; a free agent has the name alone, and hears that it needs the hosted plan" })), { tool: plan.SEND_REQUEST, listed: "for a free agent, which hears that it needs the hosted plan" }],
     },
   ];
 }

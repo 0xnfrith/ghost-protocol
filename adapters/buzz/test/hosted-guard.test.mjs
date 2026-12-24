@@ -98,6 +98,27 @@ test("the owner's signed `/allow <tool>` opens that tool and no other", () => {
   }
 });
 
+test("a tool of the agent's own server: one that deletes needs the owner's `/allow`, under any name, and every other passes, a new one too", () => {
+  const none = keep(sign("/allow none"));
+  for (const prefix of ["mcp__buzz-megatech__", "mcp__plugin_x_buzz-megatech__"]) {
+    for (const tool of ["profile_update", "uploadStorage", "downloadStorage", "list_posts", "something_new", "deleted_things", "send"]) {
+      verdict(run(call(`${prefix}${tool}`), { guard: none }), "allow");
+    }
+    for (const tool of ["delete", "repo", "delete_note", "note_remove", "revoke_key", "channel_archive"]) {
+      const r = run(call(`${prefix}${tool}`), { guard: none });
+      verdict(r, "deny", `/allow ${tool}`, "Nothing was changed");
+      assert.ok(!r.log.includes(CANARY));
+      verdict(run(call(`${prefix}${tool}`), { guard: keep(sign(`/allow ${tool}`)) }), "allow");
+      verdict(run(call(`${prefix}${tool}`), { guard: keep(sign("/allow all")) }), "allow");
+      verdict(run(call(`${prefix}${tool}`), { guard: keep(sign("/allow mem_rm")) }), "deny");
+    }
+    for (const tool of ["deleteNote", "Delete-Note"]) verdict(run(call(`${prefix}${tool}`), { guard: none }), "deny");
+  }
+  verdict(run(call("mcp__buzz-megatech__delete_note")), "allow"); // no hosted agent: the hook does nothing
+  // Only the agent's own server is read so: a Buzz tool that no list has is off as before, whatever the owner allowed.
+  verdict(run(call(`${PLUGIN}delete_note`), { guard: keep(sign("/allow delete_note")) }), "deny");
+});
+
 test("`/allow all` opens every destructive tool, and a later `/allow none` closes them again", () => {
   const all = keep(sign("/allow all"));
   for (const tool of DESTRUCTIVE) verdict(run(call(`${PLUGIN}${tool}`), { guard: all }), "allow");
@@ -255,5 +276,6 @@ test("hooks.json wires it for every Buzz tool and every tool of the buzz channel
   for (const tool of [...DESTRUCTIVE, ...SAFE, ...OFF, "something_new"]) assert.ok(re.test(`${PLUGIN}${tool}`) && re.test(`mcp__buzz__${tool}`), tool);
   for (const tool of ["send2", "Delete", "delete-it"]) assert.ok(re.test(`${PLUGIN}${tool}`), `${tool}: a name that is on no list still reaches the hook, which refuses it`);
   for (const tool of [...CHANNEL_SAFE, "something_new"]) assert.ok(re.test(`${CHANNEL}${tool}`) && re.test(`mcp__buzz-channel__${tool}`), tool);
+  for (const name of ["mcp__buzz-megatech__delete_note", "mcp__plugin_x_buzz-megatech__anything_new"]) assert.ok(re.test(name), name);
   for (const name of ["Bash", "mcp__plugin_ghost-protocol_buzz-chan__status", "mcp__other__send", "mcp__claude-in-chrome__navigate", "buzz__send", "buzz-channel__status"]) assert.ok(!re.test(name), name);
 });

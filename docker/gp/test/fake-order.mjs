@@ -46,6 +46,7 @@ export async function fakeOrder({ pack = null } = {}) {
     ...(s.zernioKey === undefined ? {} : { zernioKey: s.zernioKey }),
     ...(s.trendtrack === undefined ? {} : { trendtrack: s.trendtrack }),
     ...(s.storage === undefined ? {} : { storage: s.storage }),
+    ...(s.toolsUrl === undefined ? {} : { toolsUrl: s.toolsUrl }),
     ...(s.backup === undefined ? {} : { backup: s.backup }),
     ...(s.restoreUrl ? { restore: { run: s.restore.run, url: s.restoreUrl } } : {}),
     ...(s.pack === null ? { pack: null } : { pack: { name: s.pack.name, sha256: s.pack.sha256, url: s.packUrl ?? `${s.origin}/v1/machine/pack?${s.pack.query}`, expiresAt: Date.now() + 300_000 } }),

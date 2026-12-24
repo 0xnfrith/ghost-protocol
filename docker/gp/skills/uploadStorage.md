@@ -3,7 +3,7 @@ name: uploadStorage
 description: Put a file into your own storage, and share it with someone by a link that ends and that you can turn off. Use it when your owner wants a file kept, or sent to someone else.
 human: Keeps a file in this agent's own storage, and can share it by a link that stops working after some days.
 human_stamp: 4d8f464a3cbec67b
-server: gp-profile
+server: buzz-megatech
 tool: uploadStorage
 fields: path, share, shareDays
 ---

@@ -34,7 +34,7 @@
         ]
       },
       {
-        "matcher": "^mcp__.*buzz__(delete|channel_delete|channel_archive|channel_leave|channel_move|member_remove|mem_rm|notes_rm|solo_worker_archive|solo_worker_stop)$",
+        "matcher": "^mcp__.*(buzz|buzz-megatech)__(delete|channel_delete|channel_archive|channel_leave|channel_move|member_remove|mem_rm|notes_rm|solo_worker_archive|solo_worker_stop)$",
         "hooks": [
           {
             "type": "command",
@@ -44,7 +44,7 @@
         ]
       },
       {
-        "matcher": "^mcp__.*(buzz|buzz-channel)__.+$",
+        "matcher": "^mcp__.*(buzz|buzz-channel|buzz-megatech)__.+$",
         "hooks": [
           {
             "type": "command",
@@ -54,7 +54,7 @@
         ]
       },
       {
-        "matcher": "^mcp__.*buzz__(send|reply_in_subthread)$",
+        "matcher": "^mcp__.*(buzz|buzz-megatech)__(send|reply_in_subthread)$",
         "hooks": [
           {
             "type": "command",
@@ -64,7 +64,7 @@
         ]
       },
       {
-        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|mcp__.*buzz__(send|reply_in_subthread|edit))$",
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|mcp__.*(buzz|buzz-megatech)__(send|reply_in_subthread|edit))$",
         "hooks": [
           {
             "type": "command",
@@ -84,7 +84,7 @@
         ]
       },
       {
-        "matcher": "^(Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*buzz__(send|reply_in_subthread|edit))$",
+        "matcher": "^(Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*(buzz|buzz-megatech)__(send|reply_in_subthread|edit))$",
         "hooks": [
           {
             "type": "command",

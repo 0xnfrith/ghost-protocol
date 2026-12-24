@@ -130,7 +130,7 @@ function said(fn) {
 test("GP_PROFILE_SERVER names the profile tool's server in Claude's file, and the default entry this image wrote before is taken out, once", () => {
   const servers = () => readJson(L.claudeJson).mcpServers ?? {};
   assert.equal(said(() => setup({})).result, "ok");
-  assert.ok("gp-profile" in servers(), "the default name where the box names none");
+  assert.ok("buzz-megatech" in servers(), "the default name where the box names none");
   const { result, out } = said(() => setup({ GP_PROFILE_SERVER: "buzz-profile" }));
   assert.equal(result, "ok");
   assert.deepEqual(Object.keys(servers()), ["buzz-profile"]);
@@ -142,9 +142,27 @@ test("GP_PROFILE_SERVER names the profile tool's server in Claude's file, and th
   const bad = said(() => setup({ GP_PROFILE_SERVER: "Bad Name" }));
   assert.equal(bad.result, "ok");
   assert.match(bad.out, /GP_PROFILE_SERVER is not a name this image can use/);
-  assert.ok("gp-profile" in servers());
+  assert.ok("buzz-megatech" in servers());
   // the persona names no server: the tool is profile_update under any
-  assert.doesNotMatch(readFileSync(L.persona, "utf8"), /gp-profile/);
+  assert.doesNotMatch(readFileSync(L.persona, "utf8"), /gp-profile|buzz-megatech/);
+});
+
+test("a hosted agent whose box names a server that its checks do not read has the tool once, under the default name, and an earlier start's entry goes", () => {
+  const servers = () => readJson(L.claudeJson).mcpServers ?? {};
+  assert.equal(said(() => setup({ GP_PROFILE_SERVER: "buzz-profile" })).result, "ok");
+  assert.ok("buzz-profile" in servers());
+  const before = existsSync(L.hosted) ? readFileSync(L.hosted) : null;
+  writeJson(L.hosted, { order_url: "https://order.example", agent_pubkey: "ab".repeat(32) });
+  try {
+    for (const more of [{}, { GP_PROFILE_PLUGIN: "1" }]) {
+      writeJson(L.claudeJson, { ...readJson(L.claudeJson), mcpServers: { "buzz-profile": { type: "stdio", command: "gp", args: ["profile", "mcp"] }, mine: { command: "x" } } });
+      assert.equal(said(() => setup({ GP_PROFILE_SERVER: "buzz-profile", ...more })).result, "ok");
+      assert.deepEqual(Object.keys(servers()).sort(), more.GP_PROFILE_PLUGIN ? ["mine"] : ["buzz-megatech", "mine"]);
+    }
+  } finally {
+    if (before === null) rmSync(L.hosted, { force: true });
+    else writeFileSync(L.hosted, before);
+  }
 });
 
 test("a persona the box was given becomes the system prompt: it, the layout, the core memory and the Buzz rules", () => {

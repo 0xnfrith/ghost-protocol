@@ -67,7 +67,7 @@ run '{"hook_event_name":"PreToolUse","session_id":"s4","tool_name":"MultiEdit","
 check "multiedit: each edit's new text" ctx_has '"grommet" is retired'
 run '{"hook_event_name":"PreToolUse","session_id":"s5","tool_name":"NotebookEdit","tool_input":{"notebook_path":"/w/n.ipynb","new_source":"bloop()"}}'
 check "notebookedit: the new source" ctx_has '^Glossary: n.ipynb uses a retired name'
-for tool in mcp__plugin_x_buzz__send mcp__buzz__reply_in_subthread mcp__plugin_x_buzz__edit; do
+for tool in mcp__plugin_x_buzz__send mcp__buzz__reply_in_subthread mcp__plugin_x_buzz__edit mcp__buzz-megatech__send; do
     run "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s6-$tool\",\"tool_name\":\"$tool\",\"tool_input\":{\"channel\":\"c\",\"text\":\"the bloop is up\"}}"
     check "$tool: the message" ctx_has '^Glossary: this message uses a retired name'
 done

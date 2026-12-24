@@ -540,7 +540,7 @@ test("a change to tests alone does not call the evals", () => {
   assert.deepEqual(pullRequest({ "adapters/buzz/test/reply.test.mjs": "x\n" }), ["install-test", "adapter-tests", "gates"]);
   assert.deepEqual(pullRequest({ "install/test/install.test.sh": "x\n" }), ["install-test", "gates"]);
   assert.deepEqual(pullRequest({ "docker/gp/test/gp.test.mjs": "x\n" }), ["tool-tests", "gates"]);
-  assert.deepEqual(pullRequest({ "docker/gp/skills/profile_update.md": "x\n" }), ["adapter-tests", "tool-tests", "evals", "gates"], "the Tools manifest test reads gp-profile's skills");
+  assert.deepEqual(pullRequest({ "docker/gp/skills/profile_update.md": "x\n" }), ["adapter-tests", "tool-tests", "evals", "gates"], "the Tools manifest test reads buzz-megatech's skills");
   assert.deepEqual(pullRequest({ "tools/release/t/quickstart.sh": "x\n" }), ["install-test", "tool-tests", "gates"]);
   // The tests of the evals themselves are part of the suite: evals/ci/run runs evals/test first.
   assert.deepEqual(pullRequest({ "evals/test": "x\n" }), ["evals", "gates"]);

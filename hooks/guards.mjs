@@ -32,7 +32,7 @@ export const NAMES = ["secrets", "environment", "buzz-links", "bare-ids", "on-be
 const STRICT = new Set(["secrets", "environment"]);
 const MAX_INPUT = 4 * 1024 * 1024;
 const MAX_FILE = 1024 * 1024;
-const BUZZ_TEXT = /^mcp__.*buzz__(send|reply_in_subthread|edit)$/;
+const BUZZ_TEXT = /^mcp__.*(?:buzz|buzz-megatech)__(send|reply_in_subthread|edit)$/;
 const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const PROSE = /(?:\.(?:md|mdx|markdown|txt|rst|org|adoc)|(?:^|\/)[^./]+)$/i;
 const TO_A_FILE = /(?<![0-9&])>{1,2}(?![&(])|\btee\b/;
@@ -78,7 +78,7 @@ export function ownerKeys(env = process.env) {
  * True when a send that starts a thread mentions a key that is not the owner's; false when it mentions the owner's alone.
  */
 export function toSomeoneElse(tool, input, owners) {
-  if (!/buzz__send$/.test(tool)) return undefined;
+  if (!/(?:buzz|buzz-megatech)__send$/.test(tool)) return undefined;
   if (typeof input.reply === "string" && input.reply.trim()) return undefined;
   if (input.audience === "agents") return undefined;
   const m = Array.isArray(input.mentions) ? input.mentions.filter((x) => typeof x === "string" && x.trim()) : [];
@@ -180,7 +180,7 @@ async function main(env = process.env) {
     data = JSON.parse(raw);
   } catch {
     // Input that cannot be read: refused when it names a tool that secrets or environment checks, and that guard is on.
-    const strictOn = (/"Bash"/.test(raw) && !off.has("environment")) || (/buzz__(send|reply_in_subthread|edit)/.test(raw) && !off.has("secrets"));
+    const strictOn = (/"Bash"/.test(raw) && !off.has("environment")) || (/(?:buzz|buzz-megatech)__(send|reply_in_subthread|edit)/.test(raw) && !off.has("secrets"));
     if (strictOn) deny("GHOST Protocol's guards could not read this call, so it could not be checked for a secret or an environment dump. Make the call again, plainly.");
     return;
   }

@@ -28,7 +28,7 @@ set -euo pipefail
 #                  install from, and commit to that copy's VOCABULARY.md (keyservice.test.sh)
 #   adapter-tests  the Buzz adapter; its load-proof test also runs the load-proof hook, which sources hooks/lib/ and install/lib/,
 #                  against the fake relay, with a manifest fixture; and its Tools manifest test (test/tool-manifest.test.mjs) reads
-#                  gp-profile's tools and skills, so the image's gp/ (but not its tests) calls it too
+#                  buzz-megatech's tools and skills, so the image's gp/ (but not its tests) calls it too
 #   rollout-check-test  the rollout check and, because its tests run the hooks that keep the session id and the turn marker and write
 #                  the proof (and the manifests they read), those hooks
 #   backlog-test   the backlog (backlog/), and the plugin manifest, whose settings its tests hold against the settings reader

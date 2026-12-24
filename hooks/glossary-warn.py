@@ -21,7 +21,7 @@ import sys
 import time
 
 TEXT_TOOLS = {"Write": ("content",), "Edit": ("new_string",), "NotebookEdit": ("new_source",)}
-BUZZ = re.compile(r"^mcp__.*buzz__(send|reply_in_subthread|edit)$")
+BUZZ = re.compile(r"^mcp__.*(?:buzz|buzz-megatech)__(send|reply_in_subthread|edit)$")
 MAX_WORDS = 2000
 MAX_TEXT = 1_000_000
 

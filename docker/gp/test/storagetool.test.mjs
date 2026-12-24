@@ -223,8 +223,8 @@ test("list, share, unshare and delete are the service's, and each action takes i
 
 test("the server lists the storage tools, their skills and its instructions only where the agent has storage; profile_update's skill always", async () => {
   setUp({ storage: false });
-  const off = await handlersFor();
-  assert.deepEqual([(await off.handlers["tools/list"]()).tools.map((t) => t.name), off.instructions, Object.keys(off.capabilities)], [["profile_update"], sk.PROFILE_INSTRUCTIONS, ["tools", "resources", "prompts"]]);
+  const off = await handlersFor({ free: false });
+  assert.deepEqual([(await off.handlers["tools/list"]()).tools.map((t) => t.name), off.instructions, Object.keys(off.capabilities).sort()], [["profile_update"], sk.PROFILE_INSTRUCTIONS, ["extensions", "prompts", "resources", "tools"]]);
   assert.deepEqual((await off.handlers["resources/list"]()).resources.map((r) => r.uri), [sk.PROFILE_URI], "profile_update's skill alone");
   assert.deepEqual((await off.handlers["prompts/list"]()).prompts.map((p) => p.name), ["profile_update"]);
   await assert.rejects(off.handlers["resources/read"]({ uri: "skill://storage/uploadStorage" }), "no storage skill without storage");
@@ -232,7 +232,7 @@ test("the server lists the storage tools, their skills and its instructions only
   setUp({ storage: true });
   const on = await handlersFor({ runStorage: async (name, args) => ({ content: [{ type: "text", text: `ran ${name} ${JSON.stringify(args)}` }] }) });
   assert.deepEqual((await on.handlers["tools/list"]()).tools.map((t) => t.name), ["profile_update", "uploadStorage", "downloadStorage"]);
-  assert.deepEqual(Object.keys(on.capabilities).sort(), ["prompts", "resources", "tools"]);
+  assert.deepEqual(Object.keys(on.capabilities).sort(), ["extensions", "prompts", "resources", "tools"]);
   assert.match(on.instructions, /read skill:\/\/storage\/uploadStorage before you call uploadStorage/);
   assert.deepEqual((await on.handlers["resources/list"]()).resources.map((r) => [r.uri, r.mimeType]), [[sk.PROFILE_URI, "text/markdown"], ["skill://storage/uploadStorage", "text/markdown"], ["skill://storage/downloadStorage", "text/markdown"]]);
   const read = await on.handlers["resources/read"]({ uri: "skill://storage/downloadStorage" });
@@ -254,8 +254,8 @@ test("over stdio, as Claude Code starts it: gp profile mcp answers initialize wi
   try {
     assert.match(client.getInstructions() ?? "", /skill:\/\/storage\/downloadStorage/);
     assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ["profile_update", "uploadStorage", "downloadStorage"]);
-    assert.match(client.getInstructions() ?? "", /skill:\/\/gp-profile\/profile_update/);
-    assert.deepEqual((await client.listResources()).resources.map((r) => r.uri), ["skill://gp-profile/profile_update", "skill://storage/uploadStorage", "skill://storage/downloadStorage"]);
+    assert.match(client.getInstructions() ?? "", /skill:\/\/buzz-megatech\/profile_update/);
+    assert.deepEqual((await client.listResources()).resources.map((r) => r.uri), ["skill://buzz-megatech/profile_update", "skill://storage/uploadStorage", "skill://storage/downloadStorage"]);
     assert.match((await client.readResource({ uri: "skill://storage/uploadStorage" })).contents[0].text, /^---\nname: uploadStorage/);
     assert.deepEqual((await client.listPrompts()).prompts.map((p) => p.name), ["profile_update", "uploadStorage", "downloadStorage"]);
     const refused = await client.callTool({ name: "downloadStorage", arguments: { action: "nope" } });

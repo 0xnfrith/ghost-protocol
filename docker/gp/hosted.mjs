@@ -17,7 +17,6 @@ import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 import { agentSigner, hasAgent, keepKey, keySigner } from "./signer.mjs";
 import { pluginOptions, slugOf } from "./setup.mjs";
 import { candidateDir, flagged as managedBaseline, prepare as prepareBaseline } from "./managed.mjs";
-import { verifyAuthTag } from "./nipoa.mjs";
 import { adapter } from "./paths.mjs";
 import { ensureAllowlist, setOrderSenders } from "./allow.mjs";
 import { refusePrivateRelay } from "./relayaddr.mjs";
@@ -30,6 +29,9 @@ import { setZernioTools } from "./zernio.mjs";
 import { parseRecipient } from "./age.mjs";
 import { stepTimes } from "./steps.mjs";
 import { retireTrendTrackerTools, setTrendTrackerTools, setChromeTools } from "./mcpentry.mjs";
+
+// The adapter's own check, not by way of nipoa.mjs: that one also signs, with a package that only the image has beside gp/, and the adapter's tests load this file from a checkout.
+const { verifyAuthTag } = await import(adapter("src/attestation.mjs"));
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const ZERNIO_KEY = /^[A-Za-z0-9_.\-]{16,400}$/;
@@ -52,16 +54,17 @@ export function orderOrigin(raw) {
   return u.origin;
 }
 
-// One request to the order service. Returns { status, body } where body is the parsed JSON or null; the answer is read under a cap (`max`, 64 KiB unless the caller names one: a storage listing is larger), and a redirect is an error.
+// One request to the order service. Returns { status, body, retryAfter } where body is the parsed JSON or null and retryAfter the header as it came; the answer is read under a cap (`max`, 64 KiB unless the caller names one: a storage listing is larger), and a redirect is an error.
 // It waits `wait` ms for the whole answer: twenty seconds, unless the caller knows that the service has more to do first (a backup's report, backuprun.mjs).
-export async function request(origin, method, path, { body, authorization, fetchImpl, max = MAX_ANSWER, wait = 20_000 }) {
-  const headers = { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(authorization ? { authorization } : {}) };
+export async function request(origin, method, path, { body, authorization, fetchImpl, max = MAX_ANSWER, wait = 20_000, headers: more = {} }) {
+  const headers = { ...more, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(authorization ? { authorization } : {}) };
   let res;
   try {
     res = await fetchImpl(new URL(path, origin), { method, headers, body, redirect: "error", signal: AbortSignal.timeout(wait) });
   } catch {
     throw new GpError("order-unreachable", "the order service did not answer");
   }
+  const retryAfter = res.headers?.get?.("retry-after") ?? null;
   const chunks = [];
   let n = 0;
   for await (const c of res.body ?? []) {
@@ -70,9 +73,9 @@ export async function request(origin, method, path, { body, authorization, fetch
     chunks.push(c);
   }
   try {
-    return { status: res.status, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+    return { status: res.status, body: JSON.parse(Buffer.concat(chunks).toString("utf8")), retryAfter };
   } catch {
-    return { status: res.status, body: null };
+    return { status: res.status, body: null, retryAfter };
   }
 }
 
@@ -80,6 +83,17 @@ export async function request(origin, method, path, { body, authorization, fetch
 // one copy (src/nip98.mjs), which the relay connection's WebSocket upgrade signs with too.
 export async function nip98(signer, origin, method, path, body) {
   return (await import(adapter("src/nip98.mjs"))).nip98(signer, origin, method, path, body);
+}
+
+/** The address of the server's own tools (servertools.mjs), as the config names it, or null: https (http on the machine itself), written as it prints, with no credentials, query or fragment. An address of another shape is none, and never stops the agent. */
+export function toolsAddress(raw) {
+  try {
+    const u = new URL(raw);
+    const ok = typeof raw === "string" && raw.length <= 300 && u.href === raw && (u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK.test(u.hostname))) && !u.username && !u.password && !u.search && !u.hash;
+    return ok ? raw : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The config's own checks. `owner` is the owner the first boot set, or null at the first boot. Returns the config as it is used. */
@@ -103,7 +117,7 @@ export function checkConfig(c, { owner = null } = {}) {
   if (c.trendtrack !== undefined && c.trendtrack !== null && typeof c.trendtrack !== "boolean") throw bad("trendtrack is not true, false or null");
   if (c.storage !== undefined && c.storage !== null && typeof c.storage !== "boolean") throw bad("storage is not true, false or null");
   // Questions that are not of the shape are none: they never stop the agent from starting.
-  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, backup, trendtrack: c.trendtrack !== false, storage: c.storage === true, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
+  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, backup, trendtrack: c.trendtrack !== false, storage: c.storage === true, toolsUrl: toolsAddress(c.toolsUrl), name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
 }
 
 // What a checked config puts in the volume. The relay is checked first, and a refused one is not written. Nothing here writes the agent's own key.
@@ -143,8 +157,9 @@ async function apply(cfg, { lookup }) {
   if (cfg.trendtrack) setTrendTrackerTools(true);
   else retireTrendTrackerTools();
   // Whether the agent has its own file storage (storagetool.mjs): the profile tool's server lists the two storage tools only where the last config said so. No word on it is none.
+  // And where the tools of the server are (servertools.mjs): no address, no such tools.
   const h = readJson(L.hosted);
-  if (Object.keys(h).length > 0 && h.storage !== cfg.storage) writeJson(L.hosted, { ...h, storage: cfg.storage });
+  if (Object.keys(h).length > 0 && (h.storage !== cfg.storage || (h.tools_url ?? null) !== cfg.toolsUrl)) writeJson(L.hosted, { ...h, storage: cfg.storage, tools_url: cfg.toolsUrl });
   // The browser tools, when the image has them (GP_CHROME_MCP_JS names the server's script): the agent's claude drives the machine's one shared Chrome (gp chrome).
   setChromeTools(existsSync(process.env.GP_CHROME_MCP_JS ?? ""));
 }

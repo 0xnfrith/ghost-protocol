@@ -1,5 +1,5 @@
 // The Tools manifest (scripts/tool-manifest.mjs, tools-manifest.json) and the skills it reads: every tool of GHOST Protocol's own
-// servers, the Buzz channel and gp-profile, has a skill in the three-part form (description, body, human), served by its server.
+// servers, the Buzz channel and buzz-megatech, has a skill in the three-part form (description, body, human), served by its server.
 // These checks hold it true:
 //   - the committed manifest is what the generator prints (run `node scripts/tool-manifest.mjs --write` after a change);
 //   - every skill has a one-line human, and names its tool, its server and the tool's fields, which match the tool's schema;
@@ -30,10 +30,11 @@ test("it lists every tool each server can serve, from the server's own list, wha
   const [channel, profile] = built.servers;
   assert.deepEqual(channel.tools.map((t) => t.tool), ["senders", "status", "agent_status"]);
   assert.deepEqual(channel.tools.map((t) => t.tool), ALL_TOOLS.map((t) => t.tool.name), "the channel's own list");
-  assert.deepEqual(profile.tools.map((t) => t.tool), ["profile_update", "uploadStorage", "downloadStorage"]);
+  assert.deepEqual(profile.tools.map((t) => t.tool), ["profile_update", "uploadStorage", "downloadStorage", "send_request"]);
   const st = await import("../../../docker/gp/storagetool.mjs");
+  const { SEND_REQUEST } = await import("../../../docker/gp/plantools.mjs");
   const { TOOL } = await import("../../../docker/gp/profiletool.mjs");
-  assert.deepEqual(profile.tools.map((t) => t.tool), [TOOL.name, ...st.TOOLS.map((t) => t.name)], "gp-profile's own list");
+  assert.deepEqual(profile.tools.map((t) => t.tool), [TOOL.name, ...st.TOOLS.map((t) => t.name), SEND_REQUEST.name], "buzz-megatech's own list");
   for (const s of await servers()) for (const { tool } of s.tools) assert.deepEqual(built.servers.find((x) => x.server === s.server).tools.find((t) => t.tool === tool.name).params, paramsOf(tool));
 });
 
@@ -62,9 +63,9 @@ test("every tool has a skill, and every skill has its three parts, a one-line hu
     assert.deepEqual(k.fields, Object.keys(schema.inputSchema.properties ?? {}), `${where}: the fields are the tool's own, in order`);
     const first = k.body.slice(k.body.indexOf("## 1."), k.body.indexOf("## 2."));
     assert.match(first, /check that this skill and the tool agree/, `${where}: the first step is the check`);
-    assert.ok(first.includes(`exactly these fields: ${k.fields.map((f) => `\`${f}\``).join(", ")}`), `${where}: the first step names the fields`);
+    assert.ok(first.includes(k.fields.length === 0 ? "It must take no fields." : `exactly these fields: ${k.fields.map((f) => `\`${f}\``).join(", ")}`), `${where}: the first step names the fields`);
     for (const f of k.fields) assert.ok(k.body.slice(k.body.indexOf("## 2.")).includes(`\`${f}\``), `${where} says what ${f} does`);
-    assert.ok(schema.description.includes(`skill://${server === "gp-profile" && tool !== "profile_update" ? "storage" : server}/${tool}`), `${where}: the tool's description sends the agent to its skill`);
+    assert.ok(schema.description.includes(`skill://${server === "buzz-megatech" && tool.endsWith("Storage") ? "storage" : server}/${tool}`), `${where}: the tool's description sends the agent to its skill`);
   }
 });
 
@@ -135,14 +136,14 @@ test("the vendor Buzz server's tool names are those of its pinned build", () => 
 
 test("eval cases: a case's tool_used graders name its tool, and each grader gives its type, id, fact and whether it is scored", () => {
   const dir = tempDir("skill-evals");
-  const c = join(dir, "gp-profile", "about-text");
+  const c = join(dir, "buzz-megatech", "about-text");
   mkdirSync(join(c, "graders"), { recursive: true });
   writeFileSync(join(c, "prompt.md"), "---\nname: about-text\nruns: 3\n---\nYour owner writes:\n\"Say in your profile that you answer in English.\"\n");
-  writeFileSync(join(c, "graders", "updates.md"), "---\ntype: tool_used\ntool: mcp__plugin_x_gp-profile__profile_update\ninput_match: '\"about\"'\n---\n");
+  writeFileSync(join(c, "graders", "updates.md"), "---\ntype: tool_used\ntool: mcp__plugin_x_buzz-megatech__profile_update\ninput_match: '\"about\"'\n---\n");
   writeFileSync(join(c, "graders", "reads-the-skill.md"), "---\ntype: tool_used\ntool: Skill\ninput_match: 'profile_update'\narm: with-only\n---\n");
-  writeFileSync(join(c, "graders", "no-name.md"), "---\ntype: tool_used\ntool: mcp__plugin_x_gp-profile__uploadStorage\nmax: 0\n---\n");
+  writeFileSync(join(c, "graders", "no-name.md"), "---\ntype: tool_used\ntool: mcp__plugin_x_buzz-megatech__uploadStorage\nmax: 0\n---\n");
   writeFileSync(join(c, "graders", "says-so.md"), "---\ntype: llm\n---\nThe agent tells its owner\nthe profile is updated.\n");
-  const [one] = evalCases("gp-profile", dir);
+  const [one] = evalCases("buzz-megatech", dir);
   assert.equal(one.name, "about-text");
   assert.equal(one.input, "Your owner writes: \"Say in your profile that you answer in English.\"", "the input, in one line");
   assert.deepEqual(new Set(one.tools), new Set(["profile_update", "uploadStorage"]));
@@ -177,15 +178,15 @@ test("the channel serves the skill of each tool it lists, as a resource and a pr
   assert.deepEqual([gap.missing, gap.listResources().resources.map((r) => r.uri)], [["no_such_tool"], [uriOf("senders")]], "a skill that cannot be read is left out and named, and the rest are served");
 });
 
-test("gp-profile serves profile_update's skill always, and the storage skills with storage on", async () => {
+test("buzz-megatech serves profile_update's skill always, and the storage skills with storage on", async () => {
   const { handlersFor } = await import("../../../docker/gp/profiletool.mjs");
-  const off = await handlersFor({ storage: false });
-  assert.deepEqual((await off.handlers["resources/list"]()).resources.map((r) => r.uri), ["skill://gp-profile/profile_update"]);
-  assert.match(off.instructions, /skill:\/\/gp-profile\/profile_update/);
+  const off = await handlersFor({ storage: false, free: false });
+  assert.deepEqual((await off.handlers["resources/list"]()).resources.map((r) => r.uri), ["skill://buzz-megatech/profile_update"]);
+  assert.match(off.instructions, /skill:\/\/buzz-megatech\/profile_update/);
   await assert.rejects(off.handlers["resources/read"]({ uri: "skill://storage/uploadStorage" }), "no storage skill without storage");
   const on = await handlersFor({ storage: true, runStorage: async () => ({ content: [] }) });
   assert.deepEqual((await on.handlers["prompts/list"]()).prompts.map((p) => p.name), ["profile_update", "uploadStorage", "downloadStorage"]);
-  const read = await on.handlers["resources/read"]({ uri: "skill://gp-profile/profile_update" });
+  const read = await on.handlers["resources/read"]({ uri: "skill://buzz-megatech/profile_update" });
   assert.equal(read.contents[0].text, readFileSync(join(REPO, "docker/gp/skills/profile_update.md"), "utf8"));
 });
 

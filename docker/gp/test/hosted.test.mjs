@@ -360,6 +360,27 @@ test("the config's word on storage is kept in the hosted state: true is storage,
   await s.close();
 });
 
+test("the address of the server's tools is kept in the hosted state, a config without one takes it out, and one of another shape is none and stops nothing", async () => {
+  reset();
+  const s = await fakeOrder();
+  await boot(s);
+  assert.equal(readJson(L.hosted).tools_url ?? null, null);
+  const good = "https://tools.example/agent/mcp";
+  const now = async (v) => {
+    s.toolsUrl = v;
+    assert.equal((await gp(["sync"])).code, 0, String(v));
+    return readJson(L.hosted).tools_url;
+  };
+  assert.equal(await now(good), good);
+  assert.deepEqual([readJson(L.hosted).order_url, readJson(L.hosted).agent_pubkey], [s.origin, s.agentPubkey], "and the rest of the state is as it was");
+  assert.equal(await now("http://127.0.0.1:8080/agent/mcp"), "http://127.0.0.1:8080/agent/mcp");
+  for (const bad of [undefined, null, "", 7, [good], "http://tools.example/agent/mcp", "https://a:b@example.com/x", `${good}?a=1`, `${good}#x`, "https://TOOLS.example/x", "file:///etc/passwd", "not an address", `https://tools.example/${"x".repeat(300)}`]) {
+    await now(good);
+    assert.equal(await now(bad), null, String(bad));
+  }
+  await s.close();
+});
+
 test("the config's backup recipient is kept in .gp/backup.json, removed when the config names none, and a recipient that is not one is refused", async () => {
   reset();
   const { newIdentity, recipientOf } = await import("../age.mjs");

@@ -21,10 +21,10 @@ const pin = read(ADAPTER, "buzz-mcp.pin").match(/^commit=([0-9a-f]{40})$/m)?.[1]
 const listFile = read(ADAPTER, "buzz-mcp.tools");
 const listed = listFile.split("\n").filter((l) => l && !l.startsWith("#") && !l.startsWith("commit="));
 
-/** The tool names that text spells as `buzz__<name>` or `buzz__(<a>|<b>)`, with the file's matchers' groups opened. */
+/** The tool names that text spells as `buzz__<name>` or `buzz__(<a>|<b>)`, or after `(buzz|buzz-megatech)__`, with the file's matchers' groups opened. */
 function namedIn(text) {
   const names = new Set();
-  for (const m of text.matchAll(/buzz__\(?([a-z][a-z0-9_]*(?:\|[a-z][a-z0-9_]*)*)\)?/g)) {
+  for (const m of text.matchAll(/(?:buzz|\|buzz-megatech\))__\(?([a-z][a-z0-9_]*(?:\|[a-z][a-z0-9_]*)*)\)?/g)) {
     for (const name of m[1].split("|")) names.add(name);
   }
   return names;

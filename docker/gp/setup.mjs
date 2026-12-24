@@ -31,7 +31,7 @@ import { GP_ROOT, shared } from "./paths.mjs";
 import { CORE_MEMORY_MD, PROMPT_MAX, givenParts, systemPrompt } from "./prompt.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
 import { currentFolders, foldersText } from "./folders.mjs";
-import { DEFAULT_PROFILE_SERVER, profileFromPlugin, profileServerName, retireProfileTool, setProfileTool } from "./mcpentry.mjs";
+import { DEFAULT_PROFILE_SERVER, OLD_PROFILE_SERVER, profileFromPlugin, profileServerName, retireProfileTool, setProfileTool } from "./mcpentry.mjs";
 import { OLD_OPTIONS, keepLast, readOwner } from "./owner.mjs";
 import { syncRules } from "./rules.mjs";
 import { checkClient, clientCandidatePath, dropCopies, flagged as managedBaseline, installedSha, managedDir, managedLock, managedSetsModel, CLIENT, stage as stageBaseline, stageClient, waitInstalled } from "./managed.mjs";
@@ -377,12 +377,15 @@ export function setup(env = process.env) {
   writeJson(L.claudeJson, cj);
 
   // The agent's own profile tool (profile_update, profiletool.mjs), which says so itself when Buzz Desktop holds the key. Its server is named GP_PROFILE_SERVER where the box sets one; the entry
-  // this image wrote under the default name before is taken out then (exactly that entry), so a volume that moves to a named server keeps one tool.
+  // this image wrote before, under the default name or the old one, is taken out then (exactly that entry), so a volume that moves to another name keeps one tool.
   // GP_PROFILE_PLUGIN=1: the image gives the tool through a plugin of its own, so a user-level server would be a second copy. The entries this image wrote before go, under the
-  // default name and the box's name, and only when they are exactly its own: an entry of any other shape is the owner's.
+  // default name, the old one and the box's name, and only when they are exactly its own: an entry of any other shape is the owner's.
   if (profileFromPlugin(env)) {
-    for (const name of new Set([DEFAULT_PROFILE_SERVER, profileServerName(env, note)])) if (retireProfileTool(name)) note(`the profile tool comes from a plugin: the user-level entry ${name} is taken out`);
+    for (const name of new Set([DEFAULT_PROFILE_SERVER, OLD_PROFILE_SERVER, profileServerName(env, note)])) if (retireProfileTool(name)) note(`the profile tool comes from a plugin: the user-level entry ${name} is taken out`);
   } else setProfileTool(true, { name: profileServerName(env, note) });
+  // A name the box sets that is not used (a hosted agent's checks do not read it) keeps no entry of an earlier start either: that would be a second copy, past those checks.
+  const asked = (env.GP_PROFILE_SERVER ?? "").trim();
+  if (asked && asked !== profileServerName(env)) retireProfileTool(asked);
   const opts = pluginOptions(cfg);
   const s = readJson(L.claudeSettings);
   // A box with the root helper (GP_MANAGED_BASELINE=1) keeps the plugin's options and the Buzz tools' allow in the managed baseline (managed.mjs), once; any other agent keeps them here.

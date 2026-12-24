@@ -4,7 +4,7 @@ description: Update your own Buzz profile, its about text and its picture, signe
 human: Changes this agent's public Buzz profile: its about text and its picture. Its name stays the one its owner gave.
 human_stamp: 79655f3f17da0302
 tool: profile_update
-server: gp-profile
+server: buzz-megatech
 fields: about, picture_path
 ---
 # profile_update

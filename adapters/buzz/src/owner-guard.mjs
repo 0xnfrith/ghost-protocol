@@ -37,6 +37,22 @@ export const CHANNEL_SAFE = ["status", "agent_status", "senders"];
 export const classify = (tool, channel = false) =>
   channel ? (CHANNEL_SAFE.includes(tool) ? "safe" : "off") : DESTRUCTIVE.includes(tool) ? "destructive" : SAFE.includes(tool) ? "safe" : "off";
 
+// The words of a tool's name that say it deletes or takes away.
+const TAKES_AWAY = new Set(["delete", "remove", "rm", "erase", "destroy", "purge", "wipe", "revoke", "archive", "cancel", "drop", "clear", "leave", "kick", "ban", "unpublish"]);
+const namesTakingAway = (tool) => /^[a-z0-9]+(_[a-z0-9]+)+$/.test(tool) && tool.split("_").some((w) => TAKES_AWAY.has(w));
+
+/**
+ * A tool of the agent's own server (`buzz-megatech__<tool>`): `destructive` for a name of DESTRUCTIVE, or one with a word that deletes or takes away in it, however it is written; else `safe`. The server that
+ * hosts the agent adds tools there without a new version of this file, so a new one is not off, and one that deletes needs the owner's `/allow` from its first day. Its name is what counts, not the server's `destructiveHint`: that is set on a tool that only sends something for good, too.
+ */
+export function serverToolKind(tool) {
+  const words = tool.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/([A-Z])([A-Z][a-z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/);
+  return DESTRUCTIVE.includes(tool.toLowerCase()) || words.some((w) => TAKES_AWAY.has(w)) ? "destructive" : "safe";
+}
+
+/** Whether the owner's allowed tools cover this one: it is named, or every tool that Buzz has of the kind is (`/allow all`). */
+export const allows = (allowed, tool) => allowed.has(tool.toLowerCase()) || DESTRUCTIVE.every((t) => allowed.has(t));
+
 /**
  * What an `/allow` message gives, or null when it is not one. `/allow` alone shows the list, `/allow none` empties it, `/allow all` is every destructive tool, and `/allow` and tool names
  * only is those tools. Anything else changes nothing and says which words it did not understand: the guard takes a word as a tool or not at all, never as part of a sentence, so
@@ -50,7 +66,7 @@ export function parseAllow(content) {
   if (words.length === 0) return { show: true };
   if (words.length === 1 && words[0] === "none") return { tools: [], unknown: [] };
   if (words.length === 1 && words[0] === "all") return { tools: [...DESTRUCTIVE], unknown: [] };
-  const unknown = [...new Set(words.filter((w) => !DESTRUCTIVE.includes(w)))];
+  const unknown = [...new Set(words.filter((w) => !DESTRUCTIVE.includes(w) && !namesTakingAway(w)))];
   return unknown.length ? { tools: [], unknown } : { tools: [...new Set(words)], unknown: [] };
 }
 
@@ -80,12 +96,19 @@ export const refusal = (tool, channel = false) =>
       `Tell your owner in the thread what you wanted to do and why. If they agree, they can allow it by sending you \`/allow ${tool}\` in their direct message with you.`
     : `Refused: \`${tool}\` is not one this machine uses, or is new and has not been checked for what it deletes, so it is off. Nothing was changed. Don't retry. Tell your owner in the thread what you wanted to do.`;
 
+/** The same for a tool of the agent's own server. `tool` is the name as the log may hold it. */
+export const serverRefusal = (tool) =>
+  tool === "other"
+    ? "Refused: this tool can delete or take something away, and your owner has not allowed it. Nothing was changed. Don't retry and don't look for another way to do it. Tell your owner in the thread what you wanted to do and why."
+    : `Refused: \`${tool}\` can delete or take something away, and your owner has not allowed it. Nothing was changed. Don't retry and don't look for another way to do it. ` +
+      `Tell your owner in the thread what you wanted to do and why. If they agree, they can allow it by sending you \`/allow ${tool}\` in their direct message with you.`;
+
 /** What the machine answers an `/allow` with: the list as it now stands. */
 export function answer(tools, unknown = []) {
   const list = [...tools];
   const head =
-    list.length === DESTRUCTIVE.length
-      ? "You've allowed me to use every tool that deletes, archives, leaves or removes something in Buzz."
+    DESTRUCTIVE.every((t) => list.includes(t))
+      ? "You've allowed me to use every tool that deletes, archives, leaves or removes something in Buzz, and every tool of the server that hosts me that does."
       : list.length
         ? `You've allowed me to use: ${list.map((t) => `\`${t}\``).join(", ")}. Every other delete, archive, leave or remove is still refused.`
         : "I can't delete, archive, leave or remove anything in Buzz: every tool that does is refused.";

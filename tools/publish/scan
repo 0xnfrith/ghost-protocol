@@ -24,6 +24,8 @@ The rules:
   - the public words below, built from pieces so that this file holds none: the same list as install/test/clean-tree.test.sh;
   - one exception to them: the product's name and its shop's address, exactly as PUBLIC_NAMES below has them, and only in the text of
     the files in PUBLIC_NAMES_IN. Every other form, address, file, path and commit is still a hit;
+  - a second one: the name of the agent's own MCP server, exactly as PUBLIC_SERVER below has it, in the text of any file (never in a
+    path or a commit);
   - the internal words: every line of each --words file, or of tools/publish/internal/words.txt when none is given (a line is a
     Python regular expression, matched without regard to case; a line starting with cs: is case-sensitive; # starts a comment).
     That list is internal-only and is not on the allowlist. With no list the scan stops (exit 2), unless --public-only is given;
@@ -81,10 +83,13 @@ PUBLIC_WORDS = [
 # docs have to say where a person gets the hosted agent. So the exception is the name in this spelling, standing alone, and this one
 # address, in these files. What may stand on each side is a short list, so that a longer word, another host or another path is never
 # taken for an allowed one. It is matched on the text as it is, never on the normalised reading: a look-alike spelling is still a hit.
-PUBLIC_NAMES_IN = ("README.md", "AGENTS.md", "docs/quick-start.md")
+PUBLIC_NAMES_IN = ("README.md", "AGENTS.md", "docs/quick-start.md", "docker/gp/plantools.mjs")
 PUBLIC_NAMES = re.compile(
     r"(?<![^ \t\n(*])" "Mega" "tech" r"(?![^ \t\n,)*'])"
     r"|(?<![^ \t\n(\[])" "https://mega" "tech" r"\.systems/buy/personal/(?![^ \t\n,)\]])")
+# The name of the agent's own MCP server, which every tool of it carries (mcp__<server>__<tool>): public in any file's text, exactly so and
+# never as a part of a longer name or of a host.
+PUBLIC_SERVER = re.compile(r"(?<![A-Za-z0-9.-])(?<![^\x00-\x7f])buzz-mega" "tech" r"(?!-|\.?[A-Za-z0-9]|[^\x00-\x7f])")
 HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 # Where a 64-hex string is there by design: the installer's pins, CI's pinned tools, and fixtures.
 HEX64_OK = re.compile(r"^(install/pins\.env|\.github/workflows/.*|install/test/fixtures/.*|install/test/clean-tree\.test\.sh)$")
@@ -133,7 +138,10 @@ def normalised(text):
 
 
 def without_public_names(text, path):
-    """The text with each name that may be public in the file at path (see PUBLIC_NAMES) made a space; the lines stay the same."""
+    """The text with each name that may be public in the file at path (see PUBLIC_NAMES and PUBLIC_SERVER) made a space; the lines stay the same."""
+    if path is None:  # a commit
+        return text
+    text = PUBLIC_SERVER.sub(" ", text)
     return PUBLIC_NAMES.sub(" ", text) if path in PUBLIC_NAMES_IN else text
 
 

@@ -31,7 +31,7 @@ OPT = "CLAUDE_PLUGIN_OPTION_"
 # one; solo_worker_archive and solo_worker_stop: a Solo worker. test/buzz-tools.test.mjs holds every tool of
 # the pinned build to this list or to a named list of those that delete nothing.
 DESTRUCTIVE = ("delete", "channel_delete", "channel_archive", "channel_leave", "channel_move", "member_remove", "mem_rm", "notes_rm", "solo_worker_archive", "solo_worker_stop")
-TOOL_RE = re.compile(r"^mcp__.*buzz__([a-z_]+)$")
+TOOL_RE = re.compile(r"^mcp__.*(?:buzz|buzz-megatech)__([a-z_]+)$")
 
 
 def state_dir():

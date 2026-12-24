@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import { DESTRUCTIVE, OFF, SAFE, allowedTools, answer, classify, keptEvent, parseAllow, refusal } from "../src/owner-guard.mjs";
+import { DESTRUCTIVE, OFF, SAFE, allowedTools, allows, answer, classify, keptEvent, parseAllow, refusal, serverToolKind } from "../src/owner-guard.mjs";
 import { tempDir } from "./helpers.mjs";
 
 const WORK = tempDir("owner-guard");
@@ -62,6 +62,17 @@ test("an `/allow` is a tool, `all` alone or `none` alone and nothing else: a wor
   for (const text of ["/allow nothing at all", "/allow only delete, not all of them", "/allow delete but never channel_delete", "/allow all frob"]) {
     assert.deepEqual(allowed(sign(text)), [], `${text} allows nothing`);
   }
+});
+
+test("a tool of the agent's own server that deletes is known by its name, and can be allowed by it", () => {
+  for (const tool of ["delete", "repo", "delete_note", "removeMember", "purge-all", "channel_leave", "cancel_order", "APIDelete", "RMKey"]) assert.equal(serverToolKind(tool), "destructive", tool);
+  for (const tool of ["send_request", "list_posts", "undeleted", "removed_list", "buy_relay", "downloadStorage", ""]) assert.equal(serverToolKind(tool), "safe", tool);
+  assert.deepEqual(parseAllow("/allow delete_note"), { tools: ["delete_note"], unknown: [] });
+  for (const word of ["list_posts", "remove", "delete-note", "undelete_note", "delete__note", "_delete_"]) assert.deepEqual(parseAllow(`/allow ${word}`).unknown, [word], word);
+  assert.equal(allows(new Set(["delete_note"]), "delete_note"), true);
+  assert.equal(allows(new Set(["delete_note"]), "delete_post"), false);
+  assert.equal(allows(new Set(DESTRUCTIVE), "delete_post"), true, "`/allow all`");
+  assert.equal(allows(new Set(DESTRUCTIVE.slice(1)), "delete_post"), false);
 });
 
 test("the owner's signed `/allow` allows what it names, and nothing else", () => {
