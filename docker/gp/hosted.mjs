@@ -10,6 +10,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
@@ -236,7 +237,7 @@ export async function reportStatus(status, { fetchImpl = fetch, env = process.en
 // `gp backup run`, apart from the pulse: detached, its output nowhere, so the pulse goes on at once. The lock is taken for it here, with its own pid, so that the next look,
 // seconds later, finds it and starts no second one while the first is still starting.
 export let startBackup = (now = Date.now()) => {
-  const p = spawn(process.execPath, [new URL("./gp.mjs", import.meta.url).pathname, "backup", "run"], { detached: true, stdio: "ignore" });
+  const p = spawn(process.execPath, [fileURLToPath(new URL("./gp.mjs", import.meta.url)), "backup", "run"], { detached: true, stdio: "ignore" });
   p.on("error", () => {});
   p.unref();
   if (p.pid !== undefined) takeLock(p.pid, now);

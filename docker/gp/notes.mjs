@@ -4,7 +4,7 @@
 //   gp notes confirm              marks given the notes the last `take --hook` offered (the hook runs it once its output is printed, so a hook that fails or is cut short loses no note: it is offered again)
 //   gp notes pending              exit 0 when a note is due, 1 when not
 //   gp notes start-prompt <file>  when a note is due and the agent would start with no first prompt of any kind, writes the one that carries it to <file> and exits 0; else 1
-// What is due is dueNotes' (watch.mjs): the update's confirm, the owner's onboarding, a brand to join, a newer release to ask about, in that order. A note arrives with a prompt: a start with a note due has its own first prompt (the entrypoint asks
+// What is due is dueNotes' (watch.mjs): the update's confirm, the owner's onboarding, a brand to join, an entry of the owner's settings that is not in force, a newer release to ask about, in that order. A note arrives with a prompt: a start with a note due has its own first prompt (the entrypoint asks
 // for it), and an idle agent is typed one fixed line, with no note in it, by `gp update watch` (watch.mjs nudge), which is that prompt.
 import { readFileSync, rmSync } from "node:fs";
 import { GpError } from "./out.mjs";

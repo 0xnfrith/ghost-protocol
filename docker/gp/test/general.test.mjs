@@ -10,7 +10,8 @@ const data = mkdtempSync(join(tmpdir(), "gp-general-"));
 process.env.GP_DATA = data;
 process.env.GP_MANAGED_DIR = join(data, "etc-managed-settings.d");
 const { L, PLUGIN_ID } = await import("../layout.mjs");
-const { GP_ROOT } = await import("../paths.mjs");
+const { GP_ROOT, shared } = await import("../paths.mjs");
+const { judge } = await import(shared("owner-settings.mjs"));
 const R = await import("../rules.mjs");
 const O = await import("../owner.mjs");
 const M = await import("../managed.mjs");
@@ -143,6 +144,8 @@ test("rules: the public copy ships what the image ships: the rules files, the au
 
 // ---- the owner's settings
 
+const reasons = (v) => judge(v).broken.map(({ key, why }) => `${key} ${why}`);
+
 test("owner: the settings' check takes the typed shape and refuses each wrong value, never saying the value", () => {
   const good = {
     schema: 1,
@@ -151,36 +154,37 @@ test("owner: the settings' check takes the typed shape and refuses each wrong va
     ids: ["TK", "OPS"],
     guards: { agent_marker: "[agent]", owner_marker: "[agent, from the owner]", approval_marker: "Approval needed:", approval_kinds: ["money"], secret_shapes: [{ what: "a door code", pattern: "\\bdoor-\\d{6}\\b" }] },
   };
-  assert.deepEqual(O.checkOwner(good), []);
+  assert.deepEqual(reasons(good), []);
+  assert.deepEqual(reasons({ ...good, colour: 1, guards: { color: "red" } }), [], "an entry this version does not know is not a broken one");
   const bad = [
-    [{ ...good, colour: 1 }, "key colour is not allowed"],
-    [{ ...good, keeps: ["two\nlines"] }, "each of keeps"],
+    [{ ...good, keeps: ["two\nlines"] }, "keeps must hold lines"],
     [{ ...good, keeps: ["a", "a"] }, "twice"],
+    [{ ...good, reading: "dark" }, "reading must be an object"],
     [{ ...good, reading: { phone: "yes" } }, "reading.phone"],
     [{ ...good, reading: { colours: "purple" } }, "reading.colours"],
-    [{ ...good, ids: ["TK-"] }, "each of ids must be a prefix"],
+    [{ ...good, ids: ["TK-"] }, "ids must hold prefixes"],
     [{ ...good, ids: ["TK", "tk"] }, "the same prefix twice"],
     [{ ...good, guards: { agent_marker: "" } }, "guards.agent_marker"],
-    [{ ...good, guards: { color: "red" } }, "guards.color is not allowed"],
-    [{ ...good, guards: { secret_shapes: [{ what: "x", pattern: "(" }] } }, "the secret shape \"x\""],
-    [{ ...good, guards: { secret_shapes: [{ what: "x", pattern: ".*" }] } }, "the secret shape \"x\""],
+    [{ ...good, guards: { secret_shapes: [{ what: "x", pattern: "(" }] } }, "guards.secret_shapes needs a pattern"],
+    [{ ...good, guards: { secret_shapes: [{ what: "x", pattern: ".*" }] } }, "guards.secret_shapes needs a pattern"],
     [{ ...good, guards: { approval_kinds: ["a", "a"] } }, "the same kind twice"],
-    [{ ...good, schema: 2 }, "schema must be 1"],
+    [{ ...good, schema: "2" }, "schema must be a whole number"],
   ];
   for (const [v, want] of bad) {
-    const why = O.checkOwner(v);
+    const why = reasons(v);
     assert.ok(why.some((w) => w.includes(want)), `${JSON.stringify(v)}: ${why.join("; ")}`);
-    assert.ok(!why.join(" ").includes("purple") && !why.join(" ").includes("maybe"), "a reason never says the value");
+    assert.ok(!why.join(" ").includes("purple") && !why.join(" ").includes("dark"), "a reason never says the value");
   }
 });
 
-test("owner: a file that fails the check is read as no settings at all, and said", () => {
+test("owner: a broken entry is its default when there is no last good value, the others count, and it is said", () => {
   fresh();
   mkdirSync(join(data, ".gp"), { recursive: true });
-  writeFileSync(L.owner, JSON.stringify({ keeps: "not a list" }));
+  writeFileSync(L.owner, JSON.stringify({ keeps: "not a list", ids: ["TK"] }));
   const said = [];
-  assert.deepEqual(O.readOwner({ note: (l) => said.push(l) }), {});
-  assert.match(said[0], /refused \(keeps must be a list/);
+  assert.deepEqual(O.readOwner({ note: (l) => said.push(l) }), { schema: 1, ids: ["TK"] });
+  assert.equal(said.length, 1);
+  assert.match(said[0], /broken in part \(keeps must be a list.*keeps counts as its default; `gp owner repair`/);
 });
 
 test("owner: gp owner sets, adds, removes and unsets; each change writes owner.md at once", async () => {

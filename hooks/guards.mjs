@@ -17,6 +17,8 @@ import { readFileSync, statSync } from "node:fs";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isProgram } from "./lib/is-program.mjs";
+import { readSettings } from "./lib/owner-settings.mjs";
 import { secretGuard } from "./lib/guards/secrets.mjs";
 import { environmentGuard, writtenCodeGuard } from "./lib/guards/environment.mjs";
 import { buzzLinkGuard } from "./lib/guards/buzz-links.mjs";
@@ -38,36 +40,23 @@ const HEX64 = /^[0-9a-f]{64}$/;
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** The owner's settings the guards use, from the file; {} when it cannot be read. Checked loosely: each guard takes only what it can use. */
+/** The owner's settings in force, from the one reader of them (lib/owner-settings.mjs): a broken entry counts as its last good value, or its default. */
 export function ownerSettings(env = process.env) {
-  const path = (env.GP_OWNER_FILE ?? "").trim() || join(env.HOME || homedir(), ".gp", "owner.json");
-  try {
-    const v = JSON.parse(readFileSync(path, "utf8"));
-    return isObject(v) ? v : {};
-  } catch {
-    return {};
-  }
+  const { settings, shapes } = readSettings((env.GP_OWNER_FILE ?? "").trim() || join(env.HOME || homedir(), ".gp", "owner.json"));
+  if (!shapes.length) return settings;
+  // A broken list of secret shapes: its good ones still guard, with the last good list.
+  return { ...settings, guards: { ...settings.guards, secret_shapes: [...(settings.guards?.secret_shapes ?? []), ...shapes] } };
 }
 
-/** The guards' options from the owner's settings. */
+/** The guards' options from the owner's settings, which the reader has checked. */
 export function optionsOf(o) {
-  const g = isObject(o.guards) ? o.guards : {};
-  const str = (x) => (typeof x === "string" && x.trim() ? x : undefined);
-  const extra = [];
-  for (const e of Array.isArray(g.secret_shapes) ? g.secret_shapes : []) {
-    if (!isObject(e) || typeof e.what !== "string" || typeof e.pattern !== "string" || e.pattern.length > 200) continue;
-    try {
-      extra.push({ what: e.what, pattern: new RegExp(e.pattern, "u") });
-    } catch {
-      // a shape that is no pattern is left out
-    }
-  }
+  const g = o.guards ?? {};
   return {
-    secrets: { extra },
+    secrets: { extra: (g.secret_shapes ?? []).map((e) => ({ what: e.what, pattern: new RegExp(e.pattern, "u") })) },
     environment: { strictNames: true },
-    bareIds: { prefixes: Array.isArray(o.ids) ? o.ids.filter((x) => typeof x === "string" && /^[A-Za-z][A-Za-z0-9]{0,9}$/.test(x)) : [] },
-    onBehalf: { agentMarker: str(g.agent_marker), ownerMarker: str(g.owner_marker) },
-    approval: { marker: str(g.approval_marker), kinds: Array.isArray(g.approval_kinds) ? g.approval_kinds.filter((x) => typeof x === "string" && x.trim()) : [] },
+    bareIds: { prefixes: o.ids ?? [] },
+    onBehalf: { agentMarker: g.agent_marker, ownerMarker: g.owner_marker },
+    approval: { marker: g.approval_marker, kinds: g.approval_kinds ?? [] },
   };
 }
 
@@ -201,6 +190,6 @@ async function main(env = process.env) {
   deny(d.reason);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isProgram(import.meta.url)) {
   main().catch(() => {});
 }

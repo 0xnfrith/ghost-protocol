@@ -13,127 +13,249 @@
 //   gp owner add ids <prefix>              one id prefix; gp owner remove ids <prefix>
 //   gp owner add guards.approval_kinds <kind>, gp owner add guards.secret_shapes <what> <pattern>, and remove for each
 //   gp owner unset <key>                   back to the default
+//   gp owner repair                        a broken file: its last good entries put back, the broken file kept as owner.broken-<time>.json
 //
-// The file is data that a page (an agent's settings in Buzz, say) may write later: checkOwner is the one check of its shape, used on every read and every
-// write, and it fails closed (a file that fails it is read as no settings at all, and said). Each change also writes the rules file the agent reads
-// (rules.mjs, owner.md), so it reaches the next turn.
+// The file is data that a page (an agent's settings in Buzz, say) may write later. hooks/lib/owner-settings.mjs is the one reader of it, for this module, the
+// rules file and the guards: it reads entry by entry, so a broken entry counts as its last good value (or its default) and an entry this version does not know
+// is kept and stops nothing. Here is what writes it:
+//   - Each good write keeps a copy beside the file, owner.last.json, which is where a last good value comes from. A start refreshes it (keepLast).
+//   - A broken file is never written over: a change is refused and says which entry is broken, until `gp owner repair`. Nor is one a newer version made.
+//   - Changes wait for each other: each takes a lock (owner.json.lock), reads the file again under it, and only then writes.
+//   - The owner hears once of the entries that are not in force (ownerNote, a note for the agent: notes.mjs).
+// Each change also writes the rules file the agent reads (rules.mjs, owner.md), so it reaches the next turn.
 //
 // `tasks` was a setting of earlier releases (task roots and their reactions). A file that still has it is good: whatever it holds is left out, and said.
-import { existsSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { dirname, join } from "node:path";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
-import { readJson, writeJson } from "./files.mjs";
+import { shared } from "./paths.mjs";
+import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 
-export const SCHEMA = 1;
-export const COLOURS = ["red-green", "blue-yellow", "all"];
-export const LIMITS = { keeps: 20, keep: 200, ids: 20, marker: 60, kinds: 10, kind: 40, shapes: 20, what: 80, pattern: 200 };
-export const GUARD_KEYS = ["agent_marker", "owner_marker", "approval_marker", "approval_kinds", "secret_shapes"];
+const { GROUPS, LIMITS, RETIRED, SCHEMA, isObject, judge, lastPath, put, readSettings, sayable } = await import(shared("owner-settings.mjs"));
+
 /** The plugin's options that `tasks` gave until the plugin had them no more: setup takes back the ones it wrote, and the managed baseline still knows them. */
 export const OLD_OPTIONS = ["task_roots", "task_open_emoji", "task_open_emoji_url", "task_done_emoji", "task_done_emoji_url", "task_emergency_emoji", "task_emergency_emoji_url"];
-const ONE_LINE = /^[^\u0000-\u001f\u007f\u2028\u2029]+$/u;
-const ID_PREFIX = /^[A-Za-z][A-Za-z0-9]{0,9}$/;
 
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const names = (list) => {
+  const all = [...new Set(list.map(sayable))];
+  return all.length > 10 ? `${all.slice(0, 10).join(", ")} and ${all.length - 10} more` : all.join(", ");
+};
+const REPAIR = "`gp owner repair` puts the last good entries back and keeps the broken file under another name";
+/** What is broken in a file, in one line: the entries and what is wrong with each, never a value. */
+const brokenWords = (r) => (r.fileWhy ? `the file ${r.fileWhy}` : r.broken.map(({ key, why }) => `${key} ${why}`).join("; "));
 
-/** Whether a pattern is one a guard can use: a JavaScript regular expression of at most LIMITS.pattern characters that matches no empty text. */
-export function patternOk(p) {
-  if (typeof p !== "string" || !p.length || p.length > LIMITS.pattern || !ONE_LINE.test(p)) return false;
-  try {
-    return !new RegExp(p, "u").test("");
-  } catch {
-    return false;
-  }
+/** What a reader of the file has to say about it, one line each. */
+export function ownerLines(r, path = L.owner) {
+  const lines = [];
+  if (r.fileWhy) lines.push(`${path} ${r.fileWhy}: ${r.broken[0].used === "last" ? "the last good settings count" : "no owner settings are used"}; ${REPAIR}`);
+  else if (r.broken.length) lines.push(`${path} is broken in part (${brokenWords(r)}): ${r.broken.map(({ key, used }) => `${key} counts as ${used === "last" ? "its last good value" : "its default"}`).join(", ")}; ${REPAIR}`);
+  if (r.retired.length) lines.push(`${path} still has tasks (task roots and their reactions): no longer used, and ignored`);
+  if (r.unknown.length) lines.push(`${path} has what this version does not know (${names(r.unknown)}): kept in the file, and not used`);
+  if (r.newer) lines.push(`${path} was made by a newer version of GHOST Protocol: what this one knows counts, and nothing is written`);
+  return lines;
 }
 
-/** The reasons a value is not owner settings this module would keep: [] when it is. It never says what a value was. */
-export function checkOwner(v) {
-  if (!isObject(v)) return ["not a JSON object"];
-  const bad = [];
-  for (const k of Object.keys(v)) if (!["schema", "keeps", "reading", "ids", "guards"].includes(k)) bad.push(`key ${k} is not allowed`);
-  if ("schema" in v && v.schema !== SCHEMA) bad.push(`schema must be ${SCHEMA}`);
-  if ("keeps" in v) {
-    const ks = v.keeps;
-    if (!Array.isArray(ks) || ks.length > LIMITS.keeps) bad.push(`keeps must be a list of at most ${LIMITS.keeps}`);
-    else {
-      if (ks.some((x) => typeof x !== "string" || !x.trim() || x.length > LIMITS.keep || !ONE_LINE.test(x))) bad.push(`each of keeps must be one line of 1 to ${LIMITS.keep} characters`);
-      if (new Set(ks).size !== ks.length) bad.push("keeps has the same decision twice");
-    }
-  }
-  if ("reading" in v) {
-    const r = v.reading;
-    if (!isObject(r)) bad.push("reading must be an object");
-    else {
-      for (const k of Object.keys(r)) if (!["phone", "colours"].includes(k)) bad.push(`reading.${k} is not allowed`);
-      if ("phone" in r && typeof r.phone !== "boolean") bad.push("reading.phone must be true or false");
-      if ("colours" in r && !COLOURS.includes(r.colours)) bad.push(`reading.colours must be one of ${COLOURS.join(", ")}`);
-    }
-  }
-  if ("ids" in v) {
-    const ids = v.ids;
-    if (!Array.isArray(ids) || ids.length > LIMITS.ids) bad.push(`ids must be a list of at most ${LIMITS.ids}`);
-    else {
-      if (ids.some((x) => typeof x !== "string" || !ID_PREFIX.test(x))) bad.push("each of ids must be a prefix of 1 to 10 letters and digits, starting with a letter (ABC for ABC-12)");
-      if (new Set(ids.map((x) => String(x).toUpperCase())).size !== ids.length) bad.push("ids has the same prefix twice");
-    }
-  }
-  if ("guards" in v) {
-    const g = v.guards;
-    if (!isObject(g)) bad.push("guards must be an object");
-    else {
-      for (const k of Object.keys(g)) if (!GUARD_KEYS.includes(k)) bad.push(`guards.${k} is not allowed`);
-      for (const k of ["agent_marker", "owner_marker", "approval_marker"])
-        if (k in g && (typeof g[k] !== "string" || !g[k].trim() || g[k].length > LIMITS.marker || !ONE_LINE.test(g[k]))) bad.push(`guards.${k} must be one line of 1 to ${LIMITS.marker} characters`);
-      if ("approval_kinds" in g) {
-        const ks = g.approval_kinds;
-        if (!Array.isArray(ks) || ks.length > LIMITS.kinds || ks.some((x) => typeof x !== "string" || !x.trim() || x.length > LIMITS.kind || !ONE_LINE.test(x)))
-          bad.push(`guards.approval_kinds must be a list of at most ${LIMITS.kinds} words of 1 to ${LIMITS.kind} characters`);
-        else if (new Set(ks).size !== ks.length) bad.push("guards.approval_kinds has the same kind twice");
-      }
-      if ("secret_shapes" in g) {
-        const sh = g.secret_shapes;
-        if (!Array.isArray(sh) || sh.length > LIMITS.shapes) bad.push(`guards.secret_shapes must be a list of at most ${LIMITS.shapes}`);
-        else
-          for (const e of sh) {
-            if (!isObject(e) || Object.keys(e).sort().join() !== "pattern,what") bad.push("each of guards.secret_shapes must be {what, pattern} and nothing else");
-            else if (typeof e.what !== "string" || !e.what.trim() || e.what.length > LIMITS.what || !ONE_LINE.test(e.what)) bad.push(`a secret shape's what must be one line of 1 to ${LIMITS.what} characters`);
-            else if (!patternOk(e.pattern)) bad.push(`the secret shape "${e.what}" is not a regular expression of at most ${LIMITS.pattern} characters that matches something`);
-          }
-      }
-    }
-  }
-  return bad;
-}
-
-/** The owner's settings, or {} when there are none or the file fails checkOwner; `note` hears why a file was not used. */
+/** The owner's settings in force, {} when there is no file; `note` hears what in the file does not count, and why. */
 export function readOwner({ path = L.owner, note = () => {} } = {}) {
-  if (!existsSync(path)) return {};
-  const v = readJson(path, null);
-  if (v === null) {
-    note(`${path} is not a JSON object: no owner settings are used`);
-    return {};
-  }
-  if (isObject(v) && "tasks" in v) {
-    delete v.tasks;
-    note(`${path} still has tasks (task roots and their reactions): no longer used, and ignored`);
-  }
-  const bad = checkOwner(v);
-  if (bad.length) {
-    note(`${path} is refused (${bad.join("; ")}): no owner settings are used`);
-    return {};
-  }
-  return v;
+  const r = readSettings(path);
+  for (const l of ownerLines(r, path)) note(l);
+  return r.settings;
 }
 
-/** Writes the settings after checkOwner; empty containers go, so an owner who unsets everything has {"schema":1}. */
+/**
+ * Writes the settings, and the copy of the last good ones after them. Refused when an entry is broken; one this version does not know goes in as it is. Empty
+ * containers go, so an owner who unsets everything has {"schema":1}. Whoever changes a file that is there holds its lock (withLock).
+ */
 export function writeOwner(v, path = L.owner) {
-  const o = { ...v, schema: SCHEMA };
+  const o = structuredClone(v);
+  for (const k of RETIRED) delete o[k];
+  o.schema = SCHEMA;
   if (isObject(o.guards)) for (const k of ["approval_kinds", "secret_shapes"]) if (Array.isArray(o.guards[k]) && !o.guards[k].length) delete o.guards[k];
-  for (const k of ["reading", "guards"]) if (isObject(o[k]) && !Object.keys(o[k]).length) delete o[k];
+  for (const k of Object.keys(GROUPS)) if (isObject(o[k]) && !Object.keys(o[k]).length) delete o[k];
   for (const k of ["keeps", "ids"]) if (Array.isArray(o[k]) && !o[k].length) delete o[k];
-  const bad = checkOwner(o);
-  if (bad.length) throw new GpError("bad-owner", `those settings cannot be kept: ${bad.join("; ")}`, 2);
+  const { broken } = judge(o);
+  if (broken.length) throw new GpError("bad-owner", `those settings cannot be kept: ${broken.map(({ key, why }) => `${key} ${why}`).join("; ")}`, 2);
   writeJson(path, o, 0o644);
+  // The settings are kept by now. Without the copy a later broken entry falls back further, which is no reason to call this change failed.
+  try {
+    writeJson(lastPath(path), o, 0o644);
+  } catch {
+    // the next good write, or the next start, makes it
+  }
   return o;
+}
+
+// ---- one change at a time
+
+/** A holder needs the lock for some milliseconds. One this old (by the clock, either way) was left by a process that is gone, and is taken over. */
+export const STALE_MS = 10_000;
+export const WAIT_MS = 20_000;
+class LostLock extends Error {}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Runs `fn(sure)` with the lock of the settings file. `fn` calls sure() right before it writes: when the lock was taken over meanwhile (this process stood still
+ * for longer than STALE_MS), nothing is written and `fn` runs again, with the lock and from the file as it is then.
+ */
+export async function withLock(fn, { path = L.owner, waitMs = WAIT_MS, staleMs = STALE_MS } = {}) {
+  const lock = `${path}.lock`;
+  const token = `${process.pid} ${randomBytes(12).toString("hex")}\n`;
+  const mine = () => {
+    try {
+      return readFileSync(lock, "utf8") === token;
+    } catch {
+      return false;
+    }
+  };
+  const old = (p) => Math.abs(Date.now() - statSync(p).mtimeMs) > staleMs;
+  const until = Date.now() + waitMs;
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  for (;;) {
+    try {
+      writeFileSync(lock, token, { flag: "wx", mode: 0o600 });
+    } catch (err) {
+      if (err.code !== "EEXIST") throw new GpError("owner-write", `the settings cannot be written (${err.code ?? "unknown"})`);
+      try {
+        if (old(lock)) {
+          // Taken aside first and looked at again: between the look and the move another process may have taken it over, and then this one is a live lock.
+          const aside = `${lock}-${randomBytes(6).toString("hex")}`;
+          renameSync(lock, aside);
+          if (old(aside)) rmSync(aside, { force: true });
+          else renameSync(aside, lock);
+          continue;
+        }
+      } catch {
+        continue; // released, or taken over, meanwhile
+      }
+      if (Date.now() > until) throw new GpError("owner-busy", "another change of the owner's settings is under way: try again");
+      await pause(10 + Math.random() * 30);
+      continue;
+    }
+    try {
+      return await fn(() => {
+        if (!mine()) throw new LostLock();
+      });
+    } catch (err) {
+      if (!(err instanceof LostLock)) throw err;
+    } finally {
+      if (mine()) rmSync(lock, { force: true });
+    }
+  }
+}
+
+/** Refuses a change of a file that must not be written over: a newer version's, or a broken one (which a repair may replace). */
+function writable(r, { repair = false } = {}) {
+  if (r.newer) throw new GpError("newer-owner", "a newer version of GHOST Protocol made these settings: this version uses what it knows of them and changes nothing. Update the agent, then make the change");
+  if (r.broken.length && !repair) throw new GpError("broken-owner", `nothing was changed, because the settings are broken (${brokenWords(r)}). ${REPAIR}; then make the change again`);
+}
+
+/** Puts the last good entries back in a broken file, which is kept beside it: returns { kept, left, settings } (left: how many good secret shapes were over the limit), or null when nothing is broken. For a holder of the lock. */
+function repairOwner(sure, path) {
+  const r = readSettings(path);
+  writable(r, { repair: true });
+  if (!r.broken.length) return null;
+  const next = structuredClone(r.raw ?? {});
+  // Out with what is broken, then in with what counts instead. What this version does not know stays.
+  for (const { key } of judge(next).broken) {
+    const [top, sub] = key.split(".");
+    if (sub === undefined) delete next[top];
+    else delete next[top][sub];
+  }
+  for (const [k, v] of Object.entries(judge(r.settings).good)) put(next, k, v);
+  // The good secret shapes of a broken list guard now, beside the last good ones (the guards take both), so a repair keeps them.
+  let left = 0;
+  if (r.shapes.length) {
+    const all = new Map([...(next.guards?.secret_shapes ?? []), ...r.shapes].map((e) => [JSON.stringify([e.what, e.pattern]), e]));
+    put(next, "guards.secret_shapes", [...all.values()].slice(0, LIMITS.shapes));
+    left = Math.max(0, all.size - LIMITS.shapes);
+  }
+  sure();
+  const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
+  let kept = join(dirname(path), `owner.broken-${stamp}.json`);
+  for (let n = 2; existsSync(kept); n++) kept = join(dirname(path), `owner.broken-${stamp}-${n}.json`);
+  try {
+    copyFileSync(path, kept);
+  } catch {
+    // one that cannot be read is moved
+    rmSync(kept, { force: true });
+    renameSync(path, kept);
+  }
+  return { kept, left, settings: writeOwner(next, path) };
+}
+
+/**
+ * At a start: the copy of the last good settings made from a good file that has none, or another one (an earlier release, or a hand, wrote the file). Returns
+ * "kept" when it wrote the copy, "current", "none" (no settings), or "left" for a file that is broken or a newer version's.
+ */
+export function keepLast({ path = L.owner, waitMs = 1000 } = {}) {
+  return withLock(
+    (sure) => {
+      const r = readSettings(path);
+      if (!r.raw && !r.broken.length) return "none";
+      if (r.broken.length || r.newer) return "left";
+      const text = `${JSON.stringify(r.raw, null, 2)}\n`;
+      try {
+        if (readFileSync(lastPath(path), "utf8") === text) return "current";
+      } catch {
+        // none yet
+      }
+      sure();
+      writeFileAtomic(lastPath(path), text, 0o644);
+      return "kept";
+    },
+    { path, waitMs },
+  );
+}
+
+// ---- telling the owner
+
+// Each entry in words an owner knows, and what counts when it has no last good value.
+const WORDS = {
+  keeps: ["the decisions they keep for themselves", "none, so you know of no decision to ask about first"],
+  reading: ["how they read", "nothing is known of it"],
+  "reading.phone": ["whether they read on a phone", "it is not known"],
+  "reading.colours": ["the colours they cannot tell apart", "none are known"],
+  ids: ["the id prefixes of their own systems", "none"],
+  guards: ["how messages are marked, and their own secret shapes", "GHOST Protocol's own markers, and no secret shape of theirs"],
+  "guards.agent_marker": ["the marker of your message to someone else", 'GHOST Protocol\'s own, "[agent]"'],
+  "guards.owner_marker": ["the marker of a message that passes on their decision", 'GHOST Protocol\'s own, "[agent, from the owner]"'],
+  "guards.approval_marker": ["the opening of an ask for their approval", 'GHOST Protocol\'s own, "Approval needed:"'],
+  "guards.approval_kinds": ["the kinds of decision an ask for approval names", "none"],
+  "guards.secret_shapes": ["the secret shapes of their own", "each of theirs that is good by itself, and the general ones"],
+  schema: ["the mark of the version that wrote the settings", "this version's"],
+  "": ["all of the settings, since the file cannot be read as settings", "none of them, and every default counts"],
+};
+
+/**
+ * The note that asks the agent to tell its owner, once, which entries of their settings are not in force and what counts instead: { key, text, mark }, or null.
+ * An entry that was told of is told of again only after it was good in between. It names entries and never says what a bad one held. `who` names the owner.
+ */
+export function ownerNote({ who = "your operator", path = L.owner, told = L.ownerTold } = {}) {
+  const r = readSettings(path);
+  const now = [...r.broken.map(({ key, used }) => `broken ${key} ${used}`), ...r.unknown.map((k) => `unknown ${k}`)];
+  const rec = readJson(told).told;
+  const had = Array.isArray(rec) ? rec : [];
+  const still = had.filter((x) => now.includes(x));
+  if (still.length !== had.length) {
+    if (still.length) writeJson(told, { told: still }, 0o644);
+    else rmSync(told, { force: true });
+  }
+  if (now.every((x) => still.includes(x))) return null;
+  const parts = r.broken.map(({ key, used }) => {
+    const [what, instead] = WORDS[key];
+    return `${key ? `${key} (${what})` : what}: broken, and what counts instead is ${used === "last" ? "the last good value" : instead}.`;
+  });
+  if (r.unknown.length) parts.push(`${names(r.unknown)}: this version does not know it, so it does nothing here; it stays in the file.`);
+  let next = "";
+  if (r.newer) next = " A newer version of GHOST Protocol made these settings, so nothing in them can be changed until you run that version again: say that too.";
+  else if (r.broken.length) next = " Until it is repaired no setting can be changed. Ask them whether to repair it, and on a yes run `gp owner repair`: it puts the last good entries back and keeps the broken file under another name.";
+  return {
+    key: `owner-settings ${now.map((x) => sayable(x.replaceAll(" ", "."))).join(" ")}`,
+    text: `[GHOST Protocol] Part of what your owner decided about you (their settings, \`gp owner\`) is not in force. Tell ${who} once, in your DM with them on Buzz, in plain words, which entries and what counts instead. Never quote what a broken entry holds. ${parts.join(" ")}${next}`,
+    mark: () => writeJson(told, { told: now }, 0o644),
+  };
 }
 
 /**
@@ -176,7 +298,7 @@ const parseValue = (key, raw) => (key === "reading.phone" ? ({ true: true, yes: 
 export function change(o, [verb, key, ...rest]) {
   const v = structuredClone(o);
   const usage = () => {
-    throw new GpError("usage", "usage: gp owner show | set <key> <value> | unset <key> | add|remove keeps <decision> | add|remove ids <prefix> | add|remove guards.approval_kinds <kind> | add guards.secret_shapes <what> <pattern> | remove guards.secret_shapes <what>", 2);
+    throw new GpError("usage", "usage: gp owner show | repair | set <key> <value> | unset <key> | add|remove keeps <decision> | add|remove ids <prefix> | add|remove guards.approval_kinds <kind> | add guards.secret_shapes <what> <pattern> | remove guards.secret_shapes <what>", 2);
   };
   if (typeof key === "string" && /^tasks(\.|$)/.test(key)) {
     // Nothing is left to change: unset is done already, and a set would do nothing, so it says so.
@@ -189,7 +311,8 @@ export function change(o, [verb, key, ...rest]) {
     if (verb === "unset" && rest.length) usage();
     const [top, sub] = key.split(".");
     if (verb === "unset") {
-      if (sub === undefined) delete v[top];
+      if (sub === undefined && GROUPS[top] && isObject(v[top])) for (const k of GROUPS[top]) delete v[top][k]; // what this version does not know stays
+      else if (sub === undefined) delete v[top];
       else if (isObject(v[top])) delete v[top][sub];
     } else {
       if (!isObject(v[top])) v[top] = {};
@@ -220,17 +343,39 @@ export function change(o, [verb, key, ...rest]) {
 
 export async function owner(argv, out) {
   out.header();
-  const notes = [];
-  const have = readOwner({ note: (l) => notes.push(l) });
-  for (const l of notes) out.log(l);
   if (argv.length === 1 && argv[0] === "show") {
-    out.kv("OWNER", JSON.stringify(have));
+    const r = readSettings(L.owner);
+    for (const l of ownerLines(r)) out.log(l);
+    out.kv("OWNER", JSON.stringify(r.settings));
+    // Entries by name, and what counts instead of a broken one: "last" or "default"; the whole file is "file".
+    if (r.broken.length) out.kv("OWNER_BROKEN", JSON.stringify(Object.fromEntries(r.broken.map(({ key, used }) => [key || "file", used]))));
+    if (r.unknown.length) out.kv("OWNER_UNKNOWN", JSON.stringify(r.unknown.map(sayable)));
+    if (r.newer) out.kv("OWNER_NEWER", "yes");
     return 0;
   }
-  const next = writeOwner(change(have, argv));
   const { syncRules } = await import("./rules.mjs");
-  const r = syncRules({ owner: next });
-  out.kv("OWNER", JSON.stringify(next));
-  out.kv("OWNER_RULES", r.state);
+  const repair = argv.length === 1 && argv[0] === "repair";
+  // The rules file is written under the lock too, so that of two changes the later one's is the one that stays.
+  await withLock((sure) => {
+    let settings;
+    if (repair) {
+      const done = repairOwner(sure, L.owner);
+      out.kv("OWNER_REPAIR", done ? "repaired" : "nothing-broken");
+      if (done) out.kv("OWNER_KEPT", done.kept);
+      if (done?.left) out.log(`${done.left} secret shapes are left out, over the limit of ${LIMITS.shapes}: they are in the broken file that was kept`);
+      settings = readSettings(L.owner).settings;
+    } else {
+      const r = readSettings(L.owner);
+      for (const l of ownerLines(r)) out.log(l);
+      writable(r);
+      const next = change(r.raw ?? {}, argv);
+      sure();
+      writeOwner(next);
+      settings = readSettings(L.owner).settings;
+    }
+    const rules = syncRules({ owner: settings });
+    out.kv("OWNER", JSON.stringify(settings));
+    out.kv("OWNER_RULES", rules.state);
+  });
   return 0;
 }

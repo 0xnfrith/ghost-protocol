@@ -62,6 +62,8 @@ export const INCLUDE = [
   ".gp/managed/90-client.json",
   // What the owner decided about their agent (gp owner, owner.mjs): a restored agent keeps its owner's settings.
   ".gp/owner.json",
+  // And the last good copy of them, so that a broken entry still has its last good value after a restore.
+  ".gp/owner.last.json",
   // Which rules files of ~/.claude/rules GHOST Protocol wrote (rules.mjs): restored with them, so they stay its own and are updated as before, not taken for the owner's.
   ".gp/rules.json",
   // Whom the owner let speak to their agent (allow.mjs), each with the owner's signed message: without it a restored agent would hear only the owner and the order service's senders. No secret:

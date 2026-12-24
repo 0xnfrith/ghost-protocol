@@ -69,7 +69,7 @@ Auto-pull and the Chrome guard act for an instance:
 
 ## Guards
 
-[`guards`](guards) holds the manners of a personal agent that a check can see, the same for every owner. Each guard is a pure function in [`lib/guards/`](lib/guards/), and [`guards.mjs`](guards.mjs) gives each one the text of the call and the owner's settings (`gp owner`, `/data/.gp/owner.json`).
+[`guards`](guards) holds the manners of a personal agent that a check can see, the same for every owner. Each guard is a pure function in [`lib/guards/`](lib/guards/), and [`guards.mjs`](guards.mjs) gives each one the text of the call and the owner's settings (`gp owner`, `/data/.gp/owner.json`). It reads them with [`lib/owner-settings.mjs`](lib/owner-settings.mjs), the one reader that `gp owner` and the rules file use too, so a broken entry counts as its last good value, or its default, and the others stay in force.
 
 | Guard | What it refuses | What it says to write instead |
 |---|---|---|

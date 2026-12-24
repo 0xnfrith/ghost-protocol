@@ -18,6 +18,7 @@
 //   - after an update, a way back or a failed one (U5): a note asks the agent
 //     to confirm it to its operator, in the thread where they said yes.
 //   - the owner's onboarding, and a brand to join (onboarding.mjs, brand.mjs).
+//   - an entry of the owner's settings that is not in force (owner.mjs, ownerNote).
 // Each note starts with "[GHOST Protocol]".
 //
 // Releases are the image repository's tags (GP_IMAGE_REPO, which the release
@@ -39,6 +40,7 @@ import { agentIdle, updaterSeen } from "./update.mjs";
 import { DIGEST_RE, pinned, offer, isReleaseRepo, RELEASE_REPOS } from "./releases.mjs";
 import { onboardingNote } from "./onboarding.mjs";
 import { brandNote } from "./brand.mjs";
+import { ownerNote } from "./owner.mjs";
 
 export const CHECK_EVERY_MS = 60 * 60 * 1000;
 export const NOTE_EVERY_MS = 15 * 1000;
@@ -146,7 +148,7 @@ export async function check({ repo = process.env.GP_IMAGE_REPO || "", current = 
 
 /**
  * Every note for the agent now, in the order it is given, each with its key, its text and what marks it given (none is marked here): the confirm after an update, the owner's onboarding, a brand to
- * join, a newer release to ask about (unless `holdAsk`).
+ * join, an entry of the owner's settings that is not in force, a newer release to ask about (unless `holdAsk`).
  */
 export function dueNotes({ current = currentVersion(), helper = updaterSeen(), holdAsk = false } = {}) {
   const due = [];
@@ -171,12 +173,15 @@ export function dueNotes({ current = currentVersion(), helper = updaterSeen(), h
   // A machine that waits to join a brand, and was added to a channel with a repository, is told once.
   const brand = brandNote();
   if (brand) due.push(brand);
+  // Who the operator is, by key: at a first prompt (a start with a release already out) nothing else in the conversation says.
+  const owner = readJson(L.config, {})?.owner;
+  const who = /^[0-9a-f]{64}$/i.test(owner ?? "") ? `your operator (their Buzz key is ${owner.toLowerCase()}; open the DM with that key if there is none yet)` : "your operator";
+  // What the owner decided and is not in force (a broken entry of their settings, or one this version does not know) is said to them once.
+  const settings = ownerNote({ who });
+  if (settings) due.push(settings);
   const avail = readJson(L.updateAvailable, null)?.version;
   const asked = readJson(L.updateAsked, { versions: [] });
   if (!holdAsk && avail && avail !== current && !asked.versions.includes(avail)) {
-    // Who the operator is, by key: at a first prompt (a start with a release already out) nothing else in the conversation says.
-    const owner = readJson(L.config, {})?.owner;
-    const who = /^[0-9a-f]{64}$/i.test(owner ?? "") ? `your operator (their Buzz key is ${owner.toLowerCase()}; open the DM with that key if there is none yet)` : "your operator";
     const text = helper
       ? `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. Ask ${who} once, in your DM with them on Buzz, whether to update now. If they say yes, run \`gp update request\`: the update waits until your turn has ended, then you come back on ${avail} with this conversation and your memory. If they say no, do nothing; you will not be asked about ${avail} again.`
       : `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. Tell ${who} once, in your DM with them on Buzz. This install has no update helper, so they update by hand, as the quick start says; your key, memory and sign-ins are kept.`;

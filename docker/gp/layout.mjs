@@ -44,6 +44,9 @@
 //   .gp/managed/          the managed baseline the agent asks for (10-gp-baseline.json), on a box that has one (gp managed, managed.mjs), and the owner's model and effort (90-client.json)
 //   .gp/rules.json        {files: {name: sha256}}: the rules files GHOST Protocol last wrote in ~/.claude/rules, each named ghost-protocol-*.md (rules.mjs)
 //   .gp/owner.json        what the owner decided about their agent: the decisions they keep, how they read, id patterns (gp owner, owner.mjs)
+//   .gp/owner.last.json   the copy of the last good one, which a broken entry's value comes from; .gp/owner.broken-<time>.json is a broken file that gp owner repair replaced
+//   .gp/owner.json.lock   held for the moment of a change, so that two changes wait for each other
+//   .gp/owner-told.json   {told}: the entries that are not in force and that the owner was told of (ownerNote, owner.mjs)
 //   .gp/owner-options.json  {names}: an earlier release's record of the plugin options it wrote from the owner's settings; setup takes those out once, and then this file
 //   .gp/chrome-profile/   the agent's one shared Chrome's profile, which keeps the owner's sign-ins (gp chrome, chrome.mjs)
 //   .gp/chrome.lock       held by the start of that Chrome, so that two starts make one
@@ -120,6 +123,7 @@ export const L = {
   rulesState: join(GPDIR, "rules.json"),
   // What the owner decided about their agent, typed (owner.mjs, gp owner).
   owner: join(GPDIR, "owner.json"),
+  ownerTold: join(GPDIR, "owner-told.json"),
   ownerOptions: join(GPDIR, "owner-options.json"),
   home: join(ROOT, NAME),
   claudeMd: join(ROOT, NAME, "CLAUDE.md"),

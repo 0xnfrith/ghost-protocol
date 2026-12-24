@@ -126,6 +126,42 @@ test("on-behalf: a message the agent starts, mentioning someone other than the o
   owner({});
 });
 
+test("a broken entry, one it does not know and a file that is no JSON leave the owner's settings in force: the last good value counts", () => {
+  const last = join(HOME, ".gp", "owner.last.json");
+  const good = { schema: 1, ids: ["TK"], guards: { agent_marker: "[Ada]" } };
+  const held = () => {
+    denied(SEND, say("Filed TK-42."), "bare-ids");
+    allowed(SEND, say("[Ada] Tuesday.", { mentions: [STRANGER] }));
+    assert.match(denied(SEND, say("[agent] Tuesday.", { mentions: [STRANGER] }), "on-behalf"), /\[Ada\]/);
+  };
+  owner({ ...good, future: 1, reading: { phone: "maybe" } });
+  held();
+  writeFileSync(last, JSON.stringify(good));
+  owner({ ids: 7, guards: { agent_marker: "" } });
+  held();
+  writeFileSync(OWNER_FILE, "{ not json");
+  held();
+  // With no copy the defaults count, and a bad secret shape stops no guard.
+  rmSync(last);
+  allowed(SEND, say("[agent] Tuesday.", { mentions: [STRANGER] }));
+  owner({ guards: { secret_shapes: [{ what: "x", pattern: "(" }] } });
+  denied(SEND, say(`here: ${KEY}`), "secrets");
+  allowed(SEND, say("Nothing secret here."));
+  // A good shape beside a bad one still guards, with no copy and beside the last good list.
+  const [door, desk] = ["door", "desk"].map((w) => ({ what: `a ${w} code`, pattern: `\\b${w}-\\d{6}\\b` }));
+  for (const bad of [{ what: "x", pattern: "(" }, { ...desk, pattern: ".*" }, 7]) {
+    owner({ guards: { secret_shapes: [door, bad] } });
+    denied(SEND, say("It is door-123456."), "secrets");
+    writeFileSync(last, JSON.stringify({ guards: { secret_shapes: [desk] } }));
+    denied(SEND, say("It is door-123456."), "secrets");
+    denied(SEND, say("It is desk-123456."), "secrets");
+    rmSync(last);
+  }
+  owner({ guards: { secret_shapes: [{ ...door, note: "x" }] } });
+  denied(SEND, say("It is door-123456."), "secrets");
+  owner({});
+});
+
 test("on-behalf lets through what is no message for the owner: a reply in a thread, an agents message, one to the owner, and one it cannot place", () => {
   // A reply in a thread, to a person who wrote there: a send with a reply, and a reply under a message.
   allowed(SEND, say("Tuesday at 3 works.", { mentions: [STRANGER], reply: "e1" }));

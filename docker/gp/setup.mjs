@@ -27,14 +27,16 @@ import { stepTimes } from "./steps.mjs";
 import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { DATA, GPDIR, L, NAME, ROOT, PLUGIN_ID } from "./layout.mjs";
-import { GP_ROOT } from "./paths.mjs";
+import { GP_ROOT, shared } from "./paths.mjs";
 import { CORE_MEMORY_MD, PROMPT_MAX, givenParts, systemPrompt } from "./prompt.mjs";
 import { addLocal, ensureAllowlist } from "./allow.mjs";
 import { currentFolders, foldersText } from "./folders.mjs";
 import { DEFAULT_PROFILE_SERVER, profileFromPlugin, profileServerName, retireProfileTool, setProfileTool } from "./mcpentry.mjs";
-import { OLD_OPTIONS, readOwner } from "./owner.mjs";
+import { OLD_OPTIONS, keepLast, readOwner } from "./owner.mjs";
 import { syncRules } from "./rules.mjs";
 import { checkClient, clientCandidatePath, dropCopies, flagged as managedBaseline, installedSha, managedDir, managedLock, managedSetsModel, CLIENT, stage as stageBaseline, stageClient, waitInstalled } from "./managed.mjs";
+
+const { isProgram } = await import(shared("is-program.mjs"));
 
 export { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 
@@ -531,7 +533,16 @@ export async function settleBaseline(st, env = process.env, wait = waitInstalled
   dropOldCopies(st.want, env);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/** After setup: the copy of the owner's last good settings (owner.mjs, keepLast). It never stops a start. */
+export async function settleOwner() {
+  try {
+    if ((await keepLast()) === "kept") note("owner settings: kept a copy of the last good ones");
+  } catch (err) {
+    note(`owner settings: no copy of the last good ones was kept (${err?.message ?? err})`);
+  }
+}
+
+if (isProgram(import.meta.url)) {
   process.umask(0o077);
   let r;
   times.mark("load");
@@ -539,6 +550,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     r = setup();
     // An update to this image's version is done once it starts (update.mjs).
     if (r === "ok") (await import("./update.mjs")).finish();
+    if (r === "ok") await settleOwner();
     if (r === "ok") await settleBaseline(staged);
     if (r === "ok") await settleClient(stagedClient);
     times.mark("settle");
