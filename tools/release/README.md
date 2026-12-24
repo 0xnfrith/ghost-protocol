@@ -67,7 +67,7 @@ tools/release/agree --tag v1.2.3 --image-version 1.2.3 --image-digest sha256:<64
 
 1. checks that HEAD is the tag's commit, runs `agree` on the tag and `plugin.json`, and runs the scan's public words over the tree;
 2. registers arm64 emulation if the machine has none (an enabled aarch64 entry with the `F` flag in `/proc/sys/fs/binfmt_misc`), with Docker's own route: `docker run --privileged tonistiigi/binfmt --install arm64`, the image pinned by digest;
-3. builds `linux/amd64` and `linux/arm64` in one buildx build from `docker/Dockerfile` and pushes `<registry>/<owner>/<name>:pre-<version>`. Not `:<version>`: that tag is added when the release is promoted (see "Ours first" below). An image already at either tag is kept, never rebuilt;
+3. builds `linux/amd64` and `linux/arm64` in one buildx build from `docker/Dockerfile` and pushes `<registry>/<owner>/<name>:pre-<version>`. Not `:<version>`: that tag is added when the release is promoted (see "Ours first" below). An image already at either tag is kept, never rebuilt. The build's finished steps are kept as `:build-cache` and reused by the next release (see "What an update downloads" below);
 4. checks that both platforms are in the pushed image, and starts `gp` and `claude` in each (the arm64 one under emulation);
 5. fills the image and its digest into `get.sh` and `get.ps1`, writes `SHA256SUMS` and `release-notes.md` (all in `release-out/`). Its "What changed" is `tools/release/notes.md` when that file's first line is `# <tag>` (the bump's notes), and the log since the previous tag otherwise;
 6. runs `agree` again, now with the image's label and digest and the two filled files;
@@ -76,6 +76,17 @@ tools/release/agree --tag v1.2.3 --image-version 1.2.3 --image-digest sha256:<64
 Its settings are environment variables (see the top of the script): `GP_RELEASE_TAG` is required; `GP_RELEASE_REGISTRY`, `GP_RELEASE_LOGIN=0` and `GP_RELEASE_GITHUB=0` let it run against a local registry with no GitHub release; `GP_RELEASE_DRY=1` checks and prints the plan only. Only the run's own token is used, and it goes to the registry on stdin.
 
 To try it without GitHub: start a registry (`docker run -d -p 127.0.0.1:5000:5000 registry:2`), check out a tag of the public tree, and run it with `GP_RELEASE_REGISTRY=localhost:5000 GP_RELEASE_LOGIN=0 GP_RELEASE_GITHUB=0`.
+
+## What an update downloads
+
+Docker downloads only the layers an install does not have. The two big ones, the system packages and Claude Code, are the same layers from one release to the next, because each release takes them from `<image>:build-cache`, where the release before kept its finished steps. Building them again would not do: `apt-get` never gives the same bytes twice.
+
+- **The system packages** are built fresh once a week (`GP_PACKAGES_WEEK`, the UTC week, in `docker/Dockerfile`), so their security updates come in. Claude Code stands on top of them, so it is a new layer then too. For an urgent one in the middle of a week, delete the package's `build-cache` tag before the next release: it then makes every step anew.
+- **Claude Code** is a new layer when `install/pins.env` or its installer changes. The system packages stay.
+- **A new `node:22-bookworm-slim`** makes both new.
+- **`build-cache`** is not a plain `x.y.z` tag, so no install's update check sees it. Without it (it was deleted, or could not be written) a release still builds; the update to it is then a big download, once.
+
+Keep what changes in every release below the two steps in `docker/Dockerfile`. `tools/release/t/image-reuse.sh` builds releases one after the other against a local registry and compares their layers.
 
 ## rehearse
 

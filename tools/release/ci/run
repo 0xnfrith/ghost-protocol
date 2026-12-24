@@ -13,6 +13,8 @@
 #   GP_RELEASE_LOGIN     0: do not sign in to the registry (a local registry)
 #   GP_RELEASE_GITHUB    0: do not make the GitHub release; the files are left in the output folder
 #   GP_RELEASE_OUT       the output folder, which must be new or empty (default ./release-out)
+#   GP_RELEASE_PACKAGES_WEEK  the week of the image's system packages, <year>-W<week> (default this week, UTC): a week the kept steps
+#                        do not have builds them fresh
 #   GP_RELEASE_DRY       1: check and print the plan; build, push and publish nothing
 #
 # In order:
@@ -22,7 +24,9 @@
 #      newer releases (an image already at that tag, or at <image>:<version>, is kept, never rebuilt). Not as <image>:<version>:
 #      an agent's release check offers only plain x.y.z tags, so no install is offered a pre-release. That tag is added when the
 #      release is promoted (tools/release/ci/promote), to the same image. The files pin <image>:<version>@<digest>, which pulls
-#      by the digest whether or not the tag is there yet;
+#      by the digest whether or not the tag is there yet. The build's finished steps are kept in the registry as <image>:build-cache
+#      and the next release reuses them, so the system packages and Claude Code stay the same layers, which an update does not
+#      download again. The system packages are built fresh once a week, for their security updates;
 #   4. both platforms are there and each one starts: gp and claude run in the amd64 image and, under emulation, in the arm64 one;
 #   5. get.sh and get.ps1 with <image>:<version>@<digest> filled in, SHA256SUMS, the release notes;
 #   6. tools/release/agree again: the tag, plugin.json, the image label and the digest in both files; and the image's
@@ -56,9 +60,12 @@ registry=${GP_RELEASE_REGISTRY:-ghcr.io}
 login=${GP_RELEASE_LOGIN:-1}
 github=${GP_RELEASE_GITHUB:-1}
 dry=${GP_RELEASE_DRY:-0}
+week=${GP_RELEASE_PACKAGES_WEEK:-$(date -u +%G-W%V)}
+[[ $week =~ ^[0-9]{4}-W[0-9]{2}$ ]] || die "GP_RELEASE_PACKAGES_WEEK '$week' is not <year>-W<week>"
 image="$registry/$(tr '[:upper:]' '[:lower:]' <<<"$repo")"
 ref="$image:$version"   # the version as the files and the notes pin it, <ref>@<digest>; in the registry only once promoted
 pre_ref="$image:pre-$version" # where the release run pushes it
+cache_ref="$image:build-cache" # the build's finished steps, for the next release; no x.y.z tag, so no release check offers it
 for tool in git jq docker; do command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"; done
 [ "$github" = 0 ] || command -v gh >/dev/null 2>&1 || die "gh is not installed"
 
@@ -131,8 +138,14 @@ else
     created=1
   fi
   [ -z "$created" ] || trap 'docker buildx rm "$builder" >/dev/null 2>&1 || true' EXIT
-  say "building $PLATFORMS"
+  say "building $PLATFORMS (system packages of $week, finished steps from $cache_ref)"
+  # The builder is new in each run, so a step is the same layer as in the last release only when it comes from $cache_ref: apt-get
+  # never gives the same bytes twice. No cache there (the first release) or one that cannot be written stops no release: the build
+  # then makes every step, and the next update is a big download.
   docker buildx build --builder "$builder" --platform "$PLATFORMS" -f docker/Dockerfile \
+    --cache-from "type=registry,ref=$cache_ref" \
+    --cache-to "type=registry,ref=$cache_ref,mode=max,ignore-error=true" \
+    --build-arg "GP_PACKAGES_WEEK=$week" \
     --build-arg "GP_IMAGE_VERSION=$version" \
     --build-arg "GP_IMAGE_REPO=$image" \
     --label "org.opencontainers.image.source=https://github.com/$repo" \

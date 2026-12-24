@@ -101,6 +101,9 @@ check_has "the emulation image is named by digest, with --install arm64" "--inst
 check_has "one build for both platforms, pushed" "--platform linux/amd64,linux/arm64" "$calls"
 check_has "the build carries the version" "--build-arg GP_IMAGE_VERSION=1.2.3" "$calls"
 check_has "the build carries the repository it is pushed to, for the release check" "--build-arg GP_IMAGE_REPO=localhost:5000/acme/ghost-protocol " "$calls"
+check_has "the build reuses the finished steps the last release kept" "--cache-from type=registry,ref=localhost:5000/acme/ghost-protocol:build-cache " "$calls"
+check_has "the build keeps its own, of every stage, and a registry that does not take them stops no release" "--cache-to type=registry,ref=localhost:5000/acme/ghost-protocol:build-cache,mode=max,ignore-error=true " "$calls"
+check_eq "the build carries this week, for fresh system packages" "$(grep -cE -e '--build-arg GP_PACKAGES_WEEK=[0-9]{4}-W[0-9]{2} ' <<<"$calls")" "1"
 check_has "the image's GP_IMAGE_REPO is checked after the build" "the image checks localhost:5000/acme/ghost-protocol for newer releases" "$out"
 check_has "the image name is in lower case, pushed as pre-<version>" "--tag localhost:5000/acme/ghost-protocol:pre-1.2.3 --push" "$calls"
 check_not "not pushed as the plain version, which every install's release check offers" "--tag localhost:5000/acme/ghost-protocol:1.2.3 " "$calls"
@@ -239,6 +242,10 @@ check_eq "an output folder with files in it: refused" "$rc" "2"
 world 1.2.3
 GP_RELEASE_TAG=1.2.3 run
 check_eq "a tag without the v: refused" "$rc" "2"
+world 1.2.3
+GP_RELEASE_PACKAGES_WEEK=soon run
+check_eq "a week that is not <year>-W<week>: refused" "$rc" "2"
+check_eq "a week that is not one: refused before docker is called" "$calls" ""
 
 # What it carries: the pin of the emulation image is a digest, and holds no 64-hex string for the scan to take for a key.
 pin=$(grep '^BINFMT_IMAGE=' "$ROOT/tools/release/ci/run")

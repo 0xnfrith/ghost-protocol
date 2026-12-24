@@ -13,20 +13,16 @@ RUN mkdir -p /src/adapters/buzz/scripts && mv /src/adapters/buzz/build-buzz-mcp.
 
 # --- stage 2: the runtime ---
 FROM node:22-bookworm-slim
-ARG GP_IMAGE_VERSION=dev
-# The repository the release pushes this image to (for example
-# ghcr.io/<owner>/ghost-protocol): the agent looks there for newer releases.
-# Empty in a build of one's own: no release check.
-ARG GP_IMAGE_REPO=""
-# ghost-protocol.key=hidden: a version that keeps the agent's key from the agent. The update helper gives one without it the key back first (docker/gp/updater.mjs).
-LABEL ghost-protocol.key="hidden" \
-      org.opencontainers.image.title="ghost-protocol" \
-      org.opencontainers.image.version="${GP_IMAGE_VERSION}"
+# What changes in every release (its version, its files) stands below the two big steps, the system packages and Claude Code: a
+# release then reuses both as they are (tools/release/ci/run), and an update downloads only what changed. Declare no build
+# argument above them but the one that is meant to make them new: every RUN below an ARG is a new step when its value changes.
 # The agent's toolchain: Python with pip and the libraries for pictures, tables,
 # spreadsheets, Word files and PDFs, and ffmpeg, all from Debian. What the agent
 # installs itself (pip install, npm install -g) goes to the data volume, so it
 # outlives an update: see docker/node-env.sh.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# GP_PACKAGES_WEEK is the week the release builds them for: a new week makes this step new, so the security updates come in.
+ARG GP_PACKAGES_WEEK=""
+RUN echo "system packages ${GP_PACKAGES_WEEK:-as of this build}" && apt-get update && apt-get install -y --no-install-recommends \
         bash git python3 jq tmux ca-certificates curl procps tini \
         python3-pip python3-venv python3-pil python3-pandas python3-openpyxl python3-docx python3-pypdf ffmpeg \
     && rm -rf /var/lib/apt/lists/*
@@ -46,6 +42,16 @@ COPY install/lib/common.sh /tmp/cc/install/lib/
 RUN mkdir -p /opt/claude && HOME=/opt/claude bash /tmp/cc/install/install-claude-code.sh --profile vm \
     && ln -s "$(readlink -f /opt/claude/.local/bin/claude)" /usr/local/bin/claude \
     && rm -rf /tmp/cc
+# From here on, what is new in every release.
+ARG GP_IMAGE_VERSION=dev
+# The repository the release pushes this image to (for example
+# ghcr.io/<owner>/ghost-protocol): the agent looks there for newer releases.
+# Empty in a build of one's own: no release check.
+ARG GP_IMAGE_REPO=""
+# ghost-protocol.key=hidden: a version that keeps the agent's key from the agent. The update helper gives one without it the key back first (docker/gp/updater.mjs).
+LABEL ghost-protocol.key="hidden" \
+      org.opencontainers.image.title="ghost-protocol" \
+      org.opencontainers.image.version="${GP_IMAGE_VERSION}"
 # The plugin, read straight from this folder (a directory marketplace).
 COPY --chown=root:root . /opt/ghost-protocol
 RUN cd /opt/ghost-protocol/adapters/buzz && npm ci --omit=dev --ignore-scripts && npm cache clean --force \
