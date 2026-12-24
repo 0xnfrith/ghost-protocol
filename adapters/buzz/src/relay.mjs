@@ -934,22 +934,27 @@ export class RelayListener {
    * online). Resolves true when the relay took it, false when it refused it,
    * did not answer in time, or there is no live connection.
    */
-  publishEvent(event, timeoutMs = QUERY_TIMEOUT_MS) {
-    if (!this.live || !this.ws || this.ws.readyState !== OPEN) return Promise.resolve(false);
+  async publishEvent(event, timeoutMs = QUERY_TIMEOUT_MS) {
+    return (await this.publishWithReason(event, timeoutMs)).ok;
+  }
+
+  /** The same, as { ok, answered, reason }: `answered` is whether the relay itself said so. */
+  publishWithReason(event, timeoutMs = QUERY_TIMEOUT_MS) {
+    if (!this.live || !this.ws || this.ws.readyState !== OPEN) return Promise.resolve({ ok: false, answered: false, reason: "not connected" });
     return new Promise((resolve) => {
-      const timer = setTimeout(() => this.finishPublish(event.id, false, "no answer in time"), timeoutMs);
+      const timer = setTimeout(() => this.finishPublish(event.id, false, "no answer in time", false), timeoutMs);
       this.published.set(event.id, { resolve, timer, kind: event.kind });
       this.send(["EVENT", event]);
     });
   }
 
-  finishPublish(id, ok, reason) {
+  finishPublish(id, ok, reason, answered = true) {
     const p = this.published.get(id);
     if (!p) return;
     this.published.delete(id);
     clearTimeout(p.timer);
     if (!ok) this.log(`the relay did not take a kind ${p.kind} event: ${reason.slice(0, 200)}`);
-    p.resolve(ok);
+    p.resolve({ ok, answered, reason });
   }
 
   requestRefresh() {
@@ -1505,7 +1510,7 @@ export class RelayListener {
     for (const [id, p] of [...this.published]) {
       this.published.delete(id);
       clearTimeout(p.timer);
-      p.resolve(false);
+      p.resolve({ ok: false, answered: false, reason: "the connection was lost" });
     }
   }
 

@@ -366,6 +366,8 @@ export async function startFakeRelay({
           send(conn, ["OK", id, false, "blocked: deletions refused (test)"]);
         } else if (!verifyEvent(event)) {
           send(conn, ["OK", id, false, "invalid: bad signature"]);
+        } else if (event.kind === 45010 && stored.some((e) => e.kind === 45010 && tag(e, "d") === tag(event, "d"))) {
+          send(conn, ["OK", id, false, "conflict: artifact identity is taken"]); // as Buzz does
         } else {
           stats.events.push(event);
           if (event.kind === 20001) {

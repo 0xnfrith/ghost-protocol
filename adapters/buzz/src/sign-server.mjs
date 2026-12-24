@@ -17,6 +17,7 @@
 //   - for encrypt it makes the random number itself (signer.mjs): whoever may choose it can decrypt with it.
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
+import { isAnswerMark, KIND_ANSWER_MARK } from "./mark-kind.mjs";
 import { signerFromEnv } from "./signer.mjs";
 
 export const KINDS = new Set([
@@ -31,6 +32,7 @@ export const KINDS = new Set([
   27235, // Nostr HTTP auth
   30315, // the status line
   30617, // a git repository
+  45010, // the answer mark (src/marks.mjs), and no other artifact
 ]);
 /** A profile's time may be a second or two ahead (docker/gp/profile.mjs), and clocks differ a little. */
 export const AHEAD_SECONDS = 60;
@@ -48,6 +50,7 @@ export function refusal(event, pubkey, now = Date.now()) {
   if (event.created_at > Math.floor(now / 1000) + AHEAD_SECONDS) return "the event's time is ahead of this machine's clock";
   if (!Array.isArray(event.tags) || !event.tags.every((t) => Array.isArray(t) && t.every((v) => typeof v === "string"))) return "the event's tags are not lists of words";
   if (typeof event.content !== "string") return "the event's content is not a text";
+  if (event.kind === KIND_ANSWER_MARK && !isAnswerMark(event)) return "of this kind only the answer mark is signed here";
   if (event.pubkey !== undefined && event.pubkey !== pubkey) return "the event names another key";
   return null;
 }

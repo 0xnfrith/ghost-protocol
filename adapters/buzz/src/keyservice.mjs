@@ -51,12 +51,13 @@ const PERMANENT = new Set(["EACCES", "EPERM", "EINVAL", "ENAMETOOLONG", "ENOTDIR
  * drain, and `input` would stay paused on the next connection; the cap on
  * what is kept bounds the memory instead.
  *
- * With `session` ({ watch(onLine) -> stop }, src/session.mjs makes the lines), the pipe also
+ * With `session` ({ watch(onLine, onReport) -> stop }, src/session.mjs makes the lines), the pipe also
  * writes the session's advice into the stream to the key service: its newest
- * line, only after the key service's first byte and only between two lines the
+ * line, then each report of a turn's end in its order, only after the key service's first byte and only between two lines the
  * session sent, so it never lands inside one. Nothing else is ever added to
  * what the session sent.
  */
+const REPORTS_MAX = 1024;
 export function pipe({ path, input, output, say, waitMs = PIPE_WAIT_MS, session = null }) {
   return new Promise((done) => {
     const started = Date.now();
@@ -69,14 +70,16 @@ export function pipe({ path, input, output, say, waitMs = PIPE_WAIT_MS, session 
     let graceTimer = null;
     let retryDelay = RETRY_FIRST_MS;
     let advice = null; // the session's newest advice, not yet written
+    let reports = []; // the ends of turns, not yet written
     let atLineStart = true; // what the session sent ends a line (or it sent nothing): advice may go in
     let stopSession = null;
 
     const flushAdvice = () => {
-      if (!advice || !socket || buffered || !atLineStart || finished) return;
-      const line = advice;
+      if (!(advice || reports.length) || !socket || buffered || !atLineStart || finished) return;
+      const lines = [...(advice ? [advice] : []), ...reports];
       advice = null;
-      socket.write(line);
+      reports = [];
+      socket.write(lines.join(""));
     };
 
     const finish = (code, message) => {
@@ -157,10 +160,16 @@ export function pipe({ path, input, output, say, waitMs = PIPE_WAIT_MS, session 
     input.on("data", onInput);
     input.on("end", onInputEnd);
     if (session) {
-      stopSession = session.watch((line) => {
-        advice = line;
-        flushAdvice();
-      });
+      stopSession = session.watch(
+        (line) => {
+          advice = line;
+          flushAdvice();
+        },
+        (line) => {
+          reports = [...reports, line].slice(-REPORTS_MAX);
+          flushAdvice();
+        },
+      );
     }
     connect();
   });

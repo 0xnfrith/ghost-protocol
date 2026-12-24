@@ -56,7 +56,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { keyFdProblem, namedFd, PIPE_WAIT_MS, pipe, probe, readFd, untrustedCode, untrustedFolder } from "./keyservice.mjs";
-import { adviceLine, watchSession } from "./session.mjs";
+import { adviceLine, turnEndLine, watchSession, watchTurnEnds } from "./session.mjs";
 import { KEY_FOLDER, SIGN_SOCKET } from "./signer.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -267,10 +267,19 @@ async function pipeTo(target, folder) {
     output: process.stdout,
     say,
     waitMs,
-    // The channel's presence and activity need two facts the key's user cannot see; this side says them (src/session.mjs).
-    session: target === "channel" ? { watch: (onLine) => watchSession({ onChange: (state) => onLine(adviceLine(state)) }) } : null,
+    // The channel's presence, activity and answer marks need what the key's user cannot see; this side says it (src/session.mjs).
+    session: target === "channel" ? { watch: watchForPipe } : null,
   });
   setTimeout(() => process.exit(), 1000).unref();
+}
+
+function watchForPipe(onLine, onReport) {
+  let own = false; // a turn's end is reported only once the channel was told whose session this is: before that it drops it
+  const stops = [
+    watchSession({ onChange: (state) => (onLine(adviceLine(state)), (own = state.own)) }),
+    watchTurnEnds({ onReport: (report) => onReport(turnEndLine(report)), own: () => own }),
+  ];
+  return () => stops.forEach((stop) => stop());
 }
 
 /**

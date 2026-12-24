@@ -6,18 +6,28 @@
 //
 //   {"jsonrpc":"2.0","method":"notifications/ghost-protocol/session","params":{"own":true,"turn":"busy"}}
 //
+// and one more for each turn that ended, with the ids of the messages it took, and one when it first knows when
+// this claude started (src/turns.mjs), from which the channel posts its answer marks (src/marks.mjs):
+//
+//   {"jsonrpc":"2.0","method":"notifications/ghost-protocol/turn-end","params":{"outcome":"finished","at":<ms>,"messages":[<event id>]}}
+//   {"jsonrpc":"2.0","method":"notifications/ghost-protocol/turn-end","params":{"since":<ms>}}
+//
 // own: whether this session is the instance's own claude (the one start wrote to pane-pid), and not, say, a
 // `claude -p` the agent ran, which loads its own pipe and its own channel; turn: busy or idle by the turn
-// marker, or null. Fixed words and booleans only: never a path, a prompt or an id.
+// marker, or null. Fixed words, booleans, times and the ids of messages the channel itself delivered: never a path, a
+// prompt or a text.
 //
 // It is advice, and nothing else. The channel uses it to say whether this connection may show the agent
-// online and working, never to open a tool or relax a check, and it drops a notification that is not exactly
-// this one. The session already controls every byte it sends the channel, so the line gives it nothing new.
+// online and working and which of the messages it delivered are done with, never to open a tool or relax a check,
+// and it drops a notification that is not exactly one of these. The session already controls every byte it sends the channel, so the line gives it nothing new.
 // Node's built-ins alone: the pipe works before, and without, the adapter's dependencies.
 import { instanceStateDir, ownClaude, realClock, watchInstance } from "./instance.mjs";
+import { OUTCOMES, REPORT_MAX, watchTurns } from "./turns.mjs";
 
 export const ADVICE_METHOD = "notifications/ghost-protocol/session";
+export const TURN_END_METHOD = "notifications/ghost-protocol/turn-end";
 const TURNS = new Set(["busy", "idle"]);
+const HEX64 = /^[0-9a-f]{64}$/;
 
 /** The line the pipe writes: a JSON-RPC notification on one line, with fixed words only. */
 export function adviceLine({ own, turn }) {
@@ -32,6 +42,31 @@ export function parseAdvice(notification) {
   if (Object.keys(p).length !== 2 || !("own" in p) || !("turn" in p)) return null;
   if (typeof p.own !== "boolean" || (p.turn !== null && !TURNS.has(p.turn))) return null;
   return { own: p.own, turn: p.turn };
+}
+
+/** The line the pipe writes for a report of src/turns.mjs. */
+export function turnEndLine(report) {
+  const params = report.since !== undefined ? { since: report.since } : { outcome: report.outcome, at: report.at, messages: report.messages };
+  return `${JSON.stringify({ jsonrpc: "2.0", method: TURN_END_METHOD, params })}\n`;
+}
+
+/** The report in a notification the server received, or null for anything that is not exactly one. */
+export function parseTurnEnd(notification) {
+  if (!notification || typeof notification !== "object" || notification.method !== TURN_END_METHOD) return null;
+  const p = notification.params;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+  const isTime = (t) => Number.isSafeInteger(t) && t >= 0;
+  const keys = Object.keys(p).sort().join();
+  if (keys === "since") return isTime(p.since) ? { since: p.since } : null;
+  if (keys !== "at,messages,outcome" || !OUTCOMES.includes(p.outcome) || !isTime(p.at)) return null;
+  if (!Array.isArray(p.messages) || !p.messages.length || p.messages.length > REPORT_MAX || !p.messages.every((id) => typeof id === "string" && HEX64.test(id))) return null;
+  return { outcome: p.outcome, at: p.at, messages: [...p.messages] };
+}
+
+/** Follows this session's turns to their end (src/turns.mjs), when it is an instance's; returns a function that stops it. */
+export function watchTurnEnds({ env = process.env, onReport, own = ownClaude, watch = watchTurns }) {
+  const stateDir = instanceStateDir(env);
+  return stateDir ? watch({ stateDir, onReport, own: () => own(stateDir) === true }) : () => {};
 }
 
 /**

@@ -444,9 +444,17 @@ Buzz's app draws three things for an agent, and an agent that Buzz itself runs s
 
 **Settings.** `presence` and `activity`, `on` (the default) or `off`; a bad value is off, and the log says so. For tests: `BUZZ_STATUS_PRESENCE_MS` and `BUZZ_STATUS_POLL_MS`, and `BUZZ_ACTIVITY_TYPING_MS`, `BUZZ_ACTIVITY_LIVENESS_MS` and `BUZZ_ACTIVITY_GRACE_MS` (milliseconds, 10 to 3,600,000). The container image's agent also puts the owner's attestation on its profile (`gp profile publish`), so Buzz's app knows whose agent it is.
 
+### The answer mark
+
+When a turn that took a message is over, the channel posts one kind 45010 event that says which message is the answer, or that there is none and why. [The answer mark](../../docs/answer-mark.md) is its contract, for whoever writes an app that waits for it. In the instance's own session only, as above; it has no setting.
+
+- **When a turn is over** comes from the session's transcript (`src/turns.mjs`), not from the turn marker: the marker says idle at a Stop that a hook then blocks, and says nothing when a person stops a turn. [`hooks/turn-state`](../../hooks/turn-state) writes the transcript's path to `transcript` in the instance's state folder. The channel reads what is new there once a second, and takes from it ids, times and how the turn ended, never a text.
+- **What is open** (delivered, its turn not over) and what waits to be posted is in `marks-<tag>.json` beside the cursor: ids, times and fixed words, mode 0600. At a start, a message delivered before this claude started, whose turn the transcript does not end, is marked `failed`. A restart of the channel alone ends nothing.
+- **Which message is the answer** is read from the relay (`src/marks.mjs`, `answerTo`). A read that did not finish is made again; it never says `none`.
+
 ### With a key service
 
-There the channel runs as the key's user, who can neither tell which claude is the instance's own nor read the turn marker. The pipe (`launch.mjs channel` with `BUZZ_KEY_SOCKET`) runs in the session's user, under the claude that started it, and can. It watches the session with the same code and writes one JSON-RPC notification line into the stream to the channel when that changes (`src/session.mjs`):
+There the channel runs as the key's user, who can neither tell which claude is the instance's own nor read the turn marker or the transcript. The pipe (`launch.mjs channel` with `BUZZ_KEY_SOCKET`) runs in the session's user, under the claude that started it, and can. It watches the session with the same code and writes one JSON-RPC notification line into the stream to the channel when that changes (`src/session.mjs`):
 
 ```json
 {"jsonrpc":"2.0","method":"notifications/ghost-protocol/session","params":{"own":true,"turn":"busy"}}
@@ -454,7 +462,14 @@ There the channel runs as the key's user, who can neither tell which claude is t
 
 `own` says whether this is the instance's own claude; a `claude -p` the agent ran says `false`, and so does a session with no `GP_INSTANCE_NAME`. `turn` is `busy`, `idle` or `null`, and only for the instance's own claude.
 
-- **It is advice and nothing else.** The channel uses it to decide whether this connection may show the agent online and working, and when its turns begin and end. It opens no tool and relaxes no check, and a notification that is not exactly this one is dropped. The session already controls every byte it sends the channel, so the line gives it nothing new. Only a boolean and two fixed words cross it: no prompt, no path, no id.
+For [the answer mark](#the-answer-mark) it writes one more line for each turn that ended, with the messages it took (at most 64), and one when it first knows when this claude started:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/ghost-protocol/turn-end","params":{"outcome":"finished","at":1800000000000,"messages":["<event id>"]}}
+{"jsonrpc":"2.0","method":"notifications/ghost-protocol/turn-end","params":{"since":1800000000000}}
+```
+
+- **It is advice and nothing else.** The channel uses it to decide whether this connection may show the agent online and working, when its turns begin and end, and which messages an ended turn took; an id counts only when this channel delivered that message itself. It opens no tool and relaxes no check, and a notification that is not exactly one of these is dropped. The session already controls every byte it sends the channel, so the line gives it nothing new. Only a boolean, fixed words, times and the ids of delivered messages cross it: no prompt, no path, no text.
 - **The pipe writes it only after the key service's first byte, and only between two lines the session sent**, so it never lands inside a message. Without it (an older pipe), `own` stays false: the agent looks offline, as before. A connection whose session said `own: false` sends no presence, dots or telemetry, and never takes the agent offline.
 - The status line takes its turns from this advice in a key service, and nothing more of the session ([Where it runs](#where-it-runs)): a permission denial does not reach it there.
 
@@ -701,7 +716,7 @@ A key service keeps the key with another OS user. systemd runs the channel and b
 **The pipe: the session's side.** Set `buzz_key_socket` (`BUZZ_KEY_SOCKET`) to the folder of the key service's sockets. Then `launch.mjs channel` and `launch.mjs buzz-mcp`:
 
 - read no key, run no key command and install nothing;
-- for the channel, write the session's advice (whether this is the instance's own claude, and its turn) into the stream to it, between the session's own lines: [Presence and activity](#with-a-key-service);
+- for the channel, write the session's advice (whether this is the instance's own claude, its turn, and which messages an ended turn took) into the stream to it, between the session's own lines: [Presence and activity](#with-a-key-service);
 - refuse to start if `BUZZ_KEY_COMMAND` or `BUZZ_PRIVATE_KEY` is set too: leave the plugin's key command empty, or this side still holds a way to the key;
 - drop the empty `BUZZ_KEY_COMMAND` the plugin passes anyway (`.mcp.json` names it for every server, filled in or not): the pipe runs itself again without it (`execve`: the same process, stdin and stdout), so the name is not in its `/proc/<pid>/environ`. Node.js before 22.15 has no `process.execve`, and a node binary the pipe cannot run is checked first; in both cases the empty name stays, and the pipe says so on stderr. A run again that fails past that check cannot go back: Node.js aborts the process, so the pipe ends and Claude Code sees the server exit;
 - connect to `<folder>/channel.sock` or `<folder>/buzz-mcp.sock` and copy bytes both ways. Claude Code sees an ordinary stdio MCP server, the channel's `claude/channel` handshake and its notifications included;
@@ -713,7 +728,7 @@ A key service keeps the key with another OS user. systemd runs the channel and b
 **A key service that signs for our own programs.** With a `sign.sock` in the folder of `buzz_key_socket`, the channel, `send`, `thread` and `status` run on the session's side after all, with no key: each asks the key process at `sign.sock` for a signature ([`src/signer.mjs`](src/signer.mjs)), and only buzz-mcp, which takes nothing but the key itself, is piped. `launch.mjs serve sign` ([`src/sign-server.mjs`](src/sign-server.mjs)) is that key process, one for all connections. It gets the key as every `serve` does and the listening socket as a second descriptor named `gp-sign` (`FileDescriptorName=gp-sign` in a systemd socket unit with `Accept=no`). It answers one line of JSON with one line:
 
 - `{"op":"pubkey"}`: the public key;
-- `{"op":"sign","event":{…}}`: the event with its id and signature. Whole events only, never a bare hash; only the kinds our own programs sign; and never with a time more than a minute ahead of its clock, so nobody can collect logins for later;
+- `{"op":"sign","event":{…}}`: the event with its id and signature. Whole events only, never a bare hash; only the kinds our own programs sign (of kind 45010, only an answer mark in its exact shape); and never with a time more than a minute ahead of its clock, so nobody can collect logins for later;
 - `{"op":"encrypt","to":…,"text":…}`: the text encrypted for one reader (NIP-44). It picks the random number itself, since whoever may choose it can decrypt with it.
 
 It never gives out the key or a shared secret, and it does not decrypt. Whoever may open the socket can have things signed. A program asks again for up to 10 seconds while the key process is being started again, then fails: it never looks for a key file instead. In the Docker image [`docker/keeper/gp-keeper`](../../docker/keeper/gp-keeper) starts it, with its sockets in `/run/gp-key`. A key service without a `sign.sock` works as described above, and [`install/keyservice/setup`](../../install/keyservice/setup) makes none.

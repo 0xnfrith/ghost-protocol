@@ -5,9 +5,10 @@
 // test/activity.test.mjs has the same channel in the session's own process tree.
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { after, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -15,9 +16,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { decrypt, getConversationKey } from "nostr-tools/nip44";
 import { bytesToHex } from "nostr-tools/utils";
 import { pipe } from "../src/keyservice.mjs";
-import { ADVICE_METHOD, adviceLine, parseAdvice, watchSession } from "../src/session.mjs";
+import { ADVICE_METHOD, adviceLine, parseAdvice, parseTurnEnd, TURN_END_METHOD, turnEndLine, watchSession } from "../src/session.mjs";
 import { message, startFakeRelay } from "./fake-relay.mjs";
-import { ADAPTER, identity, tempDir, waitFor } from "./helpers.mjs";
+import { ADAPTER, identity, LAUNCH, tempDir, waitFor } from "./helpers.mjs";
+import { over, starts } from "./transcript.mjs";
 
 const agent = identity();
 const partner = identity();
@@ -197,6 +199,67 @@ test("the pipe: the advice goes in only after the key service's first byte, and 
   p.input.end();
   await p.done;
   assert.equal(session.active(), false, "the watch stops with the pipe");
+});
+
+test("the pipe: every report of a turn's end goes in, in its order, after the newest advice", async () => {
+  const stand = await standIn();
+  let say;
+  let report;
+  const p = startPipe(stand, { watch: (onLine, onReport) => (([say, report] = [onLine, onReport]), () => {}) });
+  p.input.write('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n');
+  await waitFor(() => stand.connected(), { what: "the connection" });
+  const ends = [{ outcome: "finished", at: 1, messages: ["a".repeat(64)] }, { since: 2 }, { outcome: "failed", at: 3, messages: ["b".repeat(64)] }];
+  report(turnEndLine(ends[0]));
+  report(turnEndLine(ends[1]));
+  say(adviceLine({ own: true, turn: null }));
+  await pause(100);
+  assert.ok(!stand.text().includes(TURN_END_METHOD), "nothing before the key service has answered");
+  stand.answer();
+  await waitFor(() => stand.text().trim().split("\n").length === 4, { what: "the lines" });
+  report(turnEndLine(ends[2]));
+  await waitFor(() => stand.text().trim().split("\n").length === 5, { what: "the last line" });
+  const lines = stand.text().trim().split("\n").slice(1).map((l) => JSON.parse(l));
+  assert.equal(lines[0].method, ADVICE_METHOD, "whose session it is, first");
+  assert.deepEqual(lines.slice(1).map(parseTurnEnd), ends);
+  p.input.end();
+  await p.done;
+});
+
+test("the real pipe: says whose session it is, then when its claude started, then the end of a turn from the transcript", async () => {
+  const stand = await standIn();
+  const dir = tempDir("pipe-turns");
+  const inst = join(dir, "ghost-protocol", "t-agent");
+  mkdirSync(inst, { recursive: true });
+  writeFileSync(join(inst, "pane-pid"), `${process.pid}\n`); // the pipe's parent
+  writeFileSync(join(dir, "s.jsonl"), "");
+  writeFileSync(join(inst, "transcript"), `${join(dir, "s.jsonl")}\n`);
+  const child = spawn(process.execPath, [LAUNCH, "channel"], { env: { PATH: process.env.PATH, BUZZ_KEY_SOCKET: dirname(stand.path), XDG_STATE_HOME: dir, GP_INSTANCE_NAME: "t-agent" }, stdio: ["pipe", "ignore", "ignore"] });
+  closers.push(() => child.kill());
+  child.stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n');
+  await waitFor(() => stand.connected(), { what: "the connection" });
+  stand.answer();
+  const id = "a".repeat(64);
+  appendFileSync(join(dir, "s.jsonl"), starts(id, "p1") + over());
+  const said = () => stand.text().trim().split("\n").slice(1).map((l) => JSON.parse(l));
+  await waitFor(() => said().some((l) => l.params.messages), { what: "the end of the turn" });
+  const lines = said();
+  assert.deepEqual(lines[0].params, { own: true, turn: null });
+  const ends = lines.filter((l) => l.method === TURN_END_METHOD).map((l) => l.params);
+  assert.ok(ends.some((p) => p.since > 0));
+  assert.deepEqual(ends.filter((p) => p.messages).map((p) => [p.outcome, p.messages]), [["finished", [id]]]);
+  assert.ok(!stand.text().includes("made-up words") && !stand.text().includes(dir), "no text and no path crosses");
+});
+
+test("the report of a turn's end: exactly its words, times and ids, or nothing", () => {
+  const id = "a".repeat(64);
+  const parse = (params) => parseTurnEnd({ method: TURN_END_METHOD, params });
+  assert.deepEqual(parse({ since: 5 }), { since: 5 });
+  assert.deepEqual(parse({ outcome: "finished", at: 5, messages: [id] }), { outcome: "finished", at: 5, messages: [id] });
+  const good = { outcome: "finished", at: 5, messages: [id] };
+  for (const bad of [null, [], {}, { since: "5" }, { since: -1 }, { since: 5, at: 5 }, { ...good, outcome: "answered" }, { ...good, at: 1.5 }, { ...good, messages: [] }, { ...good, messages: [id.toUpperCase()] }, { ...good, messages: [[id]] }, { ...good, messages: Array(65).fill(id) }, { ...good, path: "/x" }]) {
+    assert.equal(parse(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(parseTurnEnd({ method: ADVICE_METHOD, params: good }), null);
 });
 
 test("the pipe: never inside a line the session is sending: it waits for the line's end", async () => {

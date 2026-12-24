@@ -31,6 +31,8 @@ On Windows, the PowerShell line is in the quick start. The [quick start](docs/qu
 
 An agent that an order service made starts from a boot token and the service's address alone: see [a hosted agent](docs/hosted.md).
 
+An app that writes to an agent can wait for a signed mark that says when the work is finished, and which message is the answer: see [the answer mark](docs/answer-mark.md).
+
 ## Design
 
 The system is split into a core and adapters:

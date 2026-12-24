@@ -21,6 +21,9 @@
 // default: BUZZ_PRESENCE) and its activity (on by default: BUZZ_ACTIVITY): the
 // working dots in the thread or the conversation it works for, and the turn's telemetry to its
 // owner (src/status.mjs, src/activity.mjs; README.md, "Presence and activity").
+// And it posts the answer mark: for each message that was delivered, when its turn
+// is over, one small event that names the answer or says why there is none
+// (src/marks.mjs, docs/answer-mark.md).
 // With BUZZ_STATUS=on (off by default) it publishes the agent's status
 // line too (README.md, "Status line"), and serves two tools: `status`, with which the agent names its task or what it
 // waits on, and `agent_status`, which reads the lines of the agents in
@@ -43,12 +46,13 @@ import { ConfigError, loadConfig, parsePublicKey, relayHttpUrl, setting } from "
 import { inOrder, signerFromEnv } from "./signer.mjs";
 import { Activity, activitySettings } from "./activity.mjs";
 import { acquireLock } from "./lock.mjs";
+import { AnswerMarks, marksFileFor } from "./marks.mjs";
 import { createLog } from "./log.mjs";
 import { channelInfo, directPartners, KIND_GROUP_METADATA } from "./rooms.mjs";
 import { ACTIONS, ADDING_ON, applyChange, keyArg, listText as sendersListText, notice, readDoc, REFUSALS, saidRefusal, writeDoc } from "./senders.mjs";
 import { RelayListener } from "./relay.mjs";
 import { join } from "node:path";
-import { parseAdvice } from "./session.mjs";
+import { parseAdvice, parseTurnEnd, watchTurnEnds } from "./session.mjs";
 import { State, stateFileFor } from "./state.mjs";
 import {
   instanceStateDir,
@@ -176,6 +180,19 @@ if (wanted.length && keyService) {
     });
   }
 }
+// The answer marks: for the instance's own session, as above. In a key service the pipe says when a turn ended.
+let marks = null;
+if (keyService || instanceDir) {
+  marks = new AnswerMarks({
+    file: marksFileFor(config.stateDir, config.relayUrl, config.watchPubkey),
+    agent: config.ownPubkey,
+    own: keyService ? () => advice.own === true : () => ownClaude(instanceDir),
+    query: (filters) => listener.query(filters),
+    publish: async (template) => listener.publishWithReason(await signer.sign(template)),
+    log,
+  });
+  if (!keyService) watchTurnEnds({ onReport: (report) => marks.report(report) });
+}
 // On a hosted agent with an allowlist file. With the owner's key unknown it is still listed, and refuses, saying why.
 const sendersOn = config.allowlistFile !== undefined && config.hosted;
 const listedTools = [...(sendersOn ? [SENDERS_TOOL] : []), ...(status ? [STATUS_TOOL] : []), ...(statusConf.on || statusConf.agents.length ? [AGENT_STATUS_TOOL] : [])];
@@ -244,9 +261,12 @@ const mcp = new Server(
 
 // The pipe's advice (src/session.mjs), when this channel runs in a key service. Anything but exactly that
 // notification is dropped, as it is without one; and the advice only says whether this connection may show the
-// agent online and working, and when its turns begin and end: it opens no tool and relaxes no check.
+// agent online and working, when its turns begin and end, and which of the messages delivered here an ended turn
+// took: it opens no tool and relaxes no check.
 if (keyService) {
   mcp.fallbackNotificationHandler = async (notification) => {
+    const ended = parseTurnEnd(notification);
+    if (ended) marks?.report(ended);
     const next = parseAdvice(notification);
     if (!next) return;
     const before = advice;
@@ -466,6 +486,8 @@ const listener = new RelayListener({
     // Only ids go to the dots and the telemetry: where the message is, never what it says.
     // A message outside a thread has no root there: Buzz shows its bubble and its Stop button in the conversation only for a turn without one.
     activity?.delivered({ channel: meta.channel_id, event: meta.event_id, root: meta.thread_id });
+    // A changed canvas or note asks for no answer.
+    if (!meta.change) marks?.delivered({ id: meta.event_id, channel: meta.channel_id, root: meta.thread_id, author: meta.author, chat: meta.dm === "true" || meta.solo === "true" });
     return mcp.notification(notification);
   },
   onLive: () => {
@@ -473,6 +495,7 @@ const listener = new RelayListener({
     status?.connected();
     presence?.connected();
     activity?.connected();
+    marks?.connected();
   },
   onLost: () => {
     status?.disconnected();
@@ -492,6 +515,7 @@ async function shutdown(code) {
   status?.stop();
   presence?.stop();
   activity?.stop();
+  marks?.stop(); // what is not posted yet is in its file, for the next start
   // Those said goodbye ("offline", the end of the turn): the connection stays until they are signed and sent, for a moment at most.
   await Promise.race([publishInOrder.settled(), new Promise((done) => setTimeout(done, GOODBYE_MS))]);
   listener.stop();

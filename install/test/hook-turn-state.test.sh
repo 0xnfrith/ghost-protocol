@@ -76,6 +76,13 @@ check "UserPromptSubmit: busy, with the prompt id" [ "$(marker)" = "busy $P1" ]
 run "$(event Stop "$P1")" GP_INSTANCE_NAME=inst
 check "Stop: exit 0, nothing printed" quiet_ok
 check "Stop of that prompt: idle" [ "$(marker)" = "idle $P1" ]
+check "UserPromptSubmit: the transcript's path is noted, for the answer marks" [ "$(cat "$ST/transcript")" = "/x/$SID.jsonl" ]
+rm "$ST/transcript"
+run "$(event Stop "$P1")" GP_INSTANCE_NAME=inst
+check "a Stop notes no transcript" [ ! -e "$ST/transcript" ]
+run "$(event UserPromptSubmit "$P1" | sed 's|/x/|x/|')" GP_INSTANCE_NAME=inst
+check "a path that is not absolute is not noted" [ ! -e "$ST/transcript" ]
+check "and the marker is written all the same" [ "$(marker)" = "busy $P1" ]
 check "no temporary file left" [ "$(find "$ST" -name '.turn.*' | wc -l | tr -d ' ')" = 0 ]
 
 # 2. Paired by prompt id: an older prompt's Stop leaves a newer turn busy; a
@@ -110,6 +117,7 @@ run "$(event UserPromptSubmit "$P1")"
 check "no GP_INSTANCE_NAME (a session start did not launch, or --test): no marker" [ ! -e "$ST/turn" ]
 run "$(event UserPromptSubmit "$P1" "$OTHER")" GP_INSTANCE_NAME=inst
 check "another session id (a claude the agent ran itself): no marker" [ ! -e "$ST/turn" ]
+check "nor its transcript" [ ! -e "$ST/transcript" ]
 run "$(event UserPromptSubmit "$P1" "$SID" agent-1)" GP_INSTANCE_NAME=inst
 check "a subagent: no marker" [ ! -e "$ST/turn" ]
 run "$(event UserPromptSubmit "$P1")" GP_INSTANCE_NAME=inst
@@ -166,6 +174,7 @@ mutant "no instance name needed"   's/^case "\$name" in .*$/name="${name:-inst}"
 mutant "any name"                  's/ | -\* | \*\[!a-z0-9-\]\*) exit 0/) exit 0/'
 mutant "any prompt id kept"        's/^case "\$prompt" in .*$/true/'
 mutant "any claude (no pane check)" 's/^own_claude "\$state" || exit 0$/true/'
-mutant "prints the marker"         's/^if printf .%s\\n. "\$line" >"\$tmp"/printf "%s\\n" "$line"; if printf "%s\\n" "$line" >"$tmp"/'
+mutant "prints the marker"         's/^put "\$marker" "\$line"$/printf "%s\n" "$line"; put "$marker" "$line"/'
+mutant "any transcript path"       's/^  UserPromptSubmit:\/\*\.jsonl)$/  UserPromptSubmit:*)/'
 
 finish_tests

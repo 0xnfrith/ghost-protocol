@@ -25,7 +25,11 @@
 # session id is the instance's, so its turns never touch the marker; nor do a
 # claude's in another window of the same tmux server.
 #
-# The marker is replaced in one step. It prints nothing (a UserPromptSubmit
+# At UserPromptSubmit it also writes the path of the session's transcript to
+# <state>/transcript, when that changed: the Buzz channel reads there when a
+# turn is really over, and which messages it took (adapters/buzz/src/turns.mjs).
+#
+# Each file is replaced in one step. It prints nothing (a UserPromptSubmit
 # hook's output would join the prompt), and always exits 0. Needs jq; without
 # it, it does nothing, and --fresh goes by the transcript alone.
 # Test: install/test/hook-turn-state.test.sh
@@ -38,9 +42,9 @@ command -v jq >/dev/null 2>&1 || exit 0
 
 input=$(cat)
 [ -n "$input" ] || exit 0
-fields=$(printf '%s' "$input" | jq -r '[(.hook_event_name // ""), (.session_id // ""), (.prompt_id // ""), (.agent_id // "")]
+fields=$(printf '%s' "$input" | jq -r '[(.hook_event_name // ""), (.session_id // ""), (.prompt_id // ""), (.agent_id // ""), (.transcript_path // "")]
     | map(tostring) | join("\u001f")' 2>/dev/null) || exit 0
-IFS=$'\037' read -r event sid prompt agent <<<"$fields"
+IFS=$'\037' read -r event sid prompt agent transcript <<<"$fields"
 [ -z "$agent" ] && [ -n "$sid" ] || exit 0
 case "$prompt" in '' | *[!A-Za-z0-9-]*) prompt=- ;; esac
 prompt="${prompt:0:64}"
@@ -58,7 +62,17 @@ case "$event" in
     line="idle $prompt" ;;
   *) exit 0 ;;
 esac
-tmp=$(mktemp "$state/.turn.XXXXXX") || exit 0
-if printf '%s\n' "$line" >"$tmp" && mv -f "$tmp" "$marker"; then exit 0; fi
-rm -f "$tmp"
+# put FILE LINE: the file, replaced in one step.
+put() {
+  local tmp
+  tmp=$(mktemp "$state/.turn.XXXXXX") || return 0
+  if printf '%s\n' "$2" >"$tmp" && mv -f "$tmp" "$1"; then return 0; fi
+  rm -f "$tmp"
+}
+# The transcript first: whoever sees the turn begin finds it.
+case "$event:$transcript" in
+  UserPromptSubmit:/*.jsonl)
+    [ "$(head -n 1 "$state/transcript" 2>/dev/null)" = "$transcript" ] || put "$state/transcript" "$transcript" ;;
+esac
+put "$marker" "$line"
 exit 0

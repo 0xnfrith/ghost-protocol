@@ -6,9 +6,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { decrypt, getConversationKey } from "nostr-tools/nip44";
 import { verifyEvent } from "nostr-tools/pure";
+import { markTemplate } from "../src/marks.mjs";
 import { AHEAD_SECONDS, answer, KINDS, refusal, serveConnection } from "../src/sign-server.mjs";
 import { agentSigner, canSignWith, hasAgent, KEY_FOLDER, keyFolder, keyIs, keySigner, signerFromEnv, socketSigner } from "../src/signer.mjs";
 import { ADAPTER, identity, LAUNCH, tempDir } from "./helpers.mjs";
@@ -93,6 +95,24 @@ test("the kinds are the ones our code signs: no more, no fewer", () => {
   // An event to sign is written out where it is made: { kind: …, created_at: … }.
   const signed = new Set(code.flatMap((c) => [...c.matchAll(/\bkind: (KIND_[A-Z_]+|\d+),\s*created_at\b/g)].map((m) => (named.has(m[1]) ? named.get(m[1]) : Number(m[1])))));
   assert.deepEqual([...signed].sort((a, b) => a - b), [...KINDS].sort((a, b) => a - b));
+});
+
+test("of Buzz's artifacts only the answer mark is signed, in exactly its shape", () => {
+  const [id, answerId, room, d] = ["a".repeat(64), "b".repeat(64), randomUUID(), randomUUID()];
+  const mark = (outcome) => ({ ...markTemplate({ d, channel: room, id, outcome, answer: answerId }, now()) });
+  for (const outcome of ["answered", "none", "failed"]) assert.equal(refusal(mark(outcome), agent.pubkey), null, outcome);
+  const good = mark("answered");
+  const swap = (name, value) => ({ ...good, tags: good.tags.map((t) => (t[0] === name ? [name, value] : t)) });
+  const plus = (...t) => ({ ...good, tags: [...good.tags, t] });
+  const less = (name) => ({ ...good, tags: good.tags.filter((t) => t[0] !== name) });
+  const bad = [
+    { ...good, content: "x" }, { ...good, tags: [] }, swap("type", "buzz.agent.instructions"), swap("op", "update"), swap("op", "delete"), swap("d", "agent-instructions"), swap("h", "x"),
+    swap("title", "Other"), swap("ar", "2"), swap("outcome", "done"), plus("op", "delete"), plus("d", d), plus("type", "buzz.agent.instructions"), plus("p", other.pubkey), plus("toString", "x"),
+    plus("e", id, "", "request"), plus("e", id, "", "op"), plus("e", id), less("type"), less("outcome"), less("e"),
+    { ...good, tags: good.tags.filter((t) => t[3] !== "answer") }, { ...mark("none"), tags: [...mark("none").tags, ["e", answerId, "", "answer"]] },
+    { ...good, tags: good.tags.map((t) => (t[0] === "op" ? [...t, "delete"] : t)) },
+  ];
+  for (const e of bad) assert.equal(refusal(e, agent.pubkey), "of this kind only the answer mark is signed here", JSON.stringify(e.tags));
 });
 
 test("a key process that is started again: the question waits for it; one that never comes back is an error", async () => {
