@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -291,7 +292,7 @@ for (const how of ["refused", "not answered"]) {
 }
 
 test("a backup that keeps failing lets the box go quiet: after a failure no run starts until its backoff ends, longer after each, and a good run clears it", async () => {
-  const { BACKOFF_FIRST_MS, backingOff } = await import("../backuprun.mjs");
+  const { BACKOFF_FIRST_MS, backingOff } = await import("../backupstate.mjs");
   const hosted = await import("../hosted.mjs");
   rmSync(L.backupFailed, { force: true });
   const k = order.backupKey;
@@ -325,4 +326,439 @@ test("a backup that keeps failing lets the box go quiet: after a failure no run 
   const later = t0 + 10 * BACKOFF_FIRST_MS;
   assert.equal((await runBackup({ now: () => new Date(later) })).state, "backed-up");
   assert.equal(existsSync(L.backupFailed), false, "a good run clears the backoff");
+});
+
+// --- who may run, and when: a restore on this box, one run at a time, the first backup, and a failure that is told ---
+
+const STATE = L.backupState;
+const readState = () => JSON.parse(readFileSync(STATE, "utf8"));
+const hostedModule = () => import("../hosted.mjs");
+const sent = () => bucket.calls.length;
+// One look of the pulse with a start that only counts: { r, started }.
+async function look({ now = Date.now(), env = {} } = {}) {
+  const hosted = await hostedModule();
+  const started = [];
+  hosted.setStartBackup((at) => (started.push(at), "started"));
+  return { r: await hosted.pulse({ fetchImpl: fetch, env, now, proc: "/nowhere" }), started: started.length };
+}
+const agentState = (line) => writeFileSync(L.agentState, `${line} 2027-04-01T00:00:00Z\n`);
+// A box as it is before its first backup, with its agent running and nothing to do.
+const fresh = () => {
+  for (const f of [STATE, L.backupFailed, L.backupLock, L.restoreRun, L.restoreFailed]) rmSync(f, { force: true });
+  writeFileSync(L.pulse, JSON.stringify({ status: "idle", at: Date.now() }));
+  agentState("running");
+};
+// Another process of this machine, that does nothing: { pid, end }.
+const other = async () => {
+  const p = spawn("sleep", ["600"], { stdio: "ignore" });
+  await new Promise((r) => p.once("spawn", r));
+  return { pid: p.pid, end: () => new Promise((r) => { p.once("exit", r); p.kill("SIGKILL"); }) };
+};
+
+for (const [how, file, why] of [
+  ["open", () => [L.restoreRun, { run: "ab".repeat(16), nonce: "cd".repeat(32) }], "restore-open"],
+  ["failed", () => [L.restoreFailed, { run: "ab".repeat(16), step: "write", path: "work/x", at: "2027-04-01T05:00:00.000Z" }], "restore-failed"],
+  ["over for good", () => [L.restoreFailed, { run: "ab".repeat(16), step: "restore-over", at: "2027-04-01T05:00:00.000Z", over: true }], "restore-failed"],
+]) {
+  test(`a box whose restore is ${how} makes no backup, not from the pulse, not by hand and not with --force, and says which it is`, async () => {
+    fresh();
+    put("work/agent/notes.md", `changed on a box whose restore is ${how}\n`);
+    const [path, value] = file();
+    writeFileSync(path, JSON.stringify(value));
+    const asked = order.calls.length;
+    try {
+      for (const force of [false, true]) {
+        const r = await runBackup({ now: () => new Date("2027-04-01T06:00:00Z"), force });
+        assert.equal(r.state, "held");
+        assert.equal(r.held.why, why);
+      }
+      assert.equal(order.calls.length, asked, "no key was asked for");
+      assert.ok(!existsSync(L.backupLock), "and no lock is left");
+      // The pulse: neither a first backup nor one after work, and its own output says why.
+      assert.deepEqual([(await look()).started, (await look()).r.held], [0, why]);
+      writeFileSync(L.pulse, JSON.stringify({ status: "busy", at: Date.now() - 120_000 }));
+      const after = await look();
+      assert.deepEqual([after.r.sent, after.r.backup, after.started], ["idle", "held", 0]);
+      const { makeOut } = await import("../out.mjs");
+      const so = [];
+      await (await hostedModule()).hosted(["pulse"], makeOut({ write: (t) => so.push(t) }, { write() {} }), { env: {} });
+      assert.match(so.join(""), /^GP_BACKUP=held$/m);
+      assert.match(so.join(""), new RegExp(`^GP_BACKUP_HELD=${why}$`, "m"));
+      const { backupLines } = await import("../backupstate.mjs");
+      const lines = backupLines();
+      assert.deepEqual(lines.slice(0, 2), [["BACKUP", "held"], ["BACKUP_HELD", why]]);
+      if (value.path) assert.ok(lines.some(([k, v]) => k === "BACKUP_HELD_PATH" && v === "work/x"));
+    } finally { rmSync(path, { force: true }); }
+    assert.equal((await look()).started, 1, "with no restore in the way it does");
+  });
+}
+
+test("an agent with no good backup makes its first one as soon as it runs and has nothing to do; after that only its work starts one", async () => {
+  fresh();
+  agentState("starting");
+  assert.equal((await look()).started, 0, "not before the agent runs");
+  agentState("needs-claude");
+  assert.equal((await look()).started, 0, "nor while it waits for its owner's sign-in");
+  agentState("running");
+  mkdirSync(L.startState, { recursive: true });
+  writeFileSync(join(L.startState, "turn"), "busy p1\n");
+  assert.equal((await look()).started, 0, "nor while it works");
+  rmSync(join(L.startState, "turn"));
+  writeFileSync(L.pulse, JSON.stringify({ status: "idle", at: Date.now() }));
+  const first = await look();
+  assert.deepEqual([first.r.sent, first.r.backup, first.started], ["quiet", "started", 1], "awake with nothing to do: no work was needed");
+  assert.equal((await runBackup({ now: () => new Date("2027-04-02T06:00:00Z") })).state, "backed-up");
+  // The run said `busy` as it began to work, so the next look says `idle` and starts a run that finds nothing to do, says nothing, and ends it there.
+  const after = await look();
+  assert.deepEqual([after.r.sent, after.started], ["idle", 1]);
+  assert.equal((await runBackup({ now: () => new Date("2027-04-02T06:01:00Z") })).state, "current");
+  assert.equal((await look()).started, 0, "it has one now, so it waits for work");
+  assert.equal((await look({ now: Date.now() + 5 * 24 * 3600e3 })).started, 0, "for as long as it takes");
+  writeFileSync(L.pulse, JSON.stringify({ status: "busy", at: Date.now() - 120_000 }));
+  assert.equal((await look()).started, 1, "and work, once done, starts one");
+  // With backups off nothing starts.
+  const kept = readFileSync(L.backup);
+  rmSync(L.backup);
+  rmSync(STATE);
+  try { assert.equal((await look()).started, 0); } finally { writeFileSync(L.backup, kept); }
+});
+
+test("the first backup waited for no work, so it is not its day's: the first work is backed up the same day, and then the day has had its one", async () => {
+  fresh();
+  const at = (h) => ({ now: () => new Date(`2027-04-03T${h}:00:00Z`) });
+  assert.equal((await runBackup(at("06"))).state, "backed-up");
+  assert.equal((await runBackup(at("07"))).state, "current", "nothing changed");
+  put("work/agent/notes.md", "the first work\n");
+  assert.equal((await runBackup(at("08"))).state, "backed-up");
+  put("work/agent/notes.md", "more work\n");
+  assert.equal((await runBackup(at("09"))).state, "current");
+});
+
+test("a first backup that fails waits like any other: the pulse, seconds later, starts none until the wait is over", async () => {
+  fresh();
+  const { BACKOFF_FIRST_MS } = await import("../backupstate.mjs");
+  const k = order.backupKey;
+  order.backupKey = null;
+  const t0 = Date.now();
+  try { await assert.rejects(runBackup({ now: () => new Date(t0) })); } finally { order.backupKey = k; }
+  assert.equal((await look({ now: t0 + 15_000 })).started, 0);
+  assert.equal((await look({ now: t0 + BACKOFF_FIRST_MS - 1 })).started, 0);
+  assert.equal((await look({ now: t0 + BACKOFF_FIRST_MS })).started, 1);
+});
+
+test("a run that failed after an hour waits from its failure, not from its start", async () => {
+  fresh();
+  const k = order.backupKey;
+  order.backupKey = null;
+  const times = ["2027-04-04T06:00:00Z", "2027-04-04T07:00:00Z"];
+  try { await assert.rejects(runBackup({ now: () => new Date(times.length > 1 ? times.shift() : times[0]) })); } finally { order.backupKey = k; }
+  assert.equal(JSON.parse(readFileSync(L.backupFailed, "utf8")).at, Date.parse("2027-04-04T07:00:00Z"));
+});
+
+test("never two at once: a run finds the lock of another that lives and does nothing, and the lock of one that is gone, or whose pid is another process now, or is hours old, is taken over and counted", async () => {
+  const { backupRunning, lockHeld } = await import("../backupstate.mjs");
+  const o = await other();
+  const at = Date.parse("2027-04-05T06:00:00Z");
+  const lock = (v) => writeFileSync(L.backupLock, JSON.stringify({ pid: o.pid, at, ...v }));
+  try {
+    fresh();
+    lock({});
+    const before = sent();
+    for (const force of [false, true]) assert.equal((await runBackup({ now: () => new Date(at + 60_000), force })).state, "running");
+    assert.equal(sent(), before);
+    assert.equal(JSON.parse(readFileSync(L.backupLock, "utf8")).pid, o.pid, "the lock is still the other's");
+    assert.equal(existsSync(L.backupFailed), false);
+    for (const [what, v, step] of [["gone", { pid: 2 ** 22 + 12345 }, "backup-killed"], ["another process has its pid", { start: "another-boot:1" }, "backup-killed"], ["hours old", { at: at - 3 * 3600e3 }, "backup-too-long"]]) {
+      fresh();
+      order.backupsFailed = [];
+      lock(v);
+      assert.equal(lockHeld(at), false, what);
+      assert.equal(backupRunning(at), false, what);
+      assert.equal((await runBackup({ now: () => new Date(at) })).state, "backing-off", `${what}: it counts as a failed run, so the next waits`);
+      assert.equal(JSON.parse(readFileSync(L.backupFailed, "utf8")).step, step, what);
+      assert.deepEqual(order.backupsFailed, [{ step: step.slice("backup-".length), count: 1 }], what);
+      assert.ok(!existsSync(L.backupLock));
+      assert.equal((await runBackup({ now: () => new Date(at), force: true })).state, "backed-up", what);
+      assert.ok(!existsSync(L.backupLock));
+    }
+  } finally { await o.end(); }
+});
+
+test("the pulse finds the lock of a run that was killed: it is counted and told once, and the next run waits", async () => {
+  fresh();
+  order.backupsFailed = [];
+  writeFileSync(L.backupLock, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
+  assert.equal((await look()).started, 0);
+  assert.equal((await look()).started, 0);
+  assert.deepEqual(order.backupsFailed, [{ step: "killed", count: 1 }]);
+});
+
+test("a run that only looks whether a backup is due is not work, so a box that has gone idle does not go busy and idle for ever", async () => {
+  const { takeLock, lockWorks, releaseLock } = await import("../backupstate.mjs");
+  const { busyReasons } = await import("../pulse.mjs");
+  fresh();
+  const now = Date.now();
+  assert.equal(takeLock(process.pid, now), true);
+  assert.ok(!busyReasons({ env: {}, now, proc: "/nowhere" }).includes("backup"));
+  assert.equal((await look({ now })).started, 0, "and none starts beside it");
+  lockWorks(now);
+  assert.ok(busyReasons({ env: {}, now, proc: "/nowhere" }).includes("backup"));
+  releaseLock(process.pid + 1);
+  assert.ok(existsSync(L.backupLock), "only its own process lets it go");
+  releaseLock();
+  assert.ok(!existsSync(L.backupLock));
+});
+
+test("the run the pulse starts has the lock from its start, with its own pid: the next look starts no second one, and the run makes the first backup by itself", async () => {
+  const hosted = await import(`../hosted.mjs?real`);
+  fresh();
+  put("work/agent/notes.md", "for a run of its own\n");
+  const done = order.backupsDone.length;
+  let working = false;
+  order.onBackupDone = async () => { working = (await import("../backupstate.mjs")).backupRunning(Date.now()); };
+  const env = {};
+  try {
+    const r = await hosted.pulse({ env, proc: "/nowhere" });
+    assert.equal(r.backup, "started");
+    const lock = JSON.parse(readFileSync(L.backupLock, "utf8"));
+    assert.ok(Number.isInteger(lock.pid) && lock.pid !== process.pid, "the child's pid");
+    const again = await hosted.pulse({ env, proc: "/nowhere" });
+    assert.equal(again.backup, undefined);
+    for (let n = 0; n < 200 && existsSync(L.backupLock); n++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(!existsSync(L.backupLock), "the run let it go");
+    assert.equal(order.backupsDone.length, done + 1, "one backup, once");
+    assert.equal(working, true, "it was work while it ran");
+    assert.equal(readState().reported, true);
+    assert.ok(!existsSync(L.backupFailed));
+  } finally { order.onBackupDone = undefined; }
+});
+
+test("each failed run is told to the order service, with its step and how many in a row; a service with no such route, or none at all, changes nothing", async () => {
+  fresh();
+  order.backupsFailed = [];
+  const { backupFailing } = await import("../backupstate.mjs");
+  const run = (day) => runBackup({ now: () => new Date(`2027-05-0${day}T06:00:00Z`), force: true });
+  const k = order.backupKey;
+  put("work/agent/notes.md", "for the failures\n");
+  order.backupKey = null;
+  try {
+    await assert.rejects(run(1), (e) => e.code === "backup-key");
+    await assert.rejects(run(2), (e) => e.code === "backup-key");
+    assert.deepEqual(order.backupsFailed, [{ step: "key", count: 1 }, { step: "key", count: 2 }]);
+    assert.deepEqual(backupFailing(), { step: "key", count: 2, since: "2027-05-01T06:00:00.000Z" }, "since the first of them");
+    order.backupFailedStatus = 404;
+    await assert.rejects(run(3), (e) => e.code === "backup-key", "the run's own error");
+    order.backupFailedStatus = undefined;
+  } finally { order.backupKey = k; }
+  bucket.corrupt = true;
+  try { await assert.rejects(run(4), (e) => e.code === "backup-readback"); } finally { bucket.corrupt = false; }
+  // Storage that answers nothing is the upload's failure.
+  const noStorage = (url, init) => (String(url).startsWith(bucket.endpoint) ? Promise.reject(new TypeError("fetch failed")) : fetch(url, init));
+  await assert.rejects(runBackup({ now: () => new Date("2027-05-05T06:00:00Z"), force: true, fetchImpl: noStorage }), (e) => e.code === "backup-upload");
+  assert.deepEqual(order.backupsFailed.slice(2), [{ step: "readback", count: 4 }, { step: "upload", count: 5 }]);
+  assert.equal((await run(6)).state, "backed-up");
+  assert.equal(backupFailing(), null, "a good run ends it");
+  assert.equal(order.backupsFailed.length, 4);
+});
+
+test("while the order service runs a restore of the agent it gives no key: the box makes none, waits, and does not tell the service what it knows", async () => {
+  fresh();
+  order.backupsFailed = [];
+  order.backupHeld = true;
+  const t0 = Date.now();
+  try { await assert.rejects(runBackup({ now: () => new Date(t0) }), (e) => e.code === "backup-restore-open"); } finally { order.backupHeld = false; }
+  assert.deepEqual(order.backupsFailed, []);
+  assert.equal((await look({ now: t0 + 15_000 })).started, 0);
+});
+
+const refuse = (status, answer) => { order.backupDoneStatus = status; order.backupDoneAnswer = answer; };
+
+test("an agent the order service has no place for yet has not failed: nothing is counted or told, it is no work, and the box asks again after the same wait each time", async () => {
+  fresh();
+  const { BACKOFF_FIRST_MS, backingOff, backupFailing, backupRunning } = await import("../backupstate.mjs");
+  put("work/agent/notes.md", "no place yet\n");
+  order.backupsFailed = [];
+  let t = Date.parse("2027-07-14T06:00:00Z");
+  writeFileSync(L.backupFailed, JSON.stringify({ step: "backup-key", count: 4, since: 1, at: 1 })); // it did not answer before, and now it does
+  const working = [];
+  order.onBackupKey = () => working.push(backupRunning(t));
+  order.backupNoPlace = true;
+  try {
+    for (let n = 0; n < 4; n++) {
+      assert.deepEqual([(await runBackup({ now: () => new Date(t) })).state, backupFailing(), order.backupsFailed], ["not-yet", null, []]);
+      assert.equal((await runBackup({ now: () => new Date(t + 60_000) })).state, "backing-off", "not asked at every look");
+      assert.equal(backingOff(t) - t, BACKOFF_FIRST_MS);
+      t = backingOff(t);
+    }
+    assert.deepEqual(working, [false, false, false, false]);
+    assert.equal(existsSync(L.backupState), false);
+    // A failure after it is the first in a row.
+    order.backupNoPlace = false;
+    order.backupHeld = true;
+    await assert.rejects(runBackup({ now: () => new Date(t) }));
+    assert.equal(backupFailing().count, 1);
+  } finally { order.backupNoPlace = order.backupHeld = false; order.onBackupKey = undefined; }
+  assert.equal((await runBackup({ now: () => new Date(backingOff(t)) })).state, "backed-up", "once it has its place");
+});
+
+test("a backup's report that is still owed is counted on while the order service has no place for the next one", async () => {
+  fresh();
+  const { backingOff, backupFailing } = await import("../backupstate.mjs");
+  let t = Date.parse("2027-07-16T06:00:00Z");
+  try {
+    refuse(503);
+    assert.equal((await runBackup({ now: () => new Date(t) })).reported, false);
+    order.backupNoPlace = true;
+    put("work/agent/notes.md", "the next day's work\n");
+    t += 24 * 60 * 60 * 1000;
+    const r = await runBackup({ now: () => new Date(t) });
+    assert.deepEqual([r.state, r.reported, backupFailing().step, backupFailing().count], ["not-yet", false, "report", 2]);
+    order.backupsFailed = [];
+    refuse(409, { ok: false, error: "conflict", reason: "restore_open" });
+    t = backingOff(t);
+    await runBackup({ now: () => new Date(t) });
+    assert.deepEqual([backupFailing().count, order.backupsFailed], [3, []], "a refusal the service knows of is not told here either");
+    refuse(undefined);
+    assert.equal((await runBackup({ now: () => new Date(backingOff(t)) })).reported, true);
+    assert.equal(backupFailing(), null);
+  } finally { refuse(undefined); order.backupNoPlace = false; }
+});
+
+test("the report waits for minutes, since the order service copies a large pack before it answers; every other call waits seconds", async () => {
+  fresh();
+  const { REPORT_WAIT_MS } = await import("../backuprun.mjs");
+  const real = AbortSignal.timeout;
+  const waits = new Map();
+  let last = 0;
+  AbortSignal.timeout = (ms) => ((last = ms), real.call(AbortSignal, ms));
+  const seen = (url, init) => { if (init.signal) waits.set(new URL(url).pathname, last); return fetch(url, init); };
+  try { await runBackup({ now: () => new Date("2027-05-10T06:00:00Z"), force: true, fetchImpl: seen }); } finally { AbortSignal.timeout = real; }
+  assert.equal(REPORT_WAIT_MS, 300_000);
+  assert.deepEqual([waits.get("/v1/machine/backup-done"), waits.get("/v1/machine/backup-key")], [REPORT_WAIT_MS, 20_000]);
+});
+
+test("a backup is kept before its report is sent, and its pack is gone from the disk: a run that ends in that wait has lost nothing", async () => {
+  fresh();
+  let then = null;
+  order.onBackupDone = () => { then = { state: existsSync(STATE) ? readState() : {}, out: readdirSync(join(GPDIR, "backup-out")) }; };
+  let r;
+  try { r = await runBackup({ now: () => new Date("2027-05-11T06:00:00Z") }); } finally { order.onBackupDone = undefined; }
+  assert.deepEqual([then.state.reported, then.state.sha256, then.out], [false, r.sha256, []]);
+  assert.equal(readState().reported, true);
+});
+
+test("an unconfirmed report is sent again without new work, not at every look, and never holds up the next backup for more than an hour", async () => {
+  fresh();
+  const { REPORT_BACKOFF_MS, backingOff, backupFailing } = await import("../backupstate.mjs");
+  order.backupsFailed = [];
+  const t0 = Date.now();
+  order.backupDoneStatus = 503;
+  try {
+    assert.equal((await runBackup({ now: () => new Date(t0) })).reported, false);
+    assert.deepEqual([backupFailing().step, backupFailing().count], ["report", 1]);
+    assert.equal((await look({ now: t0 + 15_000 })).started, 0, "not at once");
+    let t = t0;
+    for (let n = 0; n < 8; n++) {
+      t = backingOff(t);
+      assert.equal((await look({ now: t })).started, 1, "again, with no work in between");
+      assert.equal((await runBackup({ now: () => new Date(t) })).reported, false);
+      assert.ok(backingOff(t) - t <= REPORT_BACKOFF_MS);
+    }
+    assert.deepEqual(order.backupsFailed.map((f) => [f.step, f.count]), [3, 4, 5, 6, 7, 8, 9].map((n) => ["report", n]), "told from the third in a row on: one or two are an outage that passes");
+    order.backupDoneStatus = undefined;
+    const good = await runBackup({ now: () => new Date(backingOff(t)) });
+    assert.deepEqual([good.reported, backupFailing()], [true, null]);
+    assert.equal((await look({ now: t + 24 * 3600e3 })).started, 0, "confirmed: it waits for work again");
+  } finally { order.backupDoneStatus = undefined; }
+});
+
+test("reports refused in a row are told although each is of a new backup, whatever the refusal says, and one that is taken ends the count", async () => {
+  fresh();
+  const { backupFailing } = await import("../backupstate.mjs");
+  order.backupsFailed = [];
+  const day = async (n) => { put("work/agent/notes.md", `day ${n} of the refused reports\n`); return runBackup({ now: () => new Date(`2027-07-0${n}T06:00:00Z`) }); };
+  try {
+    refuse(429, { ok: false, error: "rate_limited" });
+    for (const n of [1, 2]) assert.deepEqual([(await day(n)).state, order.backupsFailed], ["backed-up", []], `day ${n}: a good backup, and nothing is told yet`);
+    refuse(503);
+    assert.deepEqual([(await day(3)).reported, order.backupsFailed], [false, [{ step: "report", count: 3 }]]);
+    refuse(undefined);
+    assert.equal((await day(4)).reported, true);
+    assert.equal(backupFailing(), null);
+    refuse(503);
+    await day(5);
+    assert.deepEqual([backupFailing().count, order.backupsFailed.length], [1, 1], "the next refusal is the first again");
+    // Taken at last, and the new backup's own is refused: the first again, too.
+    let n = 0;
+    order.onBackupDone = () => refuse(n++ === 0 ? undefined : 503);
+    assert.deepEqual([(await day(6)).reported, backupFailing().count], [false, 1]);
+    // The old one's refused once more, and the new backup's own taken: the order service has the newest, so nothing is owed.
+    n = 0;
+    order.onBackupDone = () => refuse(n++ === 0 ? 503 : undefined);
+    assert.deepEqual([(await day(7)).reported, backupFailing()], [true, null]);
+  } finally { order.onBackupDone = undefined; refuse(undefined); }
+});
+
+test("a good backup ends the failures of other steps: the report it still owes starts at one", async () => {
+  fresh();
+  const { backupFailing } = await import("../backupstate.mjs");
+  put("work/agent/notes.md", "after two failed uploads\n");
+  writeFileSync(L.backupFailed, JSON.stringify({ step: "backup-upload", count: 2, since: 1, at: 1 }));
+  order.backupsFailed = [];
+  try {
+    refuse(503);
+    assert.equal((await runBackup({ now: () => new Date("2027-07-10T06:00:00Z") })).state, "backed-up");
+    assert.deepEqual([backupFailing().step, backupFailing().count, order.backupsFailed], ["report", 1, []]);
+  } finally { refuse(undefined); }
+});
+
+test("a report refused because a restore of the agent is under way is never told, however often: the order service runs it", async () => {
+  fresh();
+  const { backingOff, backupFailing } = await import("../backupstate.mjs");
+  order.backupsFailed = [];
+  let t = Date.parse("2027-07-12T06:00:00Z");
+  try {
+    refuse(409, { ok: false, error: "conflict", reason: "restore_open" });
+    for (let n = 0; n < 5; n++) {
+      assert.equal((await runBackup({ now: () => new Date(t) })).reported, false);
+      t = backingOff(t);
+    }
+    assert.deepEqual([backupFailing().count, order.backupsFailed], [5, []]);
+  } finally { refuse(undefined); }
+});
+
+test("what the pack left out is kept with the backup, and comes with the run's result", async () => {
+  fresh();
+  put("work/agent/.env", "A=made up\n");
+  try {
+    const r = await runBackup({ now: () => new Date("2027-05-12T06:00:00Z") });
+    assert.ok(r.left_out.count >= 1);
+    assert.ok(r.left_out.items.some((i) => i.path === "work/agent/.env" && i.why));
+    assert.deepEqual(readState().left_out, r.left_out);
+    const { backupStatus } = await import("../backupstate.mjs");
+    assert.deepEqual([backupStatus().state, backupStatus().last, backupStatus().left_out], ["on", "2027-05-12", r.left_out.count]);
+  } finally { rmSync(join(data, "work/agent/.env")); }
+});
+
+test("a killed run's pack goes at the next run and at the box's start, and the pack of a run that lives stays", async () => {
+  const { clearLeftovers } = await import("../backupstate.mjs");
+  const dir = join(GPDIR, "backup-out");
+  const names = ["4194000-1.age", "4194000-1.age.tmp-4194000"];
+  const leave = () => names.forEach((n) => writeFileSync(join(dir, n), "left"));
+  fresh();
+  leave();
+  await runBackup({ now: () => new Date("2027-05-13T06:00:00Z") });
+  assert.deepEqual(readdirSync(dir), []);
+  leave();
+  const { makeOut } = await import("../out.mjs");
+  assert.equal(await (await hostedModule()).hosted(["start"], makeOut({ write() {} }, { write() {} }), { env: {}, lookup: async () => [{ address: "93.184.216.34" }] }), 0);
+  assert.deepEqual(readdirSync(dir), []);
+  const o = await other();
+  try {
+    leave();
+    writeFileSync(join(dir, `${o.pid}-2.age`), "being sent");
+    writeFileSync(L.backupLock, JSON.stringify({ pid: o.pid, at: Date.now() }));
+    clearLeftovers(Date.now());
+    assert.deepEqual(readdirSync(dir), [`${o.pid}-2.age`]);
+  } finally { await o.end(); rmSync(L.backupLock, { force: true }); clearLeftovers(Date.now()); }
 });

@@ -107,33 +107,53 @@ export async function fakeOrder({ pack = null } = {}) {
       if (s.postRedirect) return send(302, "", { location: "/v1/machine/other" });
       return send(s.postStatus ?? 200, s.postAnswer ?? { ok: true, url: "https://media.test/signed" });
     }
-    // The restore routes (restore.mjs): `restore` is { run, nonce } as the boot answer gave it; a recipient is taken once with that nonce, and kept in `restoreRecipient`.
+    // The restore routes (restore.mjs): `restore` is { run, nonce } as the boot answer gave it. A recipient is taken with that nonce, and the same one again is no conflict;
+    // `restoreEnded` ("restore_taken", "restore_done" or "restore_over") is a run that has ended, and `restoreNoReasons` an older service, which takes a recipient once and gives a
+    // conflict no reason. `restoreAway` answers so many calls with 503 first; each recipient sent is in `restoreTold`.
     if (req.method === "POST" && (req.url === "/v1/machine/restore-recipient" || req.url === "/v1/machine/restore-done")) {
       if (!agentEvent(req, body)) return refused();
       const b = JSON.parse(body.toString("utf8"));
-      if (!s.restore || b.run !== s.restore.run || b.nonce !== s.restore.nonce) return send(409, { ok: false, error: "conflict" });
+      const conflict = (reason) => send(409, { ok: false, error: "conflict", ...(s.restoreNoReasons ? {} : { reason }) });
+      if (s.restoreAway > 0) return s.restoreAway--, send(503, { ok: false, error: "unavailable" });
+      if (!s.restore || b.run !== s.restore.run || b.nonce !== s.restore.nonce) return conflict("restore_taken");
       if (req.url.endsWith("recipient")) {
-        if (s.restoreRecipient) return send(409, { ok: false, error: "conflict" });
+        (s.restoreTold ??= []).push(b.recipient);
+        if (s.restoreEnded) return conflict(s.restoreEnded);
+        if (s.restoreRecipient && (s.restoreNoReasons || s.restoreRecipient !== b.recipient)) return conflict("restore_taken");
         s.restoreRecipient = b.recipient;
       } else {
+        if (s.restoreEnded && s.restoreEnded !== "restore_done") return conflict(s.restoreEnded);
         s.restoreDone = true;
         s.restoreMarker = b.marker;
       }
       return send(200, { ok: true });
     }
-    // The backup routes (gp backup run): `backupKey` is the answer of the key route (a test sets it), and each report is kept in `backupsDone`.
+    // The backup routes (gp backup run): `backupKey` is the answer of the key route (a test sets it; `backupHeld` refuses one, as while a restore runs), and each report is
+    // kept in `backupsDone`. Each failure told is in `backupsFailed`; `backupFailedStatus` answers it with something else, 404 as a service with no such route.
     if (req.method === "POST" && req.url === "/v1/machine/backup-key") {
       if (!agentEvent(req, body)) return refused();
       if (body.toString("utf8") !== "{}") return send(400, { ok: false, error: "bad_request" });
+      await s.onBackupKey?.(); // a test's look at the box while it waits for its key
+      if (s.backupNoPlace) return send(409, { ok: false, error: "conflict", reason: "no_place" });
+      if (s.backupHeld) return send(409, { ok: false, error: "conflict", reason: "restore_open" });
       return s.backupKey ? send(200, { ok: true, ...s.backupKey }) : send(409, { ok: false, error: "conflict" });
     }
     if (req.method === "POST" && req.url === "/v1/machine/backup-done") {
       if (!agentEvent(req, body)) return refused();
-      // A test sets `backupDoneStatus` to have the report refused, or `backupDoneHang` to have it get no answer; each try is kept in `backupDoneTries`.
+      // A test sets `backupDoneStatus` (and `backupDoneAnswer`) to have the report refused, or `backupDoneHang` to have it get no answer; each try is kept in `backupDoneTries`. `onBackupDone` runs before the answer.
       (s.backupDoneTries ??= []).push(JSON.parse(body.toString("utf8")));
+      await s.onBackupDone?.();
       if (s.backupDoneHang) return req.socket.destroy();
-      if (s.backupDoneStatus) return send(s.backupDoneStatus, { ok: false, error: "unavailable" });
+      if (s.backupDoneStatus) return send(s.backupDoneStatus, s.backupDoneAnswer ?? { ok: false, error: "unavailable" });
       (s.backupsDone ??= []).push(JSON.parse(body.toString("utf8")));
+      return send(200, { ok: true });
+    }
+    if (req.method === "POST" && req.url === "/v1/machine/backup-failed") {
+      if (!agentEvent(req, body)) return refused();
+      if (s.backupFailedStatus) return send(s.backupFailedStatus, { ok: false, error: "not_found" });
+      const b = JSON.parse(body.toString("utf8"));
+      if (!/^[a-z][a-z0-9-]{0,39}$/.test(b.step ?? "") || !Number.isInteger(b.count) || b.count < 1 || b.count > 1_000_000 || Object.keys(b).length !== 2) return send(400, { ok: false, error: "bad_request" });
+      (s.backupsFailed ??= []).push(b);
       return send(200, { ok: true });
     }
     // The agent's stop route (the owner's Stop in Buzz): each call is kept in `stopAsks` with its body, and answers the next of `stopQueue` (true: there was a request), `stopStatus` and `stopAnswer` replace the answer.

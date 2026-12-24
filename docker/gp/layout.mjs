@@ -24,8 +24,13 @@
 //   .gp/waking-gifs.json   {relay, there}: the waking gifs found or put on the agent's relay (gp hosted gifs, wakinggifs.mjs)
 //   .gp/onboarding.json    the owner's onboarding questions as the order service's config gave them (gp onboarding, onboarding.mjs)
 //   .gp/onboarding-state.json  the onboarding that was begun: its questions, the owner's answers, and when it was done
-//   .gp/backup-running.json  {pid, at}: a backup under way (gp backup run), which keeps the pulse busy so that the box is not stopped in the middle of it
-//   .gp/restore.json       {run, nonce}: a restore of this agent onto this new box, from its boot answer (restore.mjs); gone when the run is done
+//   .gp/backup-running.json  {pid, start, at, look?}: the one backup run at a time (gp backup run); while it makes a backup it keeps the pulse busy, so that the box is not stopped in the middle of it (backupstate.mjs)
+//   .gp/backup-state.json  the last good backup: {date, week, fingerprint, sha256, size, objects, reported, first?, left_out} (backuprun.mjs)
+//   .gp/backup-failed.json  {step, count, since, at}: the failed runs in a row, gone after a good one; the next run waits longer after each
+//   .gp/backup-out/        a run's pack while it is sent; what a killed run left there goes at the next start and at the next run
+//   .gp/restore.json       {run, nonce, moved?}: a restore of this agent onto this new box, from its boot answer (restore.mjs); gone when the run is done. While it is there, no backup is made
+//   .gp/restore-failed.json  {run, step, path?, at, over?}: a restore that did not finish, where it stopped and the folder it could not write; `over` when the order service ended the run. While it is there, no backup is made
+//   .gp/restore-in/        a restore's download, its unpacked files and the files they replaced, until the run ends
 //   .gp/restore-identity   the box's one-time age identity for that run (0600; never printed), gone with it
 //   .gp/backup.json        {recipient}: the age public key backups are encrypted to, when the order service names one; none means no backups (hosted.mjs, backup.mjs)
 //   .gp/zernio-key         the key of the machine's own Zernio profile, when the order service gave one (0600; hosted.mjs, never printed)
@@ -85,9 +90,11 @@ export const L = {
   pack: join(GPDIR, "pack.json"),
   backup: join(GPDIR, "backup.json"),
   backupLock: join(GPDIR, "backup-running.json"),
-  // The last failed backup run, {at, count} (backuprun.mjs): the next run waits, longer after each failure, so a backup that keeps failing does not keep the box awake.
+  backupState: join(GPDIR, "backup-state.json"),
+  // The failed backup runs in a row, {step, count, since, at} (backupstate.mjs): the next run waits, longer after each failure, so a backup that keeps failing does not keep the box awake.
   backupFailed: join(GPDIR, "backup-failed.json"),
   restoreRun: join(GPDIR, "restore.json"),
+  restoreFailed: join(GPDIR, "restore-failed.json"),
   restoreIdentity: join(GPDIR, "restore-identity"),
   pulse: join(GPDIR, "pulse.json"),
   signin: join(GPDIR, "signin.json"),

@@ -9,6 +9,9 @@
 // pinned by its release manifest's digest, <repo>:<version>@sha256:<64 hex>,
 // never a bare tag, and digest is its sha256:<64 hex> (both null only for a
 // version a test put on offer without one).
+// A hosted agent whose order service has backups on has one field more, last: backup, {state, last} and, when there is something to say, held, failing and left_out
+// (backupstate.mjs `backupStatus`): state is on, or held while a restore on this machine is open or has failed ({why, step, path, at}); last is the day of the last good
+// backup, or null; failing is {step, count, since} after failed runs in a row; left_out counts what the last pack left out. An agent with no such service has no such field.
 // state is needs-claude, needs-auth-tag, connecting, running, updating or error;
 // relay is connected, refused-not-member, refused-at-handshake or unreachable;
 // claude is active or not-active. Without --json it prints the same as
@@ -33,7 +36,7 @@
 // also sets error, {code: "relay-refused"}, whose message says what the relay
 // needs (owner attestations on, and the owner a relay member): the login will
 // not get in by waiting until then.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { INTERFACE, GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
@@ -42,6 +45,7 @@ import { adapter } from "./paths.mjs";
 import { agentSigner, hasAgent } from "./signer.mjs";
 import { finish, updateState, FAILED_SHOWN_MS } from "./update.mjs";
 import { updateField } from "./releases.mjs";
+import { backupLines, backupStatus } from "./backupstate.mjs";
 
 /** A failed update or way back in the last FAILED_SHOWN_MS: gp status says so, as state error. */
 function failedSwap(now) {
@@ -198,6 +202,7 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
     error: null,
   };
   s.update = updateField(s.version);
+  if (existsSync(L.backup)) s.backup = backupStatus();
 
   if (!cfg.relay_url || !agentPubkey) {
     s.state = "error";
@@ -260,6 +265,7 @@ export async function status(argv, out) {
   if (s.update.image) out.kv("UPDATE_IMAGE", s.update.image);
   if (s.update.digest) out.kv("UPDATE_DIGEST", s.update.digest);
   if (s.previous_version) out.kv("PREVIOUS_VERSION", s.previous_version);
+  if (s.backup) for (const [k, v] of backupLines(s.backup)) out.kv(k, v);
   if (s.error) out.error(s.error.code, s.error.message);
   return 0;
 }

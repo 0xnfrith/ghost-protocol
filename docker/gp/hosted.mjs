@@ -23,6 +23,7 @@ import { refusePrivateRelay } from "./relayaddr.mjs";
 import { installPack } from "./pack.mjs";
 import { readBootFile, wipeBootFile } from "./bootfile.mjs";
 import { busyReasons, due } from "./pulse.mjs";
+import { backingOff, backupHeld, clearLeftovers, endDeadRun, heldLines, lockHeld, roundOwed, takeLock } from "./backupstate.mjs";
 import { keepQuestions, onboardingFrom } from "./onboarding.mjs";
 import { setZernioTools } from "./zernio.mjs";
 import { parseRecipient } from "./age.mjs";
@@ -51,11 +52,12 @@ export function orderOrigin(raw) {
 }
 
 // One request to the order service. Returns { status, body } where body is the parsed JSON or null; the answer is read under a cap (`max`, 64 KiB unless the caller names one: a storage listing is larger), and a redirect is an error.
-export async function request(origin, method, path, { body, authorization, fetchImpl, max = MAX_ANSWER }) {
+// It waits `wait` ms for the whole answer: twenty seconds, unless the caller knows that the service has more to do first (a backup's report, backuprun.mjs).
+export async function request(origin, method, path, { body, authorization, fetchImpl, max = MAX_ANSWER, wait = 20_000 }) {
   const headers = { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(authorization ? { authorization } : {}) };
   let res;
   try {
-    res = await fetchImpl(new URL(path, origin), { method, headers, body, redirect: "error", signal: AbortSignal.timeout(20_000) });
+    res = await fetchImpl(new URL(path, origin), { method, headers, body, redirect: "error", signal: AbortSignal.timeout(wait) });
   } catch {
     throw new GpError("order-unreachable", "the order service did not answer");
   }
@@ -150,6 +152,8 @@ export function booted() {
   const h = readJson(L.hosted);
   return HEX64.test(h.agent_pubkey ?? "") && typeof h.order_url === "string" ? h : null;
 }
+// Whether the agent runs, as the entrypoint says it.
+const agentRuns = () => /^running\b/.test(existsSync(L.agentState) ? readFileSync(L.agentState, "utf8") : "");
 
 async function boot(env, { fetchImpl, lookup }) {
   const token = (env.GP_BOOT_TOKEN ?? "").trim();
@@ -180,7 +184,7 @@ export async function refreshBaseline({ env = process.env, restart = null, busy 
   if (!managedBaseline(env)) return "off";
   const owed = join(candidateDir(), "restart-owed");
   const got = await prepareBaseline(pluginOptions(readJson(L.config)), { env });
-  const running = /^running\b/.test(existsSync(L.agentState) ? readFileSync(L.agentState, "utf8") : "");
+  const running = agentRuns();
   if (got === "installed" && running) writeFileAtomic(owed, "1\n", 0o644);
   if (!existsSync(owed)) return got;
   if (!running) return `${got}, restart owed`;
@@ -226,15 +230,28 @@ export async function reportStatus(status, { fetchImpl = fetch, env = process.en
   return sent;
 }
 
-/** One look at the agent's work, and the report that is due, if any: `busy` while it has work (repeated every minute), `idle` once after it. Returns what was sent, or `quiet`. */
-// `gp backup run`, apart from the pulse: detached, its output nowhere, so the pulse goes on at once.
-export let startBackup = () => {
+// `gp backup run`, apart from the pulse: detached, its output nowhere, so the pulse goes on at once. The lock is taken for it here, with its own pid, so that the next look,
+// seconds later, finds it and starts no second one while the first is still starting.
+export let startBackup = (now = Date.now()) => {
   const p = spawn(process.execPath, [new URL("./gp.mjs", import.meta.url).pathname, "backup", "run"], { detached: true, stdio: "ignore" });
+  p.on("error", () => {});
   p.unref();
+  if (p.pid !== undefined) takeLock(p.pid, now);
   return "started";
 };
 export const setStartBackup = (f) => { startBackup = f; };
 
+// Whether the order service has backups on for this machine: it names a recipient to encrypt them to.
+function backupsOn() {
+  try {
+    parseRecipient(readJson(L.backup).recipient);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** One look at the agent's work, and the report that is due, if any: `busy` while it has work (repeated every minute), `idle` once after it. Returns what was sent, or `quiet`, and what it did about a backup. */
 export async function pulse({ env = process.env, fetchImpl = fetch, now = Date.now(), proc } = {}) {
   const h = booted();
   if (!h || !hasAgent()) throw new GpError("not-booted", "this volume was not booted from an order service");
@@ -243,14 +260,18 @@ export async function pulse({ env = process.env, fetchImpl = fetch, now = Date.n
   const send = due(typeof last.status === "string" && Number.isFinite(last.at) ? last : null, reasons.length > 0, now);
   // What was sent is kept only after the service took it (reportStatus), so a report it did not take is due again at the next look.
   if (send) await reportStatus(send, { fetchImpl, env, now, proc });
-  // an agent that just went idle backs up (gp backup run) before the order service puts its box to sleep. The run checks itself whether one is due (one a day,
-  // and only when something changed), and keeps the pulse busy while it runs.
-  let backup = null;
-  // A run that failed lately is not started again until its backoff ends (backuprun.mjs `backingOff`), so a backup that keeps failing lets the box go quiet.
-  if (send === "idle" && existsSync(L.backup)) {
-    const { backingOff } = await import("./backuprun.mjs");
-    if (backingOff(now) === null) backup = startBackup();
-  }
+  if (!backupsOn()) return { sent: send ?? "quiet", reasons };
+  // A machine whose restore is open or has failed makes no backup (backupstate.mjs).
+  const held = backupHeld();
+  if (held) return { sent: send ?? "quiet", reasons, backup: "held", held };
+  // A run that is gone and left its lock was killed: it is a failure like any other, so the next one waits, and the order service is told.
+  const dead = endDeadRun(now);
+  if (dead) await (await import("./backuprun.mjs")).tellFailure(dead, { fetchImpl });
+  // An agent that just went idle backs up (gp backup run) before the order service puts its box to sleep: the run checks itself whether one is due (one a day, and only when
+  // something changed). An agent with no good backup yet does not wait for work: it makes its first one as soon as it runs and has nothing to do. So does one whose last
+  // backup the order service has not confirmed. After a failure none starts until its backoff ends, so a backup that keeps failing lets the box go quiet.
+  const first = reasons.length === 0 && agentRuns() && roundOwed();
+  const backup = (send === "idle" || first) && backingOff(now) === null && !lockHeld(now) ? startBackup(now) : null;
   return { sent: send ?? "quiet", reasons, ...(backup ? { backup } : {}) };
 }
 
@@ -273,6 +294,8 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     const r = await pulse({ env, fetchImpl });
     out.kv("PULSE", r.sent);
     out.kv("BUSY", r.reasons.join(",") || "none");
+    if (r.backup) out.kv("BACKUP", r.backup);
+    if (r.held) for (const [k, v] of heldLines()) out.kv(k, v);
     return 0;
   }
   if (sub === "report") {
@@ -299,7 +322,7 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     } catch (err) {
       out.log(`managed baseline: ${err?.message ?? err}`);
     }
-    const running = /^running\b/.test(existsSync(L.agentState) ? readFileSync(L.agentState, "utf8") : "");
+    const running = agentRuns();
     out.kv("REPORTED", running ? await reportStatus("online", { fetchImpl, env }) : "none");
     return 0;
   }
@@ -347,16 +370,20 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     out.log(`${err.message}: the agent starts with what it has`);
     out.kv("PACK", "unchecked");
   }
-  // a restore of this agent onto this box runs before the agent starts. A failure is said and the agent starts with what it has; the restore workflow takes
-  // the run back when it is not done in time.
-  if (existsSync(L.restoreRun)) {
+  // The pack of a backup that was killed, or cut off when the machine went down.
+  clearLeftovers(Date.now());
+  // a restore of this agent onto this box runs before the agent starts. A failure is said and the agent starts with what it had; the restore workflow takes
+  // the run back when it is not done in time. Until a later start finishes the restore, and for good when the run is over, this box makes no backup (backupstate.mjs).
+  if (existsSync(L.restoreRun) || existsSync(L.restoreFailed)) {
     try {
       const { runRestore } = await import("./restore.mjs");
       const r = await runRestore({ fetchImpl });
+      if (r.state === "over") out.log("the restore of this box is over, so it is not the agent's box and makes no backup");
       out.kv("RESTORE", r.state);
     } catch (err) {
       out.log(`the restore did not finish: ${err?.message ?? err}`);
       out.kv("RESTORE", "failed");
+      for (const [k, v] of heldLines()) out.kv(k, v);
     }
     steps.mark("restore");
   }

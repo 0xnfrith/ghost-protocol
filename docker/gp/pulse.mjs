@@ -4,6 +4,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { L } from "./layout.mjs";
+import { backupRunning } from "./backupstate.mjs";
 
 /** A `busy` report is repeated this often, because the order service stops a machine whose last `busy` is older than its quiet spell. */
 export const REPEAT_MS = 60_000;
@@ -116,21 +117,7 @@ function brandUnsaved(now) {
   }
 }
 
-// A backup under way (gp backup run, backuprun.mjs): its lock names its process, and counts while that process lives and for at most BACKUP_MAX_MS, so that a box is not
-// stopped in the middle of one.
-export const BACKUP_MAX_MS = 2 * 60 * 60 * 1000;
-function backupRunning(now) {
-  try {
-    const lock = JSON.parse(readFileSync(L.backupLock, "utf8"));
-    if (!Number.isInteger(lock.pid) || !Number.isFinite(lock.at) || now - lock.at > BACKUP_MAX_MS) return false;
-    process.kill(lock.pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Why the agent is busy, as words: `signin` (waiting for its owner's Claude sign-in), `turn`, `tasks` (background work a turn left running in claude, or none known about after a turn), `work`, `brand` (a brand change not saved yet), `backup` (a backup under way). An empty list is idle. */
+/** Why the agent is busy, as words: `signin` (waiting for its owner's Claude sign-in), `turn`, `tasks` (background work a turn left running in claude, or none known about after a turn), `work`, `brand` (a brand change not saved yet), `backup` (a backup under way, backupstate.mjs). An empty list is idle. */
 export function busyReasons({ env = process.env, now = Date.now(), proc = "/proc", self = process.pid } = {}) {
   const reasons = [];
   if (/^needs-claude\b/.test(read(L.agentState))) reasons.push("signin");

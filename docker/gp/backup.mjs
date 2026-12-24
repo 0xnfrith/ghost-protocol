@@ -1,7 +1,7 @@
 // backup.mjs: the agent packed for a backup, and a backup unpacked (gp backup).
 //
-//   gp backup status                       on or off, and the recipient's fingerprint
-//   gp backup list                         what a pack would hold, and what it leaves out and why (reads no file's bytes but a .git/config's)
+//   gp backup status                       on, off or held back by a restore, the last backup and the failures since, the recipient's fingerprint, and what the last backup left out and why
+//   gp backup list                         what a pack would hold, and what it leaves out and why (reads no file's bytes but those of git's own files and a *.key's first four)
 //   gp backup run [--force]                one backup, end to end: a key from the order service, the pack, the upload, the read-back and the report (backuprun.mjs)
 //   gp backup pack --out <file>            one pack: a tar of the named list, encrypted on this machine to the backup recipient
 //   gp backup unpack --in <file> --into <folder> [--plain]
@@ -17,9 +17,10 @@
 // ~/.claude/ is left out until it is named here. In it is what a new box can't make again: the workspace, Claude Code's
 // memory, settings, rules, skills, agents, commands and workflows, and a few of GHOST Protocol's own records. Out of it,
 // always: the agent's key, the Claude sign-in, the browser profile with its logins, every stored token and key, Claude
-// Code's transcripts and .claude.json (which can hold an MCP server's key). Inside the workspace, a file whose name says it
-// is a secret (DENY_NAME), a cache folder, a link and anything but a plain file or folder are left out too, and a .git/config
-// with a password or a token in a URL. Each is named in `list`.
+// Code's transcripts and .claude.json (which can hold an MCP server's key). Inside the workspace, a name that says it holds a
+// secret, a file in which git keeps a password or a token (both: packrules.mjs), a cache folder, a link and anything but a
+// plain file or folder are left out too. Each one is named, with the reason: in `list`, and in the state of the run that made
+// the backup, which `status` shows.
 //
 // A pack is read while the agent runs: nothing is stopped, and a turn is never cut. tar runs at the lowest priority. A file
 // that changed while tar read it is kept as tar read it, and the pack says so (GP_BACKUP_CHANGED=1).
@@ -28,14 +29,16 @@
 // machine. A plain tar never touches the disk.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { join, sep } from "node:path";
+import { accessSync, closeSync, constants, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { AgeError, decryptStream, encryptStream, parseRecipient } from "./age.mjs";
+import { backupLines, heldLines } from "./backupstate.mjs";
 import { readJson } from "./files.mjs";
 import { DATA, L } from "./layout.mjs";
 import { GpError } from "./out.mjs";
+import { gitHolds, gitKind, gitLimit, gitNames, isZip, judgeName, nameJudge } from "./packrules.mjs";
 
 const USAGE = "usage: gp backup status | list | run [--force] | pack --out <file> | unpack --in <file> --into <folder> [--plain]";
 
@@ -61,18 +64,17 @@ export const INCLUDE = [
   ".gp/owner.json",
   // Which rules files of ~/.claude/rules GHOST Protocol wrote (rules.mjs): restored with them, so they stay its own and are updated as before, not taken for the owner's.
   ".gp/rules.json",
+  // Whom the owner let speak to their agent (allow.mjs), each with the owner's signed message: without it a restored agent would hear only the owner and the order service's senders. No secret:
+  // public keys and signed messages. The order service's own senders in it are as old as the backup, and the restore puts today's back.
+  ".gp/allowlist.json",
+  // The owner's newest signed /allow, and what of their messages was read (guard.mjs). Both or none: with the second, a restored agent reads the owner's messages since the backup again, so
+  // that a later /allow none still counts. No secret either.
+  ".gp/guard.json",
+  ".gp/guard-state.json",
 ];
 
-// Names a file or folder is never packed under, wherever it is.
-export const DENY_NAME = [
-  /^\.env(\..+)?$/i, /\.(key|pem|p12|pfx|jks|kdbx|keystore|age|gpg|asc)$/i, /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/,
-  /credential/i, /secret/i, /token/i, /password/i, /passwd/i, /^\.netrc$/, /^\.git-credentials$/, /^\.npmrc$/, /^\.pypirc$/,
-  /^\.docker$/, /^\.ssh$/, /^\.gnupg$/, /^\.aws$/, /^\.kube$/, /^cookies(-journal)?$/i, /^login data/i,
-];
 // Folders that are made again, and never packed.
 export const DENY_DIR = [/^node_modules$/, /^\.cache$/, /^__pycache__$/, /^\.venv$/, /^\.pnpm-store$/, /^\.turbo$/, /^\.next$/];
-// A URL with a user and a password, or a token, in it.
-const CRED_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@/i;
 
 const glob = (pat) => new RegExp("^" + pat.split("/").map((p) => (p === "*" ? "[^/]+" : p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/") + "$");
 const INCLUDE_RE = INCLUDE.map(glob);
@@ -87,61 +89,160 @@ export function inList(rel) {
   });
 }
 
-// What a pack holds: { files, dirs, leftOut: [{path, why}], bytes }. Paths are relative to the data folder.
+const WHY = {
+  name: "its name says it holds a secret",
+  folder: "its folder's name says it holds secrets, and it is no source code",
+  git: "it holds a password or a token that git keeps",
+  doubt: "git can keep a password or a token in it, and it could not be checked (too large, or not text)",
+  unread: "it could not be read",
+};
+
+// A small file whole, or null when it is larger than `most`.
+const readSmall = (abs, size, most) => (size > most ? null : readFileSync(abs));
+function firstBytes(abs) {
+  const fd = openSync(abs, "r");
+  try {
+    const b = Buffer.alloc(4);
+    return b.subarray(0, readSync(fd, b, 0, 4, 0));
+  } finally { closeSync(fd); }
+}
+
+// What a pack holds: { files, dirs, leftOut: [{path, why, kind?}], bytes }. Paths are relative to the data folder. `kind` is "cache" or "link", and none for what
+// may be somebody's work. Nothing is passed over in silence, but a file that is gone again by the time it is looked at.
 export function collect(data = DATA) {
-  const files = [], dirs = [], leftOut = [];
-  let bytes = 0;
-  const visit = (rel) => {
+  const files = new Map(), dirs = new Set(), leftOut = [];
+  const gitFolders = new Set();
+  const judge = nameJudge((p) => gitFolders.has(p));
+  const named = []; // the files that git's configs name: [{path, include}]
+  const out = (path, why, kind) => { leftOut.push({ path, why, ...(kind ? { kind } : {}) }); };
+  const type = (abs) => { try { return lstatSync(abs); } catch { return null; } };
+  const readable = (abs) => { try { accessSync(abs, constants.R_OK); return true; } catch { return false; } };
+  const folder = (abs) => { try { return lstatSync(abs).isDirectory() && Array.isArray(readdirSync(abs)); } catch { return false; } };
+
+  // Whether git keeps a password or a token in this file: the reason, or null. What a config names is noted, whether it goes in itself or not.
+  const gitReason = (abs, size, kind) => {
+    let bytes = null;
+    try { if (kind !== "never") bytes = readSmall(abs, size, gitLimit(kind)); } catch { return WHY.unread; }
+    if (kind === "config" || kind === "maybe") {
+      const n = gitNames(bytes, abs, data);
+      named.push(...n.includes.map((path) => ({ path, include: true })), ...n.keeps.map((path) => ({ path, include: false })));
+    }
+    const holds = gitHolds(kind, bytes);
+    return holds ? WHY.git : holds === null ? WHY.doubt : null;
+  };
+
+  // `git` is the git folder this is in (or null): what git keeps is looked for there, also in one too broken to be known as one.
+  const visit = (rel, git) => {
     const abs = join(data, rel);
-    let st;
-    try { st = lstatSync(abs); } catch { return; }
     const name = rel.split("/").pop();
-    if (st.isSymbolicLink()) return leftOut.push({ path: rel, why: "a link" });
-    if (!st.isFile() && !st.isDirectory()) return leftOut.push({ path: rel, why: "not a plain file or folder" });
-    if (DENY_NAME.some((r) => r.test(name))) return leftOut.push({ path: rel, why: "its name says it holds a secret" });
-    if (st.isDirectory()) {
-      if (DENY_DIR.some((r) => r.test(name))) return leftOut.push({ path: rel, why: "a cache, made again" });
-      dirs.push(rel);
-      let names;
-      try { names = readdirSync(abs).sort(); } catch { return leftOut.push({ path: rel, why: "it could not be read" }); }
-      for (const n of names) visit(`${rel}/${n}`);
+    let st;
+    try { st = lstatSync(abs); } catch (e) {
+      if (e.code !== "ENOENT") out(rel, WHY.unread);
+      else if (name.includes("\ufffd")) out(rel, "its name is not UTF-8");
       return;
     }
-    if (name === "config" && rel.split("/").slice(-2, -1)[0] === ".git") {
-      let text = "";
-      try { text = readFileSync(abs, "utf8"); } catch { return leftOut.push({ path: rel, why: "it could not be read" }); }
-      if (CRED_URL.test(text)) return leftOut.push({ path: rel, why: "a remote's URL holds a password or a token" });
+    if (st.isSymbolicLink()) return out(rel, "a link", "link");
+    if (!st.isFile() && !st.isDirectory()) return out(rel, "not a plain file or folder", "link");
+    const inside = git === null ? null : rel.slice(git.length + 1);
+    const gitsNames = inside !== null && /^(refs|logs)(\/|$)/.test(inside); // branches and tags, whose names are git's
+    const verdict = judge(rel, st.isDirectory());
+    if (verdict === "out") return out(rel, judgeName(name, st.isDirectory()) === "out" ? WHY.name : WHY.folder);
+    if (st.isDirectory()) {
+      if (DENY_DIR.some((r) => r.test(name)) && !gitsNames) return out(rel, "a cache, made again", "cache");
+      let names;
+      try { names = readdirSync(abs).sort(); } catch { return out(rel, WHY.unread); }
+      dirs.add(rel);
+      const has = (n) => names.includes(n);
+      // By its content, from what goes in the pack: unpack knows a git folder by the same three.
+      if (has("HEAD") && has("objects") && has("refs") && type(join(abs, "HEAD"))?.isFile() && readable(join(abs, "HEAD")) && folder(join(abs, "objects")) && folder(join(abs, "refs"))) gitFolders.add(rel);
+      const inGit = gitFolders.has(rel) || name === ".git" || (!gitsNames && has("HEAD") && ["config", "commondir", "objects", "refs", "logs"].some(has)) ? rel : git; // logs/ has a HEAD and a refs/ too
+      for (const n of names) visit(`${rel}/${n}`, inGit);
+      return;
     }
-    files.push(rel);
-    bytes += st.size;
+    if (!readable(abs)) return out(rel, WHY.unread);
+    if (verdict === "look") {
+      let first = null;
+      try { first = firstBytes(abs); } catch { return out(rel, WHY.unread); }
+      if (!isZip(first)) return out(rel, WHY.name);
+    }
+    const kind = gitKind(name, inside);
+    const why = kind === null ? null : gitReason(abs, st.size, kind);
+    if (why) return out(rel, why);
+    files.set(rel, st.size);
+  };
+
+  // A name on the way to one of the list's: a link there would be packed as a link, which no unpack takes.
+  const linked = new Set();
+  const plainAbove = (rel) => {
+    const parts = rel.split("/");
+    for (let n = 1; n < parts.length; n++) {
+      const p = parts.slice(0, n).join("/");
+      if (!type(join(data, p))?.isSymbolicLink()) continue;
+      if (!linked.has(p)) out(p, "a link", "link");
+      linked.add(p);
+      return false;
+    }
+    return true;
   };
   for (const pat of INCLUDE) {
-    if (!pat.includes("*")) { visit(pat); continue; }
+    if (!plainAbove(pat)) continue;
+    if (!pat.includes("*")) { visit(pat, null); continue; }
     // One * part: expand it from the folder above.
     const [before, after] = pat.split("/*/");
     let names = [];
-    try { names = readdirSync(join(data, before)).sort(); } catch { continue; }
+    try { names = readdirSync(join(data, before)).sort(); } catch (e) {
+      if (e.code !== "ENOENT") out(before, WHY.unread);
+      continue;
+    }
     for (const n of names) {
-      // The same name rule as every other part of a path, and as unpack's: a folder whose name says it holds a secret is left out, never packed and then refused.
-      if (DENY_NAME.some((r) => r.test(n))) { leftOut.push({ path: `${before}/${n}`, why: "its name says it holds a secret" }); continue; }
-      let st;
-      try { st = lstatSync(join(data, before, n)); } catch { continue; }
-      if (st.isDirectory() && !st.isSymbolicLink()) {
-        if (!dirs.includes(before)) dirs.push(before);
-        dirs.push(`${before}/${n}`);
-        visit(`${before}/${n}/${after}`);
-      }
+      const st = type(join(data, before, n));
+      if (st?.isSymbolicLink()) { out(`${before}/${n}`, "a link", "link"); continue; }
+      if (!st?.isDirectory()) continue;
+      if (judge(`${before}/${n}`, true) === "out") { out(`${before}/${n}`, WHY.name); continue; }
+      dirs.add(before);
+      dirs.add(`${before}/${n}`);
+      visit(`${before}/${n}/${after}`, null);
     }
   }
-  // A folder above an included one is packed as a folder, so tar makes it; ".claude" and ".gp" themselves.
-  const above = new Set();
-  for (const p of [...files, ...dirs]) {
-    const parts = p.split("/");
-    for (let n = 1; n < parts.length; n++) above.add(parts.slice(0, n).join("/"));
+
+  // The files that git's configs name, wherever they are in the pack: a config that another one includes is judged as one, and a file git keeps a secret in stays out.
+  // The home's own configs are never packed, and can name one too.
+  for (const own of [".gitconfig", ".config/git/config"]) {
+    try { gitReason(join(data, own), statSync(join(data, own)).size, "config"); } catch { /* there is none */ }
   }
-  for (const a of above) if (!dirs.includes(a)) dirs.push(a);
-  dirs.sort();
-  return { files, dirs, leftOut, bytes };
+  const root = (() => { try { return realpathSync(data); } catch { return data; } })();
+  const looked = new Set();
+  for (let i = 0; i < named.length; i++) {
+    let rel;
+    try { rel = relative(root, realpathSync(named[i].path)).split(sep).join("/"); } catch { continue; }
+    const id = `${named[i].include} ${rel}`;
+    if (looked.has(id) || !files.has(rel)) continue;
+    looked.add(id);
+    const why = named[i].include ? gitReason(join(data, rel), files.get(rel), "config") : WHY.git;
+    if (!why) continue;
+    files.delete(rel);
+    out(rel, why);
+  }
+
+  // A folder above an included one is packed as a folder, so tar makes it; ".claude" and ".gp" themselves.
+  let bytes = 0;
+  for (const p of [...files.keys(), ...dirs]) {
+    const parts = p.split("/");
+    for (let n = 1; n < parts.length; n++) dirs.add(parts.slice(0, n).join("/"));
+  }
+  for (const size of files.values()) bytes += size;
+  return { files: [...files.keys()], dirs: [...dirs].sort(), leftOut, bytes };
+}
+
+// What a run keeps of what its pack left out, for its state file (.gp/backup-state.json, `left_out`): { count, items: [{path, why}], more, caches, links }. `items`
+// names the first LEFT_OUT_NAMED files and folders of real work, `more` counts the rest of them, and `count` is both. Caches are made again and links hold
+// nothing of their own (a socket and a pipe neither), so each of these two is a count alone.
+export const LEFT_OUT_NAMED = 50;
+export function leftOutReport(leftOut) {
+  const work = leftOut.filter((l) => l.kind === undefined);
+  const items = work.slice(0, LEFT_OUT_NAMED).map(({ path, why }) => ({ path, why }));
+  const of = (kind) => leftOut.filter((l) => l.kind === kind).length;
+  return { count: work.length, items, more: work.length - items.length, caches: of("cache"), links: of("link") };
 }
 
 export function setting() {
@@ -169,12 +270,22 @@ function flags(argv, known) {
 function tarCreate(data, names, { spawnImpl = spawn } = {}) {
   // --hard-dereference: a file with two names is packed as two plain files, never as a hard link, which unpack refuses.
   const args = ["-n", "19", "tar", "--create", "--format=pax", "--hard-dereference", "--numeric-owner", "--owner=0", "--group=0", "-C", data, "--null", "--no-recursion", "--files-from=-"];
-  const p = spawnImpl("nice", args, { stdio: ["pipe", "pipe", "pipe"] });
+  // Its messages in English, whatever the machine's language: onlyGone reads them. The names stay in the machine's own character set.
+  const p = spawnImpl("nice", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, LANGUAGE: "", LC_MESSAGES: "C" } });
   p.stdin.end(names.map((n) => n + "\0").join(""));
   let err = "";
   p.stderr.on("data", (d) => { err += d; });
   const exit = new Promise((res) => p.on("close", (code) => res({ code, err })));
   return { stdout: p.stdout, exit };
+}
+
+// Whether all that tar had to say is that files changed, or were gone, by the time it came to them: the agent's programs go on while the pack is read, and a build or git may delete
+// a file that was listed a moment before. tar packs every other file and ends with 2 for it. One line that says anything else (a disk that can't be read, no rights) is a failure.
+const GONE = /^tar: .*: (Cannot (stat|open): No such file or directory|File removed before we read it|file changed as we read it|File shrank by \d+ bytes; padding with zeros)$/;
+const LAST = "tar: Exiting with failure status due to previous errors";
+export function onlyGone(err) {
+  const lines = String(err).split("\n").filter((l) => l !== "");
+  return lines.length > 0 && lines.every((l) => l === LAST || GONE.test(l)) && lines.some((l) => GONE.test(l));
 }
 
 // `recipient`, when given, is the one this pack is encrypted to (a backup run passes the order service's current one, given with its key); else the kept setting's.
@@ -200,13 +311,13 @@ export async function pack({ out: file, data = DATA, spawnImpl, recipient } = {}
     throw new GpError("pack-failed", "the pack could not be written", 1);
   }
   const { code, err } = await t.exit;
-  // GNU tar: 1 is "a file changed as it was read", kept as read; anything else is a failure.
-  if (code !== 0 && code !== 1) {
+  // GNU tar: 1 is "a file changed as it was read", kept as read, and 2 with nothing but files that were gone is a good pack of all the others; anything else is a failure.
+  if (code !== 0 && code !== 1 && !(code === 2 && onlyGone(err))) {
     rmSync(tmp, { force: true });
     throw new GpError("pack-failed", `tar ended ${code}: ${String(err).split("\n")[0].slice(0, 200)}`, 1);
   }
   renameSync(tmp, file);
-  return { state: "packed", file, sha256: hash.digest("hex"), size, files: files.length, bytes, leftOut, changed: code === 1, recipient: fingerprint(s.recipient) };
+  return { state: "packed", file, sha256: hash.digest("hex"), size, files: files.length, bytes, leftOut, changed: code !== 0, recipient: fingerprint(s.recipient) };
 }
 
 // A name as GNU tar's escape quoting writes it (in the C locale, so every byte that is not printable ASCII is an octal escape): `\\` a backslash, `\n`, `\t` and the
@@ -254,9 +365,17 @@ function checkEntries(listing) {
     // Every byte of a name is its own (a backslash, a newline): what is refused is a path that is absolute, climbs, or has an empty part.
     if (path.startsWith("/") || path.split("/").some((p) => p === ".." || p === "." || p === "")) throw new GpError("unpack-refused", "the pack holds a path that is absolute, climbs, or is not plain", 1);
     if (!inList(path)) throw new GpError("unpack-refused", "the pack holds a path that is not on the named list", 1);
-    if (path.split("/").some((p) => DENY_NAME.some((r) => r.test(p)))) throw new GpError("unpack-refused", "the pack holds a name that says it holds a secret", 1);
     out.push({ type, path });
   }
+  // The names, by the rule the pack was made by (packrules.mjs), each folder on the way too. A git folder is known by the listing. A *.key goes in when its bytes say it is no private key,
+  // which a listing can't, so it is taken here.
+  const files = new Set(), dirs = new Set();
+  for (const { type, path } of out) {
+    (type === "d" ? dirs : files).add(path);
+    for (let cut = path.indexOf("/"); cut > 0; cut = path.indexOf("/", cut + 1)) dirs.add(path.slice(0, cut));
+  }
+  const judge = nameJudge((p) => files.has(`${p}/HEAD`) && dirs.has(`${p}/objects`) && dirs.has(`${p}/refs`));
+  if ([...dirs].some((p) => judge(p, true) === "out") || [...files].some((p) => judge(p, false) === "out")) throw new GpError("unpack-refused", "the pack holds a name that says it holds a secret", 1);
   return out;
 }
 
@@ -315,13 +434,34 @@ async function readIdentity(stdin) {
   return line;
 }
 
+// A path as one line: a name can hold a newline, which would read as a line of its own.
+const shown = (p) => p.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+// What was left out, by name and reason, from a leftOutReport or a state file's (`status`, `run`); a state an older version wrote has none, and nothing is said.
+function nameLeftOut(out, r) {
+  const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+  if (!r || !Array.isArray(r.items)) return;
+  out.kv("BACKUP_LEFT_OUT_CACHES", n(r.caches));
+  out.kv("BACKUP_LEFT_OUT_LINKS", n(r.links));
+  for (const l of r.items) if (typeof l?.path === "string" && typeof l.why === "string") out.log(`left out ${shown(l.path)}: ${l.why}`);
+  if (n(r.more) > 0) out.log(`left out ${n(r.more)} more: gp backup list names each`);
+}
+// All of it, for a pack that is looked at here (`list`, `pack`): each cache and link by name too.
+function nameAllLeftOut(out, leftOut) {
+  const r = leftOutReport(leftOut);
+  out.kv("BACKUP_LEFT_OUT", r.count);
+  nameLeftOut(out, { ...r, items: leftOut, more: 0 });
+}
+
 export async function backup(argv, out, { stdin = process.stdin } = {}) {
   const [sub, ...rest] = argv;
   out.header();
   if (sub === "status" && rest.length === 0) {
     const s = setting();
-    out.kv("BACKUP", s ? "on" : "off");
+    // On, or held back by a restore; the last good backup, and the failures since (backupstate.mjs).
+    for (const [k, v] of s ? backupLines() : [["BACKUP", "off"]]) out.kv(k, v);
     if (s) out.kv("BACKUP_RECIPIENT", fingerprint(s.recipient));
+    if (s) nameLeftOut(out, readJson(L.backupState, {}).left_out);
     return 0;
   }
   if (sub === "list" && rest.length === 0) {
@@ -329,9 +469,8 @@ export async function backup(argv, out, { stdin = process.stdin } = {}) {
     out.kv("BACKUP", setting() ? "on" : "off");
     out.kv("BACKUP_FILES", c.files.length);
     out.kv("BACKUP_BYTES", c.bytes);
-    out.kv("BACKUP_LEFT_OUT", c.leftOut.length);
-    for (const f of c.files) out.log(`in   ${f}`);
-    for (const l of c.leftOut) out.log(`out  ${l.path}: ${l.why}`);
+    for (const f of c.files) out.log(`in ${shown(f)}`);
+    nameAllLeftOut(out, c.leftOut);
     return 0;
   }
   if (sub === "run" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--force"))) {
@@ -343,7 +482,10 @@ export async function backup(argv, out, { stdin = process.stdin } = {}) {
       out.kv("BACKUP_SHA256", r.sha256);
       out.kv("BACKUP_SIZE", r.size);
       out.kv("BACKUP_REPORTED", r.reported ? 1 : 0);
+      if (r.left_out) out.kv("BACKUP_LEFT_OUT", r.left_out.count);
+      nameLeftOut(out, r.left_out);
     }
+    if (r.state === "held") for (const [k, v] of heldLines(r.held)) out.kv(k, v);
     return 0;
   }
   if (sub === "pack") {
@@ -355,10 +497,9 @@ export async function backup(argv, out, { stdin = process.stdin } = {}) {
     out.kv("BACKUP_SHA256", r.sha256);
     out.kv("BACKUP_SIZE", r.size);
     out.kv("BACKUP_FILES", r.files);
-    out.kv("BACKUP_LEFT_OUT", r.leftOut.length);
     out.kv("BACKUP_CHANGED", r.changed ? 1 : 0);
     out.kv("BACKUP_RECIPIENT", r.recipient);
-    for (const l of r.leftOut) out.log(`left out ${l.path}: ${l.why}`);
+    nameAllLeftOut(out, r.leftOut);
     return 0;
   }
   if (sub === "unpack") {

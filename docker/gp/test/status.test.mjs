@@ -121,3 +121,30 @@ test("gp status --json prints the object alone; gp status prints GP_ lines", asy
   assert.equal(await main(["status", "--bad"], o), 2);
   assert.match(out, /GP_ERROR=usage/);
 });
+
+test("a hosted agent with backups on says how they stand: the last good one, a restore that holds them, and failed runs in a row; any other agent has no such field", async () => {
+  const lines = async () => {
+    const so = [];
+    const { makeOut } = await import("../out.mjs");
+    assert.equal(await main(["status"], makeOut({ write: (t) => so.push(t) }, { write() {} })), 0);
+    return so.join("").split("\n").filter((l) => l.startsWith("GP_BACKUP"));
+  };
+  assert.deepEqual([Object.keys(await run()), await lines()], [FIELDS, []]);
+  writeJson(L.backup, { recipient: "age1made-up" });
+  let s = await run();
+  assert.deepEqual(Object.keys(s), [...FIELDS, "backup"], "one field more, last");
+  assert.deepEqual(s.backup, { state: "on", last: null });
+  writeJson(L.backupState, { date: "2027-06-01", reported: true, left_out: { count: 3, items: [], more: 0, caches: 0, links: 0 } });
+  writeJson(L.backupFailed, { step: "backup-upload", count: 2, since: Date.parse("2027-06-02T06:00:00Z"), at: Date.parse("2027-06-02T07:00:00Z") });
+  assert.deepEqual((await run()).backup, { state: "on", last: "2027-06-01", failing: { step: "upload", count: 2, since: "2027-06-02T06:00:00.000Z" }, left_out: 3 });
+  assert.deepEqual(await lines(), ["GP_BACKUP=on", "GP_BACKUP_LAST=2027-06-01", "GP_BACKUP_FAILING=upload", "GP_BACKUP_FAILING_SINCE=2027-06-02T06:00:00.000Z", "GP_BACKUP_FAILING_COUNT=2", "GP_BACKUP_LEFT_OUT=3"]);
+  rmSync(L.backupFailed);
+  writeJson(L.restoreRun, { run: "ab".repeat(16), nonce: "cd".repeat(32) });
+  assert.deepEqual((await run()).backup.held, { why: "restore-open" });
+  assert.ok(!JSON.stringify(await run()).includes("cdcd"), "never the run's nonce");
+  writeJson(L.restoreFailed, { run: "ab".repeat(16), step: "write", path: "work/x", at: "2027-06-03T06:00:00.000Z" });
+  s = await run();
+  assert.deepEqual([s.backup.state, s.backup.held], ["held", { why: "restore-failed", step: "write", path: "work/x", at: "2027-06-03T06:00:00.000Z", over: false }]);
+  assert.deepEqual(await lines(), ["GP_BACKUP=held", "GP_BACKUP_HELD=restore-failed", "GP_BACKUP_HELD_STEP=write", "GP_BACKUP_HELD_PATH=work/x", "GP_BACKUP_HELD_SINCE=2027-06-03T06:00:00.000Z", "GP_BACKUP_LAST=2027-06-01", "GP_BACKUP_LEFT_OUT=3"]);
+  for (const f of [L.backup, L.backupState, L.restoreRun, L.restoreFailed]) rmSync(f);
+});
