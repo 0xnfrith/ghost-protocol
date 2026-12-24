@@ -1,5 +1,7 @@
 // The data volume's layout. Everything an agent keeps lives in /data, its HOME:
-//   .gp/agent.key          the agent's relay secret key (0600; never printed)
+//   .gp/agent.key          the agent's relay secret key (0600; never printed). In the image, root takes it
+//                          from there and keeps it where node cannot read it: .gp-key/agent.key
+//                          (docker/keeper/gp-keeper), beside its note of the versions that ran
 //   .gp/config.json        name, slug, relay_url, owner: what init was given
 //   .gp/auth-tag           the owner's NIP-OA tag, one line of JSON (public)
 //   .gp/claude-token       a Claude setup token, when signed in with one (0600)

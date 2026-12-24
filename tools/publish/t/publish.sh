@@ -81,7 +81,7 @@ Change src"
 check_eq "later publish: the whole message is the subject (no body, no trailer)" "$(git -C "$TARGET" log --format=%B main~2 -n1)" "Change src"
 check_eq "later publish: nobody but the bot, in any commit" "$(git -C "$TARGET" log --format='%an %ae %cn %ce' | sort -u)" "GP Publisher $BOT_EMAIL GP Publisher $BOT_EMAIL"
 check_eq "later publish: the head's tree is the export of the head" "$(git -C "$TARGET" rev-parse 'main^{tree}')" "$("$PUB/export" --tree HEAD)"
-check_eq "later publish: author date is the internal commit's" "$(git -C "$TARGET" log -1 --format=%aI main~2)" "$(git log -1 --format=%aI HEAD~2)"
+check_eq "later publish: author date is the internal commit's" "$(git -C "$TARGET" log -1 --format=%aI main~2)" "$(git log -1 --format=%aI HEAD~3)"
 check_eq "later publish: no ref but main" "$(git -C "$TARGET" for-each-ref --format='%(refname)')" "refs/heads/main"
 
 # Run again: nothing to do.

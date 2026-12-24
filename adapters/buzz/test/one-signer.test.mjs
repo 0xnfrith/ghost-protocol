@@ -31,6 +31,8 @@ const EXCEPTIONS = {
   "adapters/buzz/src/config.mjs": { names: ["a key's text"], why: "what a key's text is; the signer, the launcher and the key service read one with it" },
   "adapters/buzz/src/review-broker.mjs": { names: ["the key file"], why: "it names the key file (the signer's own path) to choose which signer signs, and reads nothing of it" },
   "adapters/buzz/scripts/list-buzz-mcp-tools.mjs": { names: ["the key in the environment"], why: "a made-up key, for listing the tools of Block's server" },
+  "docker/gp/gp": { names: ["the key in the environment"], why: "it takes the key out of the environment before the agent's user runs the command" },
+  "docker/gp/updater.mjs": { names: ["the key in the environment"], why: "it empties the key in the environment of each command it runs as the agent's user" },
   "docker/gp/layout.mjs": { names: ["the key file"], why: "the list of what the data volume holds" },
   "docker/gp/setup.mjs": { names: ["the key file"], why: "it writes the launcher's key command (`cat <the key file>`) into the plugin's options" },
   "docker/gp/managed.mjs": { names: ["the key file"], why: "it checks that same key command" },

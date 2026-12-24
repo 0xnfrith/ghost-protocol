@@ -3,7 +3,27 @@
 # also when docker exec runs as root (the image's user is root so that the
 # update helper can reach the Docker socket; see docker/entrypoint.sh), and
 # always with node's environment (docker/node-env.sh: HOME=/data and the rest).
-if [ "$(id -u)" = 0 ]; then
+#
+# Root here is the owner (docker exec, the Buzz plugin's buttons): the agent has
+# no way to be root. Two things are done before the drop, for the keeper that
+# holds the agent's key (docker/keeper/gp-keeper), where one runs:
+#   gp update rollback   leaves the owner's word for it, good for one try, so
+#                        that the update helper may give an older version the key
+#   gp key put-back      puts the key at its old place, for a way back by hand
+if [ "$(id -u)" = 0 ] && [ -d /run/gp-keeper ]; then
+    unset GP_RELAY_KEY # docker exec brings the container's environment, which the agent's own user must not read
+    case "$*" in
+        "key put-back") exec /usr/local/lib/gp/gp-keeper put-back ;;
+        "update rollback")
+            asked=/run/gp-keeper/rollback-asked
+            : >"$asked"
+            rc=0
+            setpriv --reuid=node --regid=node --init-groups --no-new-privs -- "$0" "$@" || rc=$?
+            [ "$rc" = 0 ] || rm -f "$asked" # not taken: the word is not left for a later request, which may be the agent's
+            exit "$rc" ;;
+    esac
+    exec setpriv --reuid=node --regid=node --init-groups --no-new-privs -- "$0" "$@"
+elif [ "$(id -u)" = 0 ]; then
     exec setpriv --reuid=node --regid=node --init-groups -- "$0" "$@"
 fi
 # shellcheck source=docker/node-env.sh

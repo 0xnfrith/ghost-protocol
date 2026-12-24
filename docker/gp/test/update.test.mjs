@@ -167,6 +167,50 @@ function fakeDocker({ newWorks = true, pullFails = false, busyTimes = 0, image =
   };
   return d;
 }
+/** The same agent with a keeper (docker/keeper/gp-keeper), which answers `key` when it is asked to put the key back; `hidden`: the new image keeps the key from the agent too. */
+function withKeeper(d, { hidden, key }) {
+  const { exec, imageInspect } = d;
+  d.asked = [];
+  d.imageInspect = async (ref) => {
+    const i = await imageInspect(ref);
+    return i && ref.endsWith(":1.1.0") && hidden ? { Config: { ...i.Config, Labels: { "ghost-protocol.key": "hidden" } } } : i;
+  };
+  d.exec = async (n, cmd, opts) => {
+    if (cmd[0] !== "/usr/local/lib/gp/gp-keeper") {
+      assert.deepEqual(opts, { user: "node", env: ["GP_RELAY_KEY="] }, "the agent's user gets no key from the container's environment");
+      return exec(n, cmd, opts);
+    }
+    d.asked.push([...cmd.slice(1), opts.user].join(" "));
+    return { code: key === "refused" ? 1 : 0, stdout: `GP_KEY=${key}\n${key === "refused" ? "GP_KEY_WHY=only its owner can\n" : ""}` };
+  };
+  return d;
+}
+
+test("the helper that swapped nothing ends the owner's word, and takes a key it had put back away again", async () => {
+  const noPull = withKeeper(fakeDocker({ pullFails: true }), { hidden: false, key: "put-back" });
+  noPull.imageInspect = async () => null;
+  assert.equal(await helper(noPull).step(), "failed");
+  assert.deepEqual(noPull.asked, ["no-swap root"]);
+  const stuck = withKeeper(fakeDocker(), { hidden: false, key: "put-back" });
+  stuck.stop = async () => {
+    throw new Error("docker does not answer");
+  };
+  await assert.rejects(helper(stuck).step(), /does not answer/);
+  assert.deepEqual(stuck.asked, ["put-back --asked-for 1.1.0 root", "no-swap root"]);
+});
+
+test("the helper and the agent's key: a version that hides it needs nothing; an older one gets it back first, or is not started", async () => {
+  const forward = withKeeper(fakeDocker(), { hidden: true, key: "refused" });
+  assert.equal(await helper(forward).step(), "updated");
+  assert.deepEqual(forward.asked, []);
+  const back = withKeeper(fakeDocker(), { hidden: false, key: "put-back" });
+  assert.equal(await helper(back).step(), "updated");
+  assert.deepEqual(back.asked, ["put-back --asked-for 1.1.0 root"]);
+  const refused = withKeeper(fakeDocker(), { hidden: false, key: "refused" });
+  assert.equal(await helper(refused).step(), "failed");
+  assert.equal(refused.st.failed, "update failed --reason only its owner can");
+  assert.deepEqual([refused.st.version, refused.st.calls.filter((c) => !c.startsWith("pull"))], ["1.0.0", []], "the agent's container is not touched");
+});
 const helper = (d) => new Helper({ target: "gp-a", d, log: () => {}, sleep: async () => {}, checkMs: 50, self: "me" });
 
 test("the helper: pulls while the agent works, swaps once idle, and moves itself onto the new tag", async () => {

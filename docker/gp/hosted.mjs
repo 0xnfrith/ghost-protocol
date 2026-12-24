@@ -166,12 +166,15 @@ async function boot(env, { fetchImpl, lookup }) {
   const secret = c.agentSecretKey;
   if (!HEX64.test(secret ?? "") || (await keySigner(secret)).pubkey !== c.agentPubkey) throw bad("the agent's key is not the key of the agent's public key");
   // The key first: the service gives it once, and everything after this can be asked again.
-  keepKey(secret);
+  const kept = keepKey(secret, { pubkey: c.agentPubkey });
+  kept.catch(() => {}); // awaited below
   writeJson(L.hosted, { order_url: origin, agent_pubkey: c.agentPubkey, booted_at: new Date().toISOString() });
   // a box booted to bring the agent back from its backup: the run and its one-time nonce are in this answer alone (restore.mjs).
   const { restoreOf } = await import("./restore.mjs");
   const restore = restoreOf(c.restore);
   if (restore) writeJson(L.restoreRun, restore, 0o600);
+  // The key is on the disk, and so is what this answer alone says: a start that ends while the key process takes the key goes on from here the next time.
+  await kept;
   await apply(checkConfig(c), { lookup });
 }
 

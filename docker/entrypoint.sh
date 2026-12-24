@@ -17,6 +17,12 @@
 #            in a container of its own with the Docker socket. It alone runs as
 #            root; everything else drops to the user node first.
 #
+# Started as root, every form but version and updater first starts the keeper
+# (docker/keeper/gp-keeper), which holds the agent's key where node cannot read
+# it, has it signed with by a user of its own (gp-key), and then runs this script
+# again as node, with no way to more rights. Started as another user (docker run
+# --user), there is no keeper, and the key stays in its file.
+#
 # The agent's settings live in the data volume (/data, see docker/gp/layout.mjs).
 # A start with an env file still works: GP_RELAY_KEY, BUZZ_RELAY_URL,
 # BUZZ_ALLOWED_PUBKEYS, BUZZ_AUTH_TAG, CLAUDE_CODE_OAUTH_TOKEN and GP_NAME seed
@@ -56,6 +62,10 @@ again() {
 }
 
 if [ "$(id -u)" = 0 ] && [ "${1:-agent}" != updater ]; then
+    # A machine that runs this script without the image's keeper and its user (one built from the image's release files) drops as it always did.
+    if [ "${1:-agent}" != version ] && [ -x /usr/local/lib/gp/gp-keeper ] && id -u gp-key >/dev/null 2>&1; then
+        exec /usr/local/lib/gp/gp-keeper run "$0" "$@"
+    fi
     exec setpriv --reuid=node --regid=node --init-groups -- "$0" "$@"
 fi
 # node's environment: HOME=/data (setpriv kept root's), and where the agent's

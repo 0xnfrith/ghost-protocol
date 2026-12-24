@@ -2,13 +2,16 @@
 //
 // --json prints one JSON object and nothing else (no GP_INTERFACE line; its
 // interface field carries the number):
-//   interface, version, state, agent_pubkey, relay_url, relay, claude,
+//   interface, version, state, agent_pubkey, key, relay_url, relay, claude,
 //   update, previous_version, error ({code, message} or null)
 // update is {available: false, version: null}, or with a newer version on
 // offer {available: true, version, image, digest}: image is that version
 // pinned by its release manifest's digest, <repo>:<version>@sha256:<64 hex>,
 // never a bare tag, and digest is its sha256:<64 hex> (both null only for a
 // version a test put on offer without one).
+// key is hidden when the agent's own user was refused the key's file, tried at
+// each call, and readable when not (the first minutes after an update from a
+// version before that; an image run with a user of its own); null with no key here.
 // A hosted agent whose order service has backups on has one field more, last: backup, {state, last} and, when there is something to say, held, failing and left_out
 // (backupstate.mjs `backupStatus`): state is on, or held while a restore on this machine is open or has failed ({why, step, path, at}); last is the day of the last good
 // backup, or null; failing is {step, count, since} after failed runs in a row; left_out counts what the last pack left out. An agent with no such service has no such field.
@@ -42,7 +45,7 @@ import { INTERFACE, GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { bridged, readJson, writeJson } from "./setup.mjs";
 import { adapter } from "./paths.mjs";
-import { agentSigner, hasAgent } from "./signer.mjs";
+import { agentSigner, hasAgent, keyIs } from "./signer.mjs";
 import { finish, updateState, FAILED_SHOWN_MS } from "./update.mjs";
 import { updateField } from "./releases.mjs";
 import { backupLines, backupStatus } from "./backupstate.mjs";
@@ -194,6 +197,7 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
     version: imageVersion(),
     state: "connecting",
     agent_pubkey: agentPubkey,
+    key: agentPubkey && !isBridged ? keyIs() : null,
     relay_url: cfg.relay_url ?? null,
     relay: "unreachable",
     claude: claude() ? "active" : "not-active",
@@ -257,6 +261,7 @@ export async function status(argv, out) {
   out.kv("VERSION", s.version);
   out.kv("STATE", s.state);
   out.kv("AGENT_PUBKEY", s.agent_pubkey ?? "");
+  if (s.key) out.kv("KEY", s.key);
   out.kv("RELAY_URL", s.relay_url ?? "");
   out.kv("RELAY", s.relay);
   out.kv("CLAUDE", s.claude);

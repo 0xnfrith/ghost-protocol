@@ -14,7 +14,11 @@
 //   1. pulls <repository>:<version> while the agent still works (a pull that
 //      fails with the image already here goes on with that copy);
 //   2. runs `gp update begin`, which waits for start's idle test: busy, it
-//      tries again at the next poll;
+//      tries again at the next poll. For a version from before the agent's key
+//      was hidden from it (docker/keeper/gp-keeper) it first asks the keeper, as
+//      root, to put the key back where that version reads it. The keeper does
+//      that only for the owner's own way back to the version that ran before;
+//      refused, nothing is swapped (gp update failed);
 //   3. swaps: stops and removes the agent's container and runs the same one
 //      again (same name, volumes, restart policy and settings) on the new tag;
 //   4. checks it: within 2 minutes, `gp status --json` in the new container
@@ -30,6 +34,10 @@ import { GpError } from "./out.mjs";
 import { docker as makeDocker } from "./dockerapi.mjs";
 
 export const CHECK_MS = 120 * 1000;
+/** The image label of a version that keeps the key from the agent (docker/Dockerfile). */
+export const KEY_LABEL = "ghost-protocol.key";
+// What docker exec would bring into a process of the agent's user from the container's environment, and must not.
+const NO_KEY = { user: "node", env: ["GP_RELAY_KEY="] };
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -88,8 +96,27 @@ export class Helper {
   }
 
   async gp(args) {
-    const r = await this.d.exec(this.target, ["gp", ...args], { user: "node" });
+    const r = await this.d.exec(this.target, ["gp", ...args], NO_KEY);
     return { code: r.code, ...gpLines(r.stdout) };
+  }
+
+  /** Nothing was swapped: the owner's word for a way back ends here, and a key that was put back for it leaves its old place. */
+  async noSwap() {
+    await this.d.exec(this.target, ["/usr/local/lib/gp/gp-keeper", "no-swap"], { user: "root" }).catch(() => {}); // an agent with no keeper has neither
+  }
+
+  /** Why the agent may not run `version` (the image ref), or null: a version that reads the key at its old place needs it back there first. */
+  async keyFor(ref, version) {
+    const image = await this.d.imageInspect(ref).catch(() => null);
+    if (image?.Config?.Labels?.[KEY_LABEL] === "hidden") return null;
+    let r;
+    try {
+      r = gpLines((await this.d.exec(this.target, ["/usr/local/lib/gp/gp-keeper", "put-back", "--asked-for", version], { user: "root" })).stdout);
+    } catch {
+      return null; // an agent with no keeper: its key is where every version reads it
+    }
+    if (r.KEY === "put-back") this.log(`the key is at its old place again, for ${version}`);
+    return r.KEY === "refused" ? r.KEY_WHY : null;
   }
 
   /** One poll. Returns what happened: idle, waiting, busy, updated, reverted, failed. */
@@ -110,6 +137,7 @@ export class Helper {
     if (!ref) {
       this.log(`${this.target} runs ${c.Config.Image}, not <repository>:<tag>; it cannot be updated here`);
       await this.gp(["update", "failed", "--reason", "the agent's image has no repository and tag"]);
+      await this.noSwap();
       return "failed";
     }
     const newRef = `${ref.repo}:${to}`;
@@ -122,6 +150,7 @@ export class Helper {
         if (!(await this.d.imageInspect(newRef))) {
           this.log(`could not pull ${newRef}: ${e.message}`);
           await this.gp(["update", "failed", "--reason", `could not pull ${to}`]);
+          await this.noSwap();
           return "failed";
         }
         this.log(`could not pull ${newRef} (${e.message}); using the copy already here`);
@@ -131,9 +160,19 @@ export class Helper {
     const b = await this.gp(["update", "begin"]);
     if (b.UPDATE !== "begun") return "busy";
     this.pulled = null;
+    const why = await this.keyFor(newRef, to);
+    if (why) {
+      this.log(`not going to ${to}: ${why}`);
+      await this.gp(["update", "failed", "--reason", why]);
+      return "failed";
+    }
     this.log(`${p.UPDATE_REQUEST === "rollback" ? "going back" : "updating"}: ${this.target} from ${from} to ${to}`);
     const oldImage = await this.d.imageInspect(c.Image).catch(() => null);
-    if (await this.swap(c, oldImage, newRef, to)) {
+    const there = await this.swap(c, oldImage, newRef, to).catch(async (e) => {
+      await this.noSwap();
+      throw e;
+    });
+    if (there) {
       this.log(`${this.target} runs ${to}`);
       await this.moveSelf(newRef).catch((e) => this.log(`the helper stays on its tag: ${e.message}`));
       return "updated";
@@ -158,7 +197,7 @@ export class Helper {
     const until = Date.now() + this.checkMs;
     while (Date.now() < until) {
       try {
-        const r = await this.d.exec(name, ["gp", "status", "--json"], { user: "node" });
+        const r = await this.d.exec(name, ["gp", "status", "--json"], NO_KEY);
         const s = JSON.parse(r.stdout);
         if (s.version === version && s.state !== "error") return true;
       } catch {

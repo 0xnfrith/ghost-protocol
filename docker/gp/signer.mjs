@@ -2,7 +2,7 @@
 // whether there is an agent here, and signs. A command asks it, and never the key file.
 import { adapter } from "./paths.mjs";
 
-export const { agentSigner, hasAgent, keepKey, keepKeyFromEnv, keyForBuzzTools, keySigner, makeAgent } = await import(adapter("src/signer.mjs"));
+export const { KEY_FOLDER, agentSigner, hasAgent, keepKey, keepKeyFromEnv, keyFolder, keyForBuzzTools, keyIs, keySigner, makeAgent } = await import(adapter("src/signer.mjs"));
 
 /** gp has-agent: exit 0 when an agent was made in this volume, else 1 (docker/entrypoint.sh, while it waits for its boot file). */
 export function hasAgentCommand(out) {

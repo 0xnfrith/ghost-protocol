@@ -1,0 +1,719 @@
+#!/usr/bin/python3 -I
+"""gp-keeper: the small root program of a GHOST Protocol container. It keeps the agent's key where the agent cannot read it.
+
+  gp-keeper run <entrypoint> [<argument> ...]   what docker/entrypoint.sh starts while it is still root
+  gp-keeper put-back                            the key at its old place again, for an older version (a person, by hand)
+  gp-keeper put-back --asked-for <version>      the same for the update helper: only when the owner asked for the way back,
+                                                and only to the version that ran before
+  gp-keeper no-swap                             the helper's: nothing was swapped, so the owner's word and a key put back for it end
+
+Three users: root (this program), gp-key (the key process, which signs), and node (the agent: Claude and all it runs).
+
+`run`:
+  1. takes the key: from GP_RELAY_KEY, which leaves the environment here, or from its old place, /data/.gp/agent.key. It keeps it in
+     /data/.gp-key/agent.key: root's, in a folder only root opens. That folder is the wall. A key it holds is never replaced by one the
+     agent puts at the old place; GP_RELAY_KEY, which only whoever runs Docker can set, counts as it always did;
+  2. listens on /run/gp-key/sign.sock and buzz-mcp.sock (root's, for node's group), and starts the key's side as gp-key: one key
+     process for sign.sock (launch.mjs serve sign), and one of Block's Buzz tools for each connection (launch.mjs serve buzz-mcp). Each
+     gets the key as an open file, as systemd's OpenFile= gives it;
+  3. waits until the key process signs, then starts the entrypoint again as node, with no way to more rights (--no-new-privs), and ends
+     as it ends;
+  4. meanwhile: takes a key that arrives (gp init, an order service's one answer), moves files from the outbox to where the Buzz tools
+     read them (install/keyservice/outbox-copy, as gp-key), and starts a key process that ended again. When that does not help it ends,
+     and the container with it, so that Docker starts it afresh: a silent agent would be worse.
+
+THE OLD PLACE is emptied last. The first update of an agent from before is done by its old helper, and when the check fails that helper
+starts the old version again, which needs the file there. So a file found at the start stays for GRACE_SECONDS, longer than any helper's
+check; one that arrives while this runs, on a volume no older version ran on, goes at once.
+
+It reads nothing the agent sends. What it reads of the agent's files (the old place, the relay's address, the owner's tag, the version
+before) it opens without following a link, and checks the form of. It logs to stderr (docker logs), never a key.
+"""
+import ctypes
+import errno
+import json
+import os
+import pwd
+import re
+import selectors
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+DATA = "/data"
+OLD_DIR, KEY_DIR, KEY = ".gp", ".gp-key", "agent.key"
+RUN = "/run/gp-key"            # what the agent sees: the sockets and the public key (adapters/buzz/src/signer.mjs, KEY_FOLDER)
+ROOT_RUN = "/run/gp-keeper"    # root's alone: the owner's word (docker/gp/gp), and whether the key was put back
+ASKED, PUT_BACK = "rollback-asked", "put-back"
+ASKED_SECONDS = 24 * 3600
+FILES_KEPT, FILES_BYTES, FILES_SECONDS = 500, 512 << 20, 600   # half of outbox-copy's limits: sent files make room (make_room)
+SRV = "/srv/ghost-protocol/gp-key"   # the outbox's folders, where adapters/buzz/hooks/outbox-attach.py looks for them
+CODE = "/opt/ghost-protocol"
+LAUNCH = CODE + "/adapters/buzz/src/launch.mjs"
+OUTBOX_COPY = CODE + "/install/keyservice/outbox-copy"
+BUZZ_MCP = "/opt/buzz-mcp/buzz-mcp.mjs"
+GRACE_SECONDS = 600
+READY_SECONDS = 60
+BUZZ_MAX = 8                   # as the systemd socket's MaxConnections
+STEADY_SECONDS = 60            # a key process that ran this long was well
+TRIES = 5
+VERSION_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+RELAY_RE = re.compile(r"^(?:https?|wss?)://[!-~]{1,2000}\Z")
+ORDER = 2 ** 256 - 0x14551231950B75FC4402DA1732FC9BEBF  # a key is below the order of its curve, secp256k1
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+
+
+def say(text):
+    print("%s gp-keeper: %s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), text), file=sys.stderr, flush=True)
+
+
+# --- the key's text ----------------------------------------------------------
+
+def bech32_nsec(text):
+    """The 64 hex characters of an nsec1 key, or None."""
+    letters = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    if text != text.lower() or not text.startswith("nsec1") or any(c not in letters for c in text[5:]):
+        return None
+    words = [letters.index(c) for c in text[5:]]
+    check = 1
+    for v in [ord(c) >> 5 for c in "nsec"] + [0] + [ord(c) & 31 for c in "nsec"] + words:
+        top = check >> 25
+        check = (check & 0x1FFFFFF) << 5 ^ v
+        for i, g in enumerate((0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)):
+            check ^= g if (top >> i) & 1 else 0
+    bits = "".join(format(w, "05b") for w in words[:-6])
+    if check != 1 or len(bits) != 260 or "1" in bits[256:]:
+        return None
+    return format(int(bits[:256], 2), "064x")
+
+
+def key_from(text):
+    """A key as 64 hex characters, from that or from nsec1; None when it is neither."""
+    text = text.strip()
+    key = text.lower() if re.fullmatch(r"[0-9A-Fa-f]{64}", text) else bech32_nsec(text)
+    return key if key and 0 < int(key, 16) < ORDER else None
+
+
+# --- files -------------------------------------------------------------------
+
+def read_in(folder, name, limit=4096):
+    """The text of the regular file `name` in the open folder, never through a link; None when it is not there or is not one."""
+    try:
+        fd = os.open(name, READ, dir_fd=folder)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = b""
+        while len(data) <= limit:
+            part = os.read(fd, limit + 1 - len(data))
+            if not part:
+                return data.decode("utf-8", "replace")
+            data += part
+        return None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def write_in(folder, name, text, mode, owner=(0, 0)):
+    """Puts a file in the open folder in one step, replacing what has that name (a link is replaced, never followed)."""
+    new = ".%s.new-%d" % (name, os.getpid())
+    try:
+        os.unlink(new, dir_fd=folder)
+    except FileNotFoundError:
+        pass
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    try:
+        os.write(fd, text.encode())
+        try:
+            os.fchown(fd, *owner)
+        except OSError:
+            pass  # a disk that keeps no owners (Volume.keeps_owners)
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+        os.rename(new, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        os.unlink(new, dir_fd=folder)
+        raise
+    finally:
+        os.close(fd)
+
+
+class Volume:
+    """The data volume: the key's folder and its old place."""
+
+    def __init__(self, data=DATA):
+        self.data = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        self.node = pwd.getpwnam("node")
+        self._keeps = None
+
+    def keeps_owners(self):
+        """Whether this disk keeps who owns a file. A folder of a Mac's or a Windows computer's own disk may not: then the wall does not
+        stand there, `gp status` says readable, and the agent works all the same."""
+        if self._keeps is None:
+            name = ".gp-key-owner-%d" % os.getpid()
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600, dir_fd=self.data)
+            try:
+                st = os.fstat(fd)
+                self._keeps = st.st_uid == 0 and not st.st_mode & 0o077
+            finally:
+                os.close(fd)
+                os.unlink(name, dir_fd=self.data)
+        return self._keeps
+
+    def folder(self, make=False):
+        """The key's folder, open, or None. One that is not root's alone was put there by the agent, and is never used."""
+        try:
+            if make:
+                os.mkdir(KEY_DIR, 0o700, dir_fd=self.data)
+        except FileExistsError:
+            pass
+        try:
+            fd = os.open(KEY_DIR, DIR, dir_fd=self.data)
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise SystemExit("%s/%s is not a folder: root did not make it, and does not use it. Move it away." % (DATA, KEY_DIR))
+            raise
+        st = os.fstat(fd)
+        if (st.st_uid != 0 or st.st_mode & 0o077) and self.keeps_owners():
+            os.close(fd)
+            raise SystemExit("%s/%s is not root's alone: root did not make it, and does not use it. Move it away." % (DATA, KEY_DIR))
+        return fd
+
+    def read(self, name):
+        fd = self.folder()
+        if fd is None:
+            return None
+        try:
+            return read_in(fd, name)
+        finally:
+            os.close(fd)
+
+    def write(self, name, text, mode):
+        fd = self.folder(make=True)
+        try:
+            write_in(fd, name, text, mode)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def held(self):
+        text = self.read(KEY)
+        return key_from(text) if text else None
+
+    def hold(self, key):
+        self.write(KEY, key + "\n", 0o400)
+
+    def old_dir(self):
+        """The agent's own folder, open, or None. The key's folder under that name (the agent can rename both) is not it."""
+        try:
+            fd = os.open(OLD_DIR, DIR, dir_fd=self.data)
+        except OSError:
+            return None
+        st = os.fstat(fd)
+        if st.st_uid == 0 and not st.st_mode & 0o077 and self.keeps_owners():
+            os.close(fd)
+            return None
+        return fd
+
+    def old_file(self, name, limit=4096):
+        """A file of the agent's in its own folder, as text, or None."""
+        fd = self.old_dir()
+        if fd is None:
+            return None
+        try:
+            return read_in(fd, name, limit)
+        finally:
+            os.close(fd)
+
+    def old_key(self):
+        text = self.old_file(KEY)
+        return key_from(text) if text else None
+
+    def empty_old_place(self, key):
+        """Takes the held key's copy away from the old place. Another key there is the agent's own doing and stays: it is read by nobody."""
+        fd = self.old_dir()
+        if fd is None:
+            return False
+        try:
+            if key_from(read_in(fd, KEY) or "") != key:
+                return False
+            os.unlink(KEY, dir_fd=fd)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return True
+
+    def put_back(self, key):
+        fd = self.old_dir()
+        if fd is None:
+            raise OSError(errno.ENOENT, "the agent's folder is not there")
+        try:
+            write_in(fd, KEY, key + "\n", 0o600, (self.node.pw_uid, self.node.pw_gid))
+        finally:
+            os.close(fd)
+
+    # Which version ran before: the versions that ran, oldest first, the running one last. Root's own note, because the agent can
+    # write its own (.gp/previous-version).
+
+    def versions(self):
+        try:
+            v = json.loads(self.read("versions") or "[]")
+            return [x for x in v if isinstance(x, str) and VERSION_RE.match(x)] if isinstance(v, list) else []
+        except ValueError:
+            return []
+
+    def agents_note(self, version):
+        """The version before `version`, as the agent's own files have it."""
+        def note(name):
+            try:
+                v = json.loads(self.old_file(name, 65536) or "null")
+                return v if isinstance(v, dict) else {}
+            except (ValueError, RecursionError):
+                return {}
+        u = note("update-state.json")
+        v = u.get("from") if u.get("to") == version else (self.old_file("previous-version") or "").strip()
+        return v if isinstance(v, str) and VERSION_RE.match(v) and v != version else None
+
+    def note_version(self, version, readable):
+        """`readable`: the key was at its old place when this version started, so an older version ran, or the first one ever did. Only then is the
+        agent's own note taken: it could read the key anyway. Root's note that is gone (the agent can move the folder) is no reason to."""
+        was = self.versions()
+        if was and was[-1] == version:
+            return
+        before = self.agents_note(version) if readable else None
+        if version in was:                       # gone back to: what came after it is over
+            now = was[:was.index(version) + 1]
+        else:
+            now = ([v for v in was if v != before] + [before] if before else was) + [version]
+        self.write("versions", json.dumps(now[-6:]) + "\n", 0o600)
+
+    def version_before(self):
+        return (self.versions()[-2:-1] or [None])[0]
+
+
+# --- run ---------------------------------------------------------------------
+
+def open_key(key):
+    """The key as an open file of its own for one process of the key's side: root's, for its owner alone, and in memory, so that it is the key
+    root took at the start whatever the agent has done to the folder since."""
+    fd = os.memfd_create("gp-key", os.MFD_CLOEXEC)
+    os.fchmod(fd, 0o400)
+    os.write(fd, key.encode() + b"\n")
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
+
+
+def as_gp_key(command):
+    return ["setpriv", "--reuid=gp-key", "--regid=gp-key", "--clear-groups", "--no-new-privs", "--"] + command
+
+
+def folders(node, key):
+    for path in (RUN, os.path.dirname(SRV), SRV):
+        os.makedirs(path, exist_ok=True)
+        os.chown(path, 0, 0)
+        os.chmod(path, 0o755)
+    os.makedirs(ROOT_RUN, exist_ok=True)
+    os.chmod(ROOT_RUN, 0o700)
+    for name in (ASKED, PUT_BACK):
+        remove(os.path.join(ROOT_RUN, name))
+    remove(os.path.join(RUN, "pubkey"))
+    # The agent writes the outbox and gp-key takes from it; gp-key alone writes the other two, and the agent reads them.
+    for name, uid, gid, mode in (("outbox", node.pw_uid, key.pw_gid, 0o2770), ("files", key.pw_uid, node.pw_gid, 0o2750), ("media", key.pw_uid, node.pw_gid, 0o2750)):
+        path = os.path.join(SRV, name)
+        os.makedirs(path, exist_ok=True)
+        os.chown(path, uid, gid)
+        os.chmod(path, mode)
+
+
+def remove(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def listen(name, gid):
+    path = os.path.join(RUN, name)
+    remove(path)
+    s = socket.socket(socket.AF_UNIX)
+    before = os.umask(0o177)
+    try:
+        s.bind(path)
+    finally:
+        os.umask(before)
+    os.chown(path, 0, gid)
+    os.chmod(path, 0o660)
+    s.listen(64)
+    return s
+
+
+def watch(path):
+    """An inotify descriptor that says when a file was put in the folder (closed after a write, or renamed to there)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if fd < 0 or libc.inotify_add_watch(fd, path.encode(), 0x08 | 0x80) < 0:
+        raise OSError(ctypes.get_errno(), "could not watch the outbox")
+    return fd
+
+
+def make_room(path):
+    """Takes the oldest files out of the tools' files folder once it is half full. A file there was sent within seconds, and the outbox's own seven
+    days would let a busy agent fill it: then nothing more could be sent."""
+    fd = os.open(path, DIR)
+    try:
+        found = []
+        for name in os.listdir(fd):
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                found.append((st.st_mtime, st.st_size, name))
+        count, size = len(found), sum(f[1] for f in found)
+        for at, bytes_, name in sorted(found):
+            if (count <= FILES_KEPT and size <= FILES_BYTES) or time.time() - at < FILES_SECONDS:
+                break
+            os.unlink(name, dir_fd=fd)
+            count, size = count - 1, size - bytes_
+    finally:
+        os.close(fd)
+
+
+class Keeper:
+    def __init__(self, command, environ):
+        self.command, self.environ = command, environ
+        self.volume = Volume()
+        self.node, self.gp_key = pwd.getpwnam("node"), pwd.getpwnam("gp-key")
+        self.key = None
+        self.signer, self.signer_since, self.quick = None, 0.0, 0
+        self.signer_due = None          # when to start it again
+        self.ready_by = None            # by when it must have signed
+        self.ready = False              # it has signed once: the agent's side may start
+        self.buzz = []
+        self.copy, self.copy_again, self.copy_due = None, False, None
+        self.main = None
+        self.empty_at = None            # when the old place is emptied
+        self.stopping = None
+
+    def take_key(self):
+        """At the start: the key, and whether it is at its old place too, where the agent reads it. (Another key there says nothing: the agent can put one there.)"""
+        given = self.environ.pop("GP_RELAY_KEY", "").strip()
+        held, old = self.volume.held(), self.volume.old_key()
+        key = held
+        if given:
+            key = key_from(given) or held
+            if key_from(given) is None:
+                say("GP_RELAY_KEY is not a key (64 hex characters or nsec1), and is left out")
+            elif held and held != key:
+                say("GP_RELAY_KEY is another key than the one this volume held: it takes its place, as it was set by whoever runs this container")
+        elif held is None and old:
+            say("took the agent's key over from its old place")
+            key = old
+        if key and key != held:
+            self.volume.hold(key)
+        if old and key and old != key:
+            say("%s/%s/%s holds another key than the agent's: it is not used" % (DATA, OLD_DIR, KEY))
+        self.key = key
+        if key and old == key:
+            self.empty_at = time.monotonic() + GRACE_SECONDS
+        return key is not None and old == key
+
+    def take_arrived(self):
+        key = self.volume.old_key()
+        if key is None:
+            return
+        self.volume.hold(key)
+        self.key = key
+        say("took the agent's new key over")
+        self.start_signer()
+        # It stays at the old place until the key process has signed with it (signed): a key that is given once is never in one place that fails.
+        self.empty_at = None
+
+    def key_side(self, target, fds, **how):
+        """Starts launch.mjs serve <target> as gp-key. `fds`: what it finds at descriptor 3 and up, and their names, as systemd hands them over."""
+        names, given = zip(*fds)
+
+        def place():
+            for i, fd in enumerate(given):
+                os.dup2(fd, 3 + i)
+            signal.pthread_sigmask(signal.SIG_SETMASK, [])
+
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/nonexistent", "LISTEN_FDS": str(len(fds)), "LISTEN_FDNAMES": ":".join(names), **how.pop("env", {})}
+        # LISTEN_PID is the process's own id, which only it knows before it is node.
+        command = as_gp_key(["/bin/sh", "-c", 'export LISTEN_PID=$$; umask 0027; exec "$0" "$@"', "/usr/local/bin/node", "--disable-sigusr1", LAUNCH, "serve", target])
+        return subprocess.Popen(command, env=env, preexec_fn=place, pass_fds=tuple(range(3, 3 + len(fds))), cwd=SRV + "/files", **how)
+
+    def start_signer(self):
+        key = open_key(self.key)
+        try:
+            self.signer = self.key_side("sign", [("buzz-key", key), ("gp-sign", self.sign.fileno())], stdin=subprocess.DEVNULL, stdout=2)
+        finally:
+            os.close(key)
+        self.signer_since, self.signer_due = time.monotonic(), None
+        if not self.ready:
+            self.ready_by = self.signer_since + READY_SECONDS
+            self.question = socket.socket(socket.AF_UNIX)
+            self.question.settimeout(0.5)
+            self.question.connect(os.path.join(RUN, "sign.sock"))
+            self.question.sendall(b'{"op":"pubkey"}\n')
+            self.select.register(self.question, selectors.EVENT_READ, "ready")
+
+    def signed(self):
+        """The key process's first answer: there is an agent, and everything may ask."""
+        try:
+            answer = json.loads(self.question.recv(4096))
+        except (OSError, ValueError):
+            answer = {}
+        self.select.unregister(self.question)
+        self.question.close()
+        self.ready_by = None
+        if not re.fullmatch(r"[0-9a-f]{64}", str(answer.get("pubkey"))):
+            self.signer.kill()  # or it has ended by itself: signer_ended starts it again
+            return
+        fd = os.open(RUN, DIR)
+        try:
+            write_in(fd, "pubkey", answer["pubkey"] + "\n", 0o644)
+        finally:
+            os.close(fd)
+        self.ready = True
+        if self.empty_at is None:
+            self.empty_at = time.monotonic()
+
+    def signer_ended(self):
+        code, ran = self.signer.returncode, time.monotonic() - self.signer_since
+        if self.ready_by is not None:
+            self.signed()
+        self.signer = None
+        self.quick = 0 if ran >= STEADY_SECONDS else self.quick + 1
+        if self.quick >= TRIES:
+            raise SystemExit("the key process ended %d times in a row (last exit %s): the container ends, so that it starts afresh" % (self.quick, code))
+        say("the key process ended (exit %s): starting it again" % code)
+        self.signer_due = time.monotonic() + (0 if self.quick <= 1 else 2 ** (self.quick - 2))
+
+    def buzz_settings(self):
+        """The relay and the owner's tag, from the agent's settings, read at each start of the tools. Both are public; their form is checked."""
+        env = {}
+        try:
+            relay = json.loads(self.volume.old_file("config.json", 1 << 20) or "{}").get("relay_url")
+        except (ValueError, RecursionError, AttributeError):
+            relay = None
+        if isinstance(relay, str) and RELAY_RE.match(relay):
+            env["BUZZ_RELAY_URL"] = relay
+        try:
+            tag = json.loads(self.volume.old_file("auth-tag", 8192) or "null")
+        except (ValueError, RecursionError):
+            tag = None
+        if (isinstance(tag, list) and len(tag) == 4 and all(isinstance(t, str) for t in tag) and tag[0] == "auth"
+                and re.fullmatch(r"[0-9a-f]{64}", tag[1]) and "\0" not in tag[2] and re.fullmatch(r"[0-9a-f]{128}", tag[3])):
+            env["BUZZ_AUTH_TAG"] = json.dumps(tag)
+        return env
+
+    def start_buzz(self):
+        c, _ = self.tools.accept()
+        with c:
+            env = self.buzz_settings()
+            if self.key is None or "BUZZ_RELAY_URL" not in env or len(self.buzz) >= BUZZ_MAX:
+                return
+            env.update(BUZZ_MCP_PATH=BUZZ_MCP, BUZZ_MCP_ROOT=SRV + "/files", TMPDIR=SRV + "/media")
+            c.setblocking(True)
+            key = open_key(self.key)
+            try:
+                self.buzz.append(self.key_side("buzz-mcp", [("buzz-key", key)], stdin=c, stdout=c, env=env))
+            except (OSError, ValueError, subprocess.SubprocessError) as e:  # the pipe on the other side asks again
+                say("could not start the Buzz tools (%s)" % type(e).__name__)
+            finally:
+                os.close(key)
+
+    def move_outbox(self):
+        if self.copy:
+            self.copy_again = True
+            return
+        self.copy_again = False
+        self.copy_due = None
+        make_room(SRV + "/files")
+        self.copy = subprocess.Popen(as_gp_key(["/usr/bin/python3", "-I", "-B", OUTBOX_COPY, SRV + "/outbox", SRV + "/files"]),
+                                     env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}, stdin=subprocess.DEVNULL, stdout=2, cwd="/")
+
+    def start_main(self):
+        self.main = subprocess.Popen(["setpriv", "--reuid=node", "--regid=node", "--init-groups", "--no-new-privs", "--"] + self.command, env=self.environ)
+        if self.stopping:
+            self.main.send_signal(self.stopping)
+
+    def on_signal(self, number, _frame):
+        # A key typed at a terminal (Ctrl-C) reaches the whole foreground group, the agent's side too: passed on, it would come twice.
+        if number in (signal.SIGINT, signal.SIGQUIT) and os.isatty(0):
+            return
+        self.stopping = number
+        if self.main:
+            self.main.send_signal(number)
+
+    def due(self):
+        """Seconds until something is due, or None."""
+        at = [t for t in (self.signer_due, self.ready_by, self.empty_at, self.copy_due) if t is not None]
+        if self.key is None:
+            at.append(time.monotonic() + 0.2)
+        return max(0.0, min(at) - time.monotonic()) if at else None
+
+    def run(self):
+        found = self.take_key()
+        folders(self.node, self.gp_key)
+        if self.command[1:2] in ([], ["agent"]):
+            with open("/etc/gp-image-version", encoding="utf-8") as f:
+                version = f.read().strip()
+            if VERSION_RE.match(version):
+                try:
+                    self.volume.note_version(version, found)
+                except OSError as e:  # a full disk is no reason to have no agent
+                    say("could not note which version runs (%s)" % os.strerror(e.errno))
+        self.select = selectors.DefaultSelector()
+        self.sign, self.tools = listen("sign.sock", self.node.pw_gid), listen("buzz-mcp.sock", self.node.pw_gid)
+        self.tools.setblocking(False)
+        outbox = watch(SRV + "/outbox")
+        wake, woken = socket.socketpair()
+        for s in (wake, woken):
+            s.setblocking(False)
+        signal.set_wakeup_fd(woken.fileno())
+        signal.signal(signal.SIGCHLD, lambda *_: None)
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2):
+            signal.signal(s, self.on_signal)
+        self.select.register(self.tools, selectors.EVENT_READ, "buzz")
+        self.select.register(outbox, selectors.EVENT_READ, "outbox")
+        self.select.register(wake, selectors.EVENT_READ, "wake")
+        if self.key:
+            self.start_signer()
+        else:
+            self.start_main()
+        while True:
+            for event, _ in self.select.select(self.due()):
+                if event.data == "ready":
+                    self.signed()
+                elif event.data == "buzz":
+                    try:
+                        self.start_buzz()
+                    except BlockingIOError:
+                        pass
+                elif event.data == "outbox":
+                    os.read(outbox, 65536)
+                    self.copy_due = time.monotonic()
+                else:
+                    wake.recv(4096)
+            if self.main and self.main.poll() is not None:
+                code = self.main.returncode
+                return code if code >= 0 else 128 - code
+            if self.signer and self.signer.poll() is not None:
+                self.signer_ended()
+            self.buzz = [p for p in self.buzz if p.poll() is None]
+            if self.copy and self.copy.poll() is not None:
+                self.copy = None
+                if self.copy_again:
+                    self.copy_due = time.monotonic()
+            now = time.monotonic()
+            if self.copy_due is not None and now >= self.copy_due:
+                try:
+                    self.move_outbox()
+                except (OSError, subprocess.SubprocessError) as e:
+                    say("could not move the outbox (%s): trying again" % type(e).__name__)
+                    self.copy_due = now + 5
+            if self.main is None and self.ready:
+                self.start_main()
+            if self.main is None and self.stopping:
+                return 128 + self.stopping
+            if self.ready_by is not None and now >= self.ready_by:
+                raise SystemExit("the key process did not answer in %d seconds: the container ends, so that it starts afresh" % READY_SECONDS)
+            if self.signer_due is not None and now >= self.signer_due:
+                try:
+                    self.start_signer()
+                except (OSError, subprocess.SubprocessError) as e:
+                    say("could not start the key process (%s): trying again" % type(e).__name__)
+                    self.quick += 1
+                    if self.quick >= TRIES:
+                        raise SystemExit("the key process cannot be started: the container ends, so that it starts afresh")
+                    self.signer_due = now + 2 ** self.quick
+            if self.key is None:
+                self.take_arrived()
+            if self.empty_at is not None and now >= self.empty_at:
+                self.empty_at = None
+                if not os.path.exists(os.path.join(ROOT_RUN, PUT_BACK)) and self.volume.empty_old_place(self.key):
+                    say("the key's old place is empty: only root and the key process read the key now")
+
+
+def put_back(asked_for):
+    """0 when the older version will find the key (or there is none here to put back), 1 when it is refused."""
+    def answer(word, why=None):
+        print("GP_KEY=%s" % word)
+        if why:
+            print("GP_KEY_WHY=%s" % why)
+        return 0 if word != "refused" else 1
+
+    volume = Volume()
+    key = volume.held()
+    if key is None:
+        return answer("none")
+    if asked_for is not None:
+        mark = os.path.join(ROOT_RUN, ASKED)
+        try:
+            asked = 0 <= time.time() - os.stat(mark).st_mtime <= ASKED_SECONDS
+            os.unlink(mark)  # good for one time
+        except OSError:
+            asked = False
+        if not asked:
+            return answer("refused", "%s is from before the agent's key was hidden from it: only its owner can go back there" % asked_for)
+        if asked_for != volume.version_before():
+            return answer("refused", "%s is from before the agent's key was hidden from it, and it is not the version that ran before" % asked_for)
+    with open(os.path.join(ROOT_RUN, PUT_BACK), "w", encoding="utf-8"):
+        pass
+    try:
+        volume.put_back(key)
+    except OSError as e:
+        return answer("refused", "the key could not be put at its old place (%s)" % os.strerror(e.errno))
+    say("the key is at its old place again, for a version from before it was hidden: the agent can read it there")
+    return answer("put-back")
+
+
+def no_swap():
+    remove(os.path.join(ROOT_RUN, ASKED))
+    mark = os.path.join(ROOT_RUN, PUT_BACK)
+    if os.path.exists(mark):
+        remove(mark)
+        volume = Volume()
+        key = volume.held()
+        if key and volume.empty_old_place(key):
+            say("nothing was swapped: the key's old place is empty again")
+    return 0
+
+
+def main(argv):
+    if os.getuid() != 0:
+        raise SystemExit("gp-keeper is root's")
+    if argv[:1] == ["run"] and len(argv) > 1:
+        while os.open("/dev/null", os.O_RDWR | os.O_CLOEXEC) < 5:
+            pass  # 3 and up are where the key's side finds what it is given: nothing of this program's own is there
+        return Keeper(argv[1:], dict(os.environ)).run()
+    if argv == ["no-swap"]:
+        return no_swap()
+    if argv == ["put-back"]:
+        return put_back(None)
+    if argv[:2] == ["put-back", "--asked-for"] and len(argv) == 3 and VERSION_RE.match(argv[2]):
+        return put_back(argv[2])
+    raise SystemExit("usage: gp-keeper run <command> ... | put-back [--asked-for <version>] | no-swap")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            say(e.code)
+            sys.exit(1)
+        raise

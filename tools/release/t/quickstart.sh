@@ -156,6 +156,10 @@ check "README: the quick start links AGENTS.md" grep -qF '](AGENTS.md)' <<<"$QS"
 check "AGENTS.md is there" test -s "$AGENTS"
 check "AGENTS.md is public: the export's allowlist takes it" \
   bash -c 'printf "100644 blob %s\tAGENTS.md\n" "$(git -C "$1" hash-object AGENTS.md)" | "$1/tools/publish/export" --filter "$1/tools/publish/allowlist" | grep -q "	AGENTS.md$"' _ "$ROOT"
+KEEPER=$ROOT/docker/keeper/gp-keeper
+check "quick start: the agent's key: its place, its user and the ten minutes are the keeper's" bash -c 'grep -qF "\`/data/.gp-key/agent.key\`" "$2" && grep -qF "OLD_DIR, KEY_DIR, KEY = \".gp\", \".gp-key\", \"agent.key\"" "$1" && grep -qF "(\`gp-key\`)" "$2" && grep -qF "reuid=gp-key" "$1" && grep -qF "for the first ten minutes" "$2" && grep -qx "GRACE_SECONDS = 600" "$1"' _ "$KEEPER" "$DOC"
+check "quick start: what the hidden key does not stop is said, and README points there" bash -c 'grep -qF "**The agent can still have things signed.**" "$1" && grep -qF "**Whoever has root reads the key:**" "$1" && grep -qF "**The agent'"'"'s other secrets stay readable for it:**" "$1" && grep -qF "**A key somebody read before stays known.**" "$1" && grep -qF "](docs/quick-start.md#the-agents-key)" "$2"' _ "$DOC" "$README"
+check "quick start: the way back by hand puts the key back first, with a command the image has" bash -c 'grep -qF "docker exec gp-my-agent gp key put-back" "$1" && grep -qF "\"key put-back\"" "$2"' _ "$DOC" "$ROOT/docker/gp/gp"
 check "AGENTS.md links the quick start and README.md" both '](docs/quick-start.md)' '](README.md)' "$AGENTS"
 check "AGENTS.md links the plugin's README and the plugins' README" both "$PLUGIN_README" "$PLUGINS_README" "$AGENTS"
 check "AGENTS.md gives the whole chain, in order" bash -c '

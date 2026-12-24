@@ -710,9 +710,17 @@ A key service keeps the key with another OS user. systemd runs the channel and b
 
 **The probe.** `BUZZ_KEY_SOCKET=<folder> launch.mjs probe channel|buzz-mcp` makes one real connection to that socket, as the pipe would: an MCP `initialize`, then the server's answer. It never sends `notifications/initialized`, the end of the handshake, and the channel connects to the relay only after that, so a probed channel never receives a mention and never moves its cursor. It prints one line, the server's name or why there was no answer, and exits 0 only when the server answered (the channel must also declare `claude/channel`). [`install/keyservice/setup`](../../install/keyservice/setup) runs it as the session's user after every install.
 
-The one-shot send has no socket. Run it on the key service's side, as `serve send`. So the [load proof](../../hooks/README.md#load-proof) hook, which sends from the session, writes its file but posts nothing on a session whose key is in a key service.
+**A key service that signs for our own programs.** With a `sign.sock` in the folder of `buzz_key_socket`, the channel, `send`, `thread` and `status` run on the session's side after all, with no key: each asks the key process at `sign.sock` for a signature ([`src/signer.mjs`](src/signer.mjs)), and only buzz-mcp, which takes nothing but the key itself, is piped. `launch.mjs serve sign` ([`src/sign-server.mjs`](src/sign-server.mjs)) is that key process, one for all connections. It gets the key as every `serve` does and the listening socket as a second descriptor named `gp-sign` (`FileDescriptorName=gp-sign` in a systemd socket unit with `Accept=no`). It answers one line of JSON with one line:
 
-**Serve: the key service's side.** systemd runs `launch.mjs serve channel|buzz-mcp|send …` as the key's user, with the connection on stdin and stdout. In this order, it:
+- `{"op":"pubkey"}`: the public key;
+- `{"op":"sign","event":{…}}`: the event with its id and signature. Whole events only, never a bare hash; only the kinds our own programs sign; and never with a time more than a minute ahead of its clock, so nobody can collect logins for later;
+- `{"op":"encrypt","to":…,"text":…}`: the text encrypted for one reader (NIP-44). It picks the random number itself, since whoever may choose it can decrypt with it.
+
+It never gives out the key or a shared secret, and it does not decrypt. Whoever may open the socket can have things signed. A program asks again for up to 10 seconds while the key process is being started again, then fails: it never looks for a key file instead. In the Docker image [`docker/keeper/gp-keeper`](../../docker/keeper/gp-keeper) starts it, with its sockets in `/run/gp-key`. A key service without a `sign.sock` works as described above, and [`install/keyservice/setup`](../../install/keyservice/setup) makes none.
+
+Without a `sign.sock`, the one-shot send has no socket. Run it on the key service's side, as `serve send`. So the [load proof](../../hooks/README.md#load-proof) hook, which sends from the session, writes its file but posts nothing on a session whose key is in a key service.
+
+**Serve: the key service's side.** systemd runs `launch.mjs serve channel|buzz-mcp|send|git|sign …` as the key's user, with the connection on stdin and stdout. In this order, it:
 
 1. refuses to start if node was given any option but `--disable-sigusr1`, or if `NODE_OPTIONS`, `NODE_PATH`, `NODE_REPL_EXTERNAL_MODULE`, `NODE_COMPILE_CACHE`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `OPENSSL_CONF`, `OPENSSL_MODULES` or `OPENSSL_ENGINES` is set (on Linux it also reads the names it started with in `/proc/self/environ`). Each of these can make node, OpenSSL or the loader run other code in the process before the server, where it would see the key: `OPENSSL_CONF`, for one, can name a provider module that node loads at startup;
 2. refuses to start if `BUZZ_KEY_COMMAND` or `BUZZ_PRIVATE_KEY` is in its environment;

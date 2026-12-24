@@ -96,11 +96,11 @@ export const docker = (socket = SOCKET) => ({
     await call("POST", `/containers/${enc(name)}/start`, { socket }, [204, 304]);
   },
   /** Runs cmd in the container; resolves { code, stdout, stderr }. */
-  async exec(name, cmd, { user } = {}) {
+  async exec(name, cmd, { user, env } = {}) {
     const e = json(
       await call("POST", `/containers/${enc(name)}/exec`, {
         socket,
-        body: { Cmd: cmd, AttachStdout: true, AttachStderr: true, AttachStdin: false, Tty: false, ...(user ? { User: user } : {}) },
+        body: { Cmd: cmd, AttachStdout: true, AttachStderr: true, AttachStdin: false, Tty: false, ...(user ? { User: user } : {}), ...(env ? { Env: env } : {}) },
       }),
     );
     const r = await call("POST", `/exec/${e.Id}/start`, { socket, body: { Detach: false, Tty: false }, timeoutMs: 180000 });

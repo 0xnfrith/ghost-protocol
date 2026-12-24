@@ -27,7 +27,7 @@ import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
 import { adapter, GP_ROOT } from "./paths.mjs";
-import { keyForBuzzTools } from "./signer.mjs";
+import { keyFolder, keyForBuzzTools } from "./signer.mjs";
 
 const USAGE = "usage: gp brand status | name (--organization <name> | --name <repo>) | create --name <repo> --organization <name> | wait --other <machine> | look [<channel>] [--repo <owner/name>] | join <channel> [--repo <owner/name>] | media <raw|edited> <file> [key=value ...] | posted <file> <app> [<link>] | sync | watch";
 const STATUSES = ["none", "waiting", "connecting", "connected"];
@@ -534,11 +534,12 @@ export async function identity() {
   return { ...s, name: readJson(L.config).name || "agent" };
 }
 
-/** Buzz's own tool `name`, as the agent (buzz-mcp over stdio, as the sign-in opens a DM): the text it answers, or an Error with that text when it says it failed. The tool is Block's and takes the key itself. */
+/** Buzz's own tool `name`, as the agent (buzz-mcp over stdio, as the sign-in opens a DM): the text it answers, or an Error with that text when it says it failed. The tool is Block's and takes the key itself: where a key process holds it, the tool runs on that side. */
 export async function buzzCall(id, name, args, { env = process.env, mcp } = {}) {
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
   const [command, ...cargs] = mcp ?? [process.execPath, join(GP_ROOT, "adapters/buzz/src/launch.mjs"), "buzz-mcp"];
+  const folder = keyFolder();
   const transport = new StdioClientTransport({
     command,
     args: cargs,
@@ -547,7 +548,9 @@ export async function buzzCall(id, name, args, { env = process.env, mcp } = {}) 
       PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
       HOME: env.HOME ?? "/tmp",
       ...(env.BUZZ_MCP_CACHE ? { BUZZ_MCP_CACHE: env.BUZZ_MCP_CACHE } : {}),
-      BUZZ_PRIVATE_KEY: await keyForBuzzTools(),
+      ...(folder ? { BUZZ_KEY_SOCKET: folder } : {
+        BUZZ_PRIVATE_KEY: await keyForBuzzTools(),
+      }),
       BUZZ_RELAY_URL: id.relay,
       BUZZ_MCP_ROOT: tmpdir(),
       ...(id.authTag ? { BUZZ_AUTH_TAG: JSON.stringify(id.authTag) } : {}),

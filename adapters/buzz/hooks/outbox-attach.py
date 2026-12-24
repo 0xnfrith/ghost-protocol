@@ -80,6 +80,8 @@ FILES_TOOLS = ("send", "reply_in_subthread")
 RUN_BASE = os.environ.get("GP_OUTBOX_ATTACH_RUN_BASE") or "/run/ghost-protocol-key"
 SRV_BASE = os.environ.get("GP_OUTBOX_ATTACH_SRV_BASE") or "/srv/ghost-protocol"
 KS_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# The key process of a GHOST Protocol container (docker/keeper/gp-keeper): its folders are SRV_BASE/gp-key.
+CONTAINER_KEY = "/run/gp-key"
 
 # outbox-copy's rules (install/keyservice/outbox-copy); the tests check that
 # they are the same.
@@ -279,8 +281,15 @@ def open_source(written, full):
     return fd, st.st_size
 
 
-def final_name(written, full, prefix):
+def plain_name(name):
+    """The name with each letter the copy step does not take as _."""
+    return re.sub(r"[^A-Za-z0-9 ._+=,@()-]", "_", name)[:200].lstrip(" .-") or "file"
+
+
+def final_name(written, full, prefix, plain=False):
     base = os.path.basename(full.rstrip("/")) or "file"
+    if plain:  # in a container any name goes, as it did before the copy step
+        base = plain_name(base)[:200 - len(prefix) - 1]
     name = "%s-%s" % (prefix, base)
     if not NAME_RE.match(name):
         raise Refusal("the name of %s is one the key service's copy step does not take: a name may hold only"
@@ -474,7 +483,7 @@ def wait_for(ks, staged, prefix, seconds):
         time.sleep(POLL_SECONDS)
 
 
-def stage_all(ks, wanted, seconds=None):
+def stage_all(ks, wanted, seconds=None, plain=False):
     """Puts each (written, full) path through the outbox, all with one prefix
     and one wait. Returns (prefix, {written: path in files/}). On a Refusal it has taken
     its files back out of the outbox."""
@@ -486,9 +495,9 @@ def stage_all(ks, wanted, seconds=None):
             sources.append((written, full, fd, size))
         # Every check before anything is written: one refused file sends none.
         for written, full, _fd, _size in sources:
-            name, n = final_name(written, full, prefix), 2
+            name, n = final_name(written, full, prefix, plain), 2
             while name in names:  # two files of one name in one call
-                name, n = final_name(written, full, "%s-%d" % (prefix, n)), n + 1
+                name, n = final_name(written, full, "%s-%d" % (prefix, n), plain), n + 1
             names.append(name)
         room_left(ks, [size for _w, _f, _fd, size in sources])
         sweep(ks)
@@ -541,8 +550,12 @@ def refuse(reason):
 
 
 # --- In a GHOST Protocol container (docker/) ---------------------------------
-# There is no key service there: buzz-mcp runs as the agent's own user, with
-# BUZZ_MCP_ROOT the workspace, /data/work (the plugin's buzz_mcp_root option;
+# With the container's key process (CONTAINER_KEY is there), buzz-mcp runs as
+# the key's user and reads only its files folder. Each file argument passes the
+# checks below, and is then put through the outbox, as on a key service; a path
+# already in the files folder goes as it is.
+# Without it (an image run with a user of its own), buzz-mcp runs as the agent's
+# own user, with BUZZ_MCP_ROOT the workspace, /data/work (the plugin's buzz_mcp_root option;
 # gp-attach reads GP_ATTACH_ROOT, which docker/node-env.sh sets). The agent's
 # key (/data/.gp) and Claude's files (/data/.claude) are outside it. Each file
 # argument is checked here, and the call goes out with real paths only:
@@ -635,7 +648,7 @@ def outbox_copy(root_real, real):
     outbox_sweep(outbox)
     name = os.path.basename(real)
     if not NAME_RE.match(name):
-        name = re.sub(r"[^A-Za-z0-9 ._+=,@()-]", "_", name)[:200].lstrip(" .-") or "file"
+        name = plain_name(name)
     dest = os.path.join(outbox, "%s-%s" % (secrets.token_hex(PREFIX_HEX), name))
     before = os.stat(real)
     src = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
@@ -667,9 +680,25 @@ def outbox_copy(root_real, real):
     return dest
 
 
-def container_paths(root, values, cwd):
+def container_key(socket_folder):
+    """The container's key process, when the socket folder is its; else None."""
+    return key_service(socket_folder) if socket_folder.rstrip("/") == CONTAINER_KEY else None
+
+
+def container_paths(root, values, cwd, ks=None):
     """{written: path to send} for each value; raises Refusal for the first that cannot go."""
     root_real = os.path.realpath(root)
+    if ks:
+        out, wanted = {}, []
+        for v in dict.fromkeys(values):
+            kind, path = plan(ks, v, cwd)
+            if kind == "stage":
+                wanted.append((v, container_plan(root_real, v, cwd)[1]))
+            else:
+                out[v] = v if kind == "keep" else path
+        if wanted:
+            out.update(stage_all(ks, wanted, plain=True)[1])
+        return out
     plans = [(v, container_plan(root_real, v, cwd)) for v in values]
     out = {}
     for v, (kind, real) in plans:
@@ -678,9 +707,9 @@ def container_paths(root, values, cwd):
     return out
 
 
-def container_hook(session, inp, args, cwd, root):
+def container_hook(session, inp, args, cwd, root, ks=None):
     try:
-        moved = container_paths(root, [v for _k, _i, v in args], cwd)
+        moved = container_paths(root, [v for _k, _i, v in args], cwd, ks)
     except Refusal as e:
         log(session, "deny", why="container", files=len(args))
         refuse(str(e))
@@ -722,6 +751,10 @@ def hook():
         args = file_args(m.group(1), inp)
         if not args:
             return 0
+        inner = container_key(option("buzz_key_socket"))
+        if inner and container_root():
+            cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else None
+            return container_hook(session, inp, args, cwd, container_root(), inner)
         ks = key_service(option("buzz_key_socket"))
         if not ks and container_root():
             cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else None
@@ -797,14 +830,15 @@ def attach(argv):
         return 2
     written = argv[0]
     stop_on_signals()
+    inner = container_key(CONTAINER_KEY) if socket is None and container_root() else None
     try:
-        ks = key_service(socket) if socket is not None else found_key_service()
+        ks = key_service(socket) if socket is not None else None if inner else found_key_service()
     except Refusal as e:
         print("gp-attach: " + str(e), file=sys.stderr)
         return 2
     if not ks and socket is None and container_root():
         try:
-            print(container_paths(container_root(), [written], os.getcwd())[written])
+            print(container_paths(container_root(), [written], os.getcwd(), inner)[written])
             return 0
         except Refusal as e:
             print("gp-attach: " + str(e), file=sys.stderr)

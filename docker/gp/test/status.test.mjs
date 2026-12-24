@@ -12,7 +12,7 @@ const { writeJson } = await import("../setup.mjs");
 const { main } = await import("../gp.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
 
-const FIELDS = ["interface", "version", "state", "agent_pubkey", "relay_url", "relay", "claude", "update", "previous_version", "error"];
+const FIELDS = ["interface", "version", "state", "agent_pubkey", "key", "relay_url", "relay", "claude", "update", "previous_version", "error"];
 const put = (p, s) => {
   mkdirSync(join(p, ".."), { recursive: true });
   writeFileSync(p, s);

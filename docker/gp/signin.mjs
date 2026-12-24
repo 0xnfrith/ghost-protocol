@@ -30,7 +30,7 @@ import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
 import { adapter, GP_ROOT } from "./paths.mjs";
-import { agentSigner, hasAgent, keyForBuzzTools } from "./signer.mjs";
+import { agentSigner, hasAgent, keyFolder, keyForBuzzTools } from "./signer.mjs";
 
 export const POLL_MS = 5000;
 /** How long the sign-in program has to show its link. */
@@ -283,12 +283,13 @@ export function markDelivered(file, messages, { State, now = () => Math.floor(Da
 
 /**
  * Opens buzz-mcp's own `dm` tool, as the agent, and returns the channel it names. That tool is Block's and takes the key itself: the
- * signer gives it for this alone, when no `secret` (32 bytes, a test's) is passed.
+ * signer gives it for this alone, when no `secret` (32 bytes, a test's) is passed. Where a key process holds the key, the tool runs on its side.
  */
 export async function openDm({ owner, secret, relay, authTag, mcp, env = process.env }) {
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
   const [command, ...args] = mcp ?? [process.execPath, join(GP_ROOT, "adapters/buzz/src/launch.mjs"), "buzz-mcp"];
+  const folder = secret ? null : keyFolder();
   const transport = new StdioClientTransport({
     command,
     args,
@@ -297,7 +298,9 @@ export async function openDm({ owner, secret, relay, authTag, mcp, env = process
       PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
       HOME: env.HOME ?? "/tmp",
       ...(env.BUZZ_MCP_CACHE ? { BUZZ_MCP_CACHE: env.BUZZ_MCP_CACHE } : {}),
-      BUZZ_PRIVATE_KEY: secret ? Buffer.from(secret).toString("hex") : await keyForBuzzTools(),
+      ...(folder ? { BUZZ_KEY_SOCKET: folder } : {
+        BUZZ_PRIVATE_KEY: secret ? Buffer.from(secret).toString("hex") : await keyForBuzzTools(),
+      }),
       BUZZ_RELAY_URL: relay,
       BUZZ_MCP_ROOT: tmpdir(),
       ...(authTag ? { BUZZ_AUTH_TAG: JSON.stringify(authTag) } : {}),

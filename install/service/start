@@ -159,7 +159,8 @@
 #     buzz-mcp.mjs in the build script's cache (adapters/buzz/scripts/). With
 #     a key service instead (the plugin's buzz_key_socket option names its
 #     socket folder; install/keyservice/setup), which runs its own buzz-mcp:
-#     its two sockets, channel.sock and buzz-mcp.sock, are there, and the
+#     its two sockets, channel.sock (or sign.sock, where it signs for a
+#     channel that runs on this side) and buzz-mcp.sock, are there, and the
 #     plugin's buzz_key_command is empty, since that side holds no key;
 #   - each plugin channel in GP_CHANNELS is allowed in Claude Code's managed
 #     settings (channelsEnabled, and the plugin in allowedChannelPlugins), so
@@ -1240,7 +1241,9 @@ preflight() {
             done
         elif [ -n "$KEY_SOCKET" ]; then
             note "a key service holds the relay key (buzz_key_socket $KEY_SOCKET); it runs its own buzz-mcp"
-            check "the key service's channel socket $KEY_SOCKET/channel.sock" test -S "$KEY_SOCKET/channel.sock"
+            # Where the key service signs for our own programs (sign.sock), the channel runs on this side.
+            if [ -S "$KEY_SOCKET/sign.sock" ]; then echo "  ok       the key service's signer $KEY_SOCKET/sign.sock"
+            else check "the key service's channel socket $KEY_SOCKET/channel.sock" test -S "$KEY_SOCKET/channel.sock"; fi
             check "the key service's buzz-mcp socket $KEY_SOCKET/buzz-mcp.sock" test -S "$KEY_SOCKET/buzz-mcp.sock"
         else
             mcp="$(buzz_mcp_file)"

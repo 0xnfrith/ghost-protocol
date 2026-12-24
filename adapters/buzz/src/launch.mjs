@@ -38,7 +38,11 @@
 //       an MCP initialize, and the server's answer. It prints the server's
 //       name, or why there was no answer, and exits 0 only when it answered.
 //       install/keyservice/setup runs it as the instance's user.
-//   node launch.mjs serve channel|buzz-mcp|send|git …
+//   BUZZ_KEY_SOCKET=<folder with a sign.sock> node launch.mjs channel|send|thread|status …
+//       that key service signs for our own programs too (src/sign-server.mjs):
+//       they run on this side, with no key, and ask it (src/signer.mjs).
+//       buzz-mcp, which takes only the key itself, is piped as above.
+//   node launch.mjs serve channel|buzz-mcp|send|git|sign …
 //       the key service's side, run by systemd as the key's user, one
 //       process per connection. It takes the key from the file descriptor
 //       systemd opened for it (OpenFile=…:buzz-key), sets it from inside
@@ -53,6 +57,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { keyFdProblem, namedFd, PIPE_WAIT_MS, pipe, probe, readFd, untrustedCode, untrustedFolder } from "./keyservice.mjs";
 import { adviceLine, watchSession } from "./session.mjs";
+import { KEY_FOLDER, SIGN_SOCKET } from "./signer.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const say = (message) => process.stderr.write(`buzz-channel launch: ${message}\n`);
@@ -181,17 +186,19 @@ const scripts = {
   thread: () => join(ROOT, "src", "thread.mjs"),
   status: () => join(ROOT, "src", "status-cli.mjs"),
   git: () => join(ROOT, "src", "git-auth.mjs"),
+  sign: () => join(ROOT, "src", "sign-server.mjs"),
 };
+// These run on the key service's side alone (serve).
+const KEY_SIDE_ONLY = new Set(["git", "sign"]);
 // The key service runs only these; the one-shot thread read is the guard's,
 // which never runs with a key service, and the status line is not served
 // there (yet).
-const SERVED = new Set(["channel", "buzz-mcp", "send", "git"]);
+const SERVED = new Set(["channel", "buzz-mcp", "send", "git", "sign"]);
 
 /** Today's way: the key from BUZZ_KEY_COMMAND, handed to the server in its own environment. */
 async function launch(target) {
-  // The git sign-in runs only on the key service's side (serve git).
-  if (!Object.hasOwn(scripts, target) || target === "git") {
-    fail("usage: launch.mjs channel|buzz-mcp|send|thread|status, or launch.mjs serve channel|buzz-mcp|send|git");
+  if (!Object.hasOwn(scripts, target) || KEY_SIDE_ONLY.has(target)) {
+    fail("usage: launch.mjs channel|buzz-mcp|send|thread|status, or launch.mjs serve channel|buzz-mcp|send|git|sign");
   }
 
   ensureDeps();
@@ -209,13 +216,33 @@ async function launch(target) {
   const env = { ...process.env, BUZZ_PRIVATE_KEY: keyHex };
   delete env.BUZZ_KEY_COMMAND;
   keyHex = undefined;
+  run(script, env);
+}
 
+/** The server or the one-shot program, as a child on this process's own stdio; this process ends as it does. */
+function run(script, env) {
   const child = spawn(process.execPath, [script, ...process.argv.slice(3)], { stdio: "inherit", env });
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
     process.on(signal, () => child.kill(signal));
   }
   child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
   child.on("error", () => fail("could not start the server process"));
+}
+
+const HOLDS_NO_KEY =
+  "BUZZ_KEY_SOCKET is set, so this side must hold no key: leave BUZZ_KEY_COMMAND (the plugin's key command) empty and BUZZ_PRIVATE_KEY unset";
+const holdsAKey = () => Boolean(setting("BUZZ_KEY_COMMAND")) || "BUZZ_PRIVATE_KEY" in process.env;
+
+/** Whether the key service at `folder` signs for our own programs, so that they run on this side. KEY_FOLDER always does: without its socket they fail there. */
+const signsForUs = (folder) => folder === KEY_FOLDER || (isAbsolute(folder) && existsSync(join(folder, SIGN_SOCKET)));
+
+/** One of our own programs, with no key: its signer asks the key process at BUZZ_KEY_SOCKET (src/signer.mjs). */
+function launchWithSigner(target, folder) {
+  if (holdsAKey()) fail(HOLDS_NO_KEY);
+  ensureDeps();
+  const env = { ...process.env, BUZZ_KEY_SOCKET: folder };
+  delete env.BUZZ_KEY_COMMAND;
+  run(scripts[target](), env);
 }
 
 /**
@@ -228,11 +255,7 @@ async function pipeTo(target, folder) {
   }
   if (target === "thread") fail("BUZZ_KEY_SOCKET is set, but the one-shot thread read has no socket and no key service side");
   if (target === "status") fail("BUZZ_KEY_SOCKET is set, but the one-shot status read has no socket and no key service side");
-  if (setting("BUZZ_KEY_COMMAND") || "BUZZ_PRIVATE_KEY" in process.env) {
-    fail(
-      "BUZZ_KEY_SOCKET is set, so this side must hold no key: leave BUZZ_KEY_COMMAND (the plugin's key command) empty and BUZZ_PRIVATE_KEY unset",
-    );
-  }
+  if (holdsAKey()) fail(HOLDS_NO_KEY);
   if (!isAbsolute(folder)) fail("BUZZ_KEY_SOCKET must be the absolute path of the key service's socket folder");
   dropEmptyKeyCommand();
   const wait = setting("BUZZ_KEY_SOCKET_WAIT_MS");
@@ -328,6 +351,7 @@ function stdinIsSocket() {
 }
 
 const KEY_FD_NAME = "buzz-key";
+const SIGN_FD_NAME = "gp-sign"; // the listening sign.sock, for serve sign
 const TAG_CREDENTIAL = "buzz-auth-tag";
 // Settings that make node, OpenSSL or the dynamic loader run other code in
 // this process before the server, where it would see the key once it is set
@@ -439,7 +463,7 @@ function mcpRootProblem() {
  * key is never in an environment the kernel shows in /proc/<pid>/environ.
  */
 async function serve(target) {
-  if (!SERVED.has(target)) fail("usage: launch.mjs serve channel|buzz-mcp|send|git");
+  if (!SERVED.has(target)) fail("usage: launch.mjs serve channel|buzz-mcp|send|git|sign");
   // 1. Nothing may run in this process before the server: no node options
   //    (but --disable-sigusr1) and no loader settings.
   if (process.execArgv.some((option) => !ALLOWED_NODE_OPTIONS.has(option))) {
@@ -485,6 +509,8 @@ async function serve(target) {
   if (typeof fd === "string") fail(`serve: ${fd}`);
   const fdProblem = keyFdProblem(fd, trusted);
   if (fdProblem) fail(`serve: ${fdProblem}`);
+  const signFd = target === "sign" ? namedFd(process.env, SIGN_FD_NAME, process.pid) : null;
+  if (typeof signFd === "string") fail(`serve: ${signFd}`);
   const raw = readFd(fd);
   if (typeof raw === "string") fail(`serve: ${raw}`);
   const { ConfigError, parseAuthTag, parseSecretKey, publicKeyOf } = await import("./config.mjs");
@@ -506,7 +532,7 @@ async function serve(target) {
   process.env.BUZZ_PRIVATE_KEY = keyHex;
   keyHex = undefined;
   for (const name of ["LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES"]) delete process.env[name];
-  process.argv = [process.execPath, script, ...process.argv.slice(4)];
+  process.argv = [process.execPath, script, ...(signFd === null ? process.argv.slice(4) : [String(signFd)])];
   // In this process only (never inherited): the channel is in a key service.
   globalThis[Symbol.for("ghost-protocol.buzz.key-service")] = true;
   if (target === "buzz-mcp") {
@@ -548,5 +574,8 @@ const target = process.argv[2];
 const socketFolder = setting("BUZZ_KEY_SOCKET");
 if (target === "serve") await serve(process.argv[3]);
 else if (target === "probe") await probeSocket(process.argv[3], socketFolder);
-else if (socketFolder && Object.hasOwn(scripts, target) && target !== "git") await pipeTo(target, socketFolder);
+else if (socketFolder && Object.hasOwn(scripts, target) && !KEY_SIDE_ONLY.has(target)) {
+  if (target !== "buzz-mcp" && signsForUs(socketFolder)) launchWithSigner(target, socketFolder);
+  else await pipeTo(target, socketFolder);
+}
 else await launch(target);

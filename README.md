@@ -302,6 +302,8 @@ A key service keeps the key with a separate OS user, so the model's processes ca
 | the key's user, `gp-key-<name>` | the channel, buzz-mcp and the [git sign-in](#the-git-sign-in), one process per connection, as systemd units | no; a system user with no home and no shell |
 | the GitHub App key's user, `gp-gh-<name>` | only with the [GitHub App slot](#the-github-app-slot): its review action, one process per connection | no; a system user with no home and no shell, alone in its own group |
 
+**In the Docker image** the same is done without systemd, for every agent: a small root program, [`docker/keeper/gp-keeper`](docker/keeper/gp-keeper), keeps the agent's key where the agent's user cannot read it and runs the key's side as a user of its own, `gp-key`. [The agent's key](docs/quick-start.md#the-agents-key) says what it does not stop: the agent can still have things signed, root reads the key, and the agent's other secrets stay readable for it. The rest of this section is about a machine with systemd.
+
 The adapter's side of this (the pipe and `launch.mjs serve`) is in [`adapters/buzz/README.md`](adapters/buzz/README.md#key-service). The admin sets up the rest with [`install/keyservice/setup`](install/keyservice/setup), from the admin's own clone of GHOST Protocol. It is a dry run by default, which checks everything and prints every file in full; `--apply` makes the changes:
 
 ```sh

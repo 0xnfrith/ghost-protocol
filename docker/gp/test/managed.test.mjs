@@ -64,6 +64,7 @@ const mutants = {
   "a relay that is not a URL": (b) => withOption(b, "buzz_relay_url", "file:///etc/shadow"),
   "another key command": (b) => withOption(b, "buzz_key_command", "cat /etc/shadow"),
   "a key socket": (b) => withOption(b, "buzz_key_socket", "/run/x"),
+  "a key socket beside the key process's": (b) => withOption(b, "buzz_key_socket", "/run/gp-key/x"),
   "another workspace root": (b) => withOption(b, "buzz_mcp_root", "/"),
   "another allowlist file": (b) => withOption(b, "buzz_allowlist_file", "/etc/passwd"),
   "an owner that is not a key": (b) => withOption(b, "buzz_allowed_pubkeys", "owner"),

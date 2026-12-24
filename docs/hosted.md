@@ -18,7 +18,7 @@ docker run -d --name gp-agent -v gp-agent-data:/data \
 
 | Step | What happens |
 | --- | --- |
-| Boot, once | `POST /v1/machine/boot` with the token. The service answers the agent's secret key and config to this one request. The key is written to `/data/.gp/agent.key` (mode 0600) **before** anything else is checked, because a lost answer has no second one. |
+| Boot, once | `POST /v1/machine/boot` with the token. The service answers the agent's secret key and config to this one request. The key is written to `/data/.gp/agent.key` (mode 0600; in the image, root takes it from there at once and hides it from the agent: [The agent's key](quick-start.md#the-agents-key)) **before** anything else is checked, because a lost answer has no second one. |
 | Every start | `GET /v1/machine/config`, a NIP-98 event signed by the agent's own key, then the checks below, then the same setup as any agent. A volume that was booted starts even when the order service does not answer or answers 5xx (`GP_PACK=unchecked`), with what it has; any other failure, a 401 included, stops it, so an ended order stops the agent. |
 | While it runs | The same pull every few minutes, so a new sender or pack arrives without a restart. The entrypoint reports `online` at the agent's start, then after each good pull once the agent runs, `error` after a failed one, and `stopping` when it is stopped (`gp hosted heartbeat`, `POST /v1/machine/status`). It also reports `busy` and `idle` (below). |
 

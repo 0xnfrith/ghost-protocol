@@ -47,12 +47,15 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const HEX64_LIST = /^[0-9a-f]{64}(,[0-9a-f]{64})*$/;
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
 
+/** The key process's folder in a container (the adapter's signer.mjs, KEY_FOLDER; test/keywall.test.mjs holds the two together): root's check loads no code but its own. */
+export const KEY_FOLDER = "/run/gp-key";
+
 /** The plugin's options this file may carry, each with the rule its value must meet. A value the agent's own setup never writes is refused. */
 const OPTION_RULES = {
   buzz_relay_url: (v) => typeof v === "string" && /^(https?|wss?):\/\/[^\s\u0000-\u001f\u007f]{1,2000}$/.test(v),
   buzz_key_command: (v) => v === "" || v === `cat ${L.key}`,
   buzz_watch_pubkey: (v) => typeof v === "string" && HEX64.test(v),
-  buzz_key_socket: (v) => v === "",
+  buzz_key_socket: (v) => v === "" || v === KEY_FOLDER,
   buzz_mcp_root: (v) => v === ROOT,
   buzz_channels: (v) => typeof v === "string" && /^[A-Za-z0-9*,._:-]{1,1024}$/.test(v),
   buzz_dm_messages: (v) => v === "all",

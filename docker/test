@@ -107,7 +107,7 @@ starts_right() {
 
 # Shell scripts first: they need no image.
 if command -v shellcheck >/dev/null 2>&1; then
-    check "shellcheck docker/" shellcheck -x docker/test docker/entrypoint.sh docker/get.sh docker/gp/gp
+    check "shellcheck docker/" shellcheck -x docker/test docker/entrypoint.sh docker/get.sh docker/gp/gp docker/keeper/checks.sh
 else
     echo "note  shellcheck is not installed: the shell scripts were not linted"
 fi
@@ -261,7 +261,7 @@ out="$(docker exec "$c" gp update begin 2>/dev/null)" || true
 check "gp update begin runs start's idle test in the container" grep -Eqx 'GP_UPDATE=(begun|busy)' <<<"$out"
 docker exec -u node "$c" rm -f /data/.gp/update-state.json /data/.gp/update-request.json /data/.gp/update-available.json /data/.gp/updater-seen
 out="$(docker exec "$c" gp status --json)" || true
-check "gp status --json prints one JSON object with the interface's fields" python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if list(d)==["interface","version","state","agent_pubkey","relay_url","relay","claude","update","previous_version","error"] and d["interface"]==1 else 1)' "$out"
+check "gp status --json prints one JSON object with the interface's fields" python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if list(d)==["interface","version","state","agent_pubkey","key","relay_url","relay","claude","update","previous_version","error"] and d["interface"]==1 and d["key"]=="hidden" else 1)' "$out"
 check "gp status: claude active, relay unreachable, no tag yet: needs-auth-tag" python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if (d["claude"],d["relay"],d["state"])==("active","unreachable","needs-auth-tag") else 1)' "$out"
 check "the key is not in the container's logs" sh -c "! docker logs '$c' 2>&1 | grep -q '[0-9a-f]\{64\}'"
 docker rm -f "$c" >/dev/null
@@ -378,6 +378,7 @@ order_says() { rm -f "$fake/order-said"; docker kill -s "$1" "$order" >/dev/null
 starts --network "container:$order" -e GP_BOOT_TOKEN="$(printf 'a1%.0s' $(seq 16))" -e GP_ORDER_URL="$(cat "$fake/origin")" -e CLAUDE_CODE_OAUTH_TOKEN=not-a-real-token
 friend="$(printf 'ab%.0s' $(seq 32))"
 check "a hosted first start launches claude with the senders of its order service" grep -q "$friend" "$fake/senders-at-launch"
+check "a hosted start's key, its order service's one answer, is behind the wall" test "$(docker exec "$again" gp status --json | jq -r .key) $(docker exec "$again" sh -c 'test -e /data/.gp/agent.key || echo gone')" = "hidden gone"
 check "a hosted start says how long its own steps took too" timed "${own[@]}" hosted.boot hosted.pull hosted.apply hosted.pack
 rm -f "$fake/senders-at-launch"
 order_says USR1
@@ -561,7 +562,7 @@ volume_is_there() { [ -n "$1" ] && docker volume inspect "$1" >/dev/null 2>&1; }
 volume_is_gone() { local all; [ -n "$1" ] && all="$(docker volume ls -q)" && ! grep -qxF -- "$1" <<<"$all"; }
 # leave_note <container>, kept_files <container>: a note in its data volume, and the sums of that note and of the agent's key.
 leave_note() { docker exec -u node "$1" sh -c 'echo "a made-up note" >/data/work/note'; }
-kept_files() { docker exec "$1" sha256sum /data/.gp/agent.key /data/work/note; }
+kept_files() { docker exec "$1" sha256sum /data/.gp-key/agent.key /data/work/note; }
 
 # The install with no terminal: get.sh, with the image already here.
 name="Get Test $run_id"
@@ -815,7 +816,7 @@ swapped=0
 for _ in $(seq 1 90); do [ "$(docker inspect -f '{{.Config.Image}}' "$n" 2>/dev/null)" = "$repo:1.1.0" ] && swapped=1 && break; sleep 1; done
 check "an agent whose /data is a nameless volume: an update replaces its container" test "$swapped" = 1
 check "and does not delete that volume" volume_is_there "$nameless"
-check "which still holds the agent's key and its note, unchanged" test "$(docker run --rm -v "$nameless:/data" --entrypoint sha256sum "$IMAGE" /data/.gp/agent.key /data/work/note)" = "$kept"
+check "which still holds the agent's key and its note, unchanged" test "$(docker run --rm -v "$nameless:/data" --entrypoint sha256sum "$IMAGE" /data/.gp-key/agent.key /data/work/note)" = "$kept"
 docker rm -fv "$n.updater" >/dev/null
 
 # A hosted container (docker/gp/hosted.mjs) whose order service does not answer: the entrypoint says why and goes to error, with no agent key made. It sleeps before it
@@ -826,7 +827,7 @@ containers+=("$h")
 docker run -d --name "$h" -v "$v:/data" -e GP_BOOT_TOKEN="$(printf '%032d' 0 | tr 0 a)" -e GP_ORDER_URL=http://127.0.0.1:9 "$IMAGE" >/dev/null
 for _ in $(seq 1 30); do docker exec "$h" grep -q '^error ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
 check "a hosted container whose order service does not answer ends in error and says why" grep -q "hosted: order-unreachable" <<<"$(docker logs "$h" 2>&1)"
-check "and made no agent key" docker exec "$h" test ! -e /data/.gp/agent.key
+check "and made no agent key" docker exec "$h" test ! -e /data/.gp/agent.key -a ! -e /data/.gp-key/agent.key
 # The same with the two values in a boot file (GP_BOOT_FILE) instead of the environment: a file that is not there yet is waited for, and the container's environment never holds the
 # token. A file whose order service does not answer is kept, so a start that came before the network can ask again.
 volume hostedfile
@@ -889,14 +890,23 @@ check "folders: nothing beside the folder is there" docker exec "$fc" sh -c "! l
 check "folders: node cannot make a folder beside it" docker exec -u node "$fc" sh -c "! mkdir '/host$home/.ssh' 2>/dev/null"
 # attach <tool input JSON>: the outbox attach hook in the container, as Claude Code runs it, as node.
 attach() { docker exec -i -u node -e CLAUDE_PLUGIN_OPTION_BUZZ_MCP_ROOT=/data/work "$fc" /opt/ghost-protocol/adapters/buzz/hooks/outbox-attach <<<"{\"session_id\":\"t\",\"cwd\":\"/data/work/agent\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__plugin_ghost-protocol_buzz__send\",\"tool_input\":$1}"; }
-docker exec -u node "$fc" sh -c 'mkdir -p /data/work/media && ln -sf /data/.gp/agent.key /data/work/media/k && ln -f /data/.gp/agent.key /data/work/media/h && ln -sf /data/.claude/settings.json /data/work/media/c'
+docker exec -u node "$fc" sh -c 'mkdir -p /data/work/media && ln -sf /data/.gp-key/agent.key /data/work/media/k && ln -f /data/.gp/config.json /data/work/media/h && ln -sf /data/.claude/settings.json /data/work/media/c'
 check "attach: a file in the shared folder is copied into the media outbox" grep -q '"files": \["/data/work/media/outbox/[0-9a-f]\{8\}-plan.txt"\]' <<<"$(attach "{\"text\":\"x\",\"files\":[\"/host$docs/plan.txt\"]}")"
 check "attach: a link in the workspace to the agent's key is refused" grep -q '"permissionDecision": "deny"' <<<"$(attach '{"text":"x","path":"/data/work/media/k"}')"
-check "attach: a hard link to the key is refused" grep -q 'hard link' <<<"$(attach '{"text":"x","path":"/data/work/media/h"}')"
+check "attach: a hard link to a file of GHOST Protocol's is refused" grep -q 'hard link' <<<"$(attach '{"text":"x","path":"/data/work/media/h"}')"
 check "attach: a link to Claude's settings is refused" grep -q '"permissionDecision": "deny"' <<<"$(attach '{"text":"x","path":"/data/work/media/c"}')"
-check "attach: the key itself is refused" grep -q '"permissionDecision": "deny"' <<<"$(attach '{"text":"x","path":"/data/.gp/agent.key"}')"
+check "attach: the key itself is refused" grep -q '"permissionDecision": "deny"' <<<"$(attach '{"text":"x","path":"/data/.gp-key/agent.key"}')"
+# With the key process's folder, as the plugin's option has it: the same rules, and the file goes to where the tools on the key's side read it.
+check "attach: the plugin's option names the key process's folder, and no key command" docker exec "$fc" jq -e '.pluginConfigs["ghost-protocol@ghost-protocol"].options | .buzz_key_socket == "/run/gp-key" and .buzz_key_command == ""' /data/.claude/settings.json
+attach_key() { docker exec -i -u node -e CLAUDE_PLUGIN_OPTION_BUZZ_MCP_ROOT=/data/work -e CLAUDE_PLUGIN_OPTION_BUZZ_KEY_SOCKET=/run/gp-key "$fc" /opt/ghost-protocol/adapters/buzz/hooks/outbox-attach <<<"{\"session_id\":\"t\",\"cwd\":\"/data/work/agent\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__plugin_ghost-protocol_buzz__send\",\"tool_input\":$1}"; }
+check "attach: with the key process, a shared folder's file goes to its files folder" grep -q '"files": \["/srv/ghost-protocol/gp-key/files/[0-9a-f]\{8\}-plan.txt"\]' <<<"$(attach_key "{\"text\":\"x\",\"files\":[\"/host$docs/plan.txt\"]}")"
+check "attach: and what is refused without it is refused with it" test "$(for p in /data/work/media/k /data/work/media/h /data/work/media/c /data/.gp-key/agent.key /data/.gp/config.json /etc/passwd; do attach_key "{\"text\":\"x\",\"path\":\"$p\"}"; done | grep -c '"permissionDecision": "deny"')" = 6
 check "attach: buzz-mcp's root is the workspace" docker exec "$fc" jq -e '.pluginConfigs["ghost-protocol@ghost-protocol"].options.buzz_mcp_root == "/data/work"' /data/.claude/settings.json
 check "the profile tool is among claude's MCP servers" docker exec "$fc" jq -e '.mcpServers["gp-profile"].args == ["profile", "mcp"]' /data/.claude.json
+
+# The key's wall: another user holds the agent's key and signs with it (docker/keeper/).
+# shellcheck source=docker/keeper/checks.sh
+. docker/keeper/checks.sh
 
 if command -v pwsh >/dev/null 2>&1; then
     # shellcheck disable=SC2016 # PowerShell's own variables

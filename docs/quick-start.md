@@ -180,10 +180,30 @@ A new release starts as a pre-release, and stays one until the release check has
 
 `gp status` says in `GP_UPDATE_AVAILABLE` whether a new version is known.
 
+## The agent's key
+
+The agent's key is its identity. The agent itself cannot read it: another user in its container (`gp-key`) holds it and signs for it, and only root opens its file, `/data/.gp-key/agent.key`. `gp status` tries it each time: `GP_KEY=hidden` when the agent's user was refused, `readable` when not.
+
+After an update from a version that had no such user, it says `readable` for the first ten minutes: the old file stays that long, so that the old version can start again if the new one fails its check. It also stays `readable` when you run the image with a `--user` of your own, and it may when `/data` is a folder of your computer's own disk instead of a Docker volume, since such a disk may not keep who owns a file.
+
+What this does not stop:
+
+- **The agent can still have things signed.** It writes as itself, logs in, and reads what it may read. It can no longer give its key away, but a message it has signed can be posted later, from somewhere else.
+- **Whoever has root reads the key:** you, since you run Docker, and whoever runs the machine. For an agent that an order service made, that service has its own copy.
+- **The agent's other secrets stay readable for it:** its Claude sign-in and its git tokens.
+- **A key somebody read before stays known.** An update gives no agent a new key.
+- **The agent can move the key's folder away,** because `/data` is its own. Then it has no key at the next start, or one it made up itself, and is no longer your agent; it still cannot read the real one.
+
 ## The way back
 
 - **With the helper:** `docker exec gp-my-agent gp update rollback`. It goes back to the version that ran before, and `gp status` shows it.
-- **By hand:** the same three commands as the manual update, with the old version's image.
+- **By hand:** the same three commands as the manual update, with the old version's image. If that version is from before the agent's key was hidden from it ([The agent's key](#the-agents-key)), run this first, while the agent still runs, so that the old version finds the key:
+
+  ```sh
+  docker exec gp-my-agent gp key put-back
+  ```
+
+The key is then where the agent can read it, until you update again. With the helper, going back does this for you, but only when you ask for it, and only to the version that ran before: the agent's own `gp update rollback` to such a version is refused.
 
 Nothing in the data volume is removed by either.
 

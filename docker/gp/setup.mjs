@@ -22,7 +22,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
-import { hasAgent, keepKeyFromEnv } from "./signer.mjs";
+import { hasAgent, keepKeyFromEnv, keyFolder } from "./signer.mjs";
 import { stepTimes } from "./steps.mjs";
 import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -91,9 +91,10 @@ export function pluginOptions(cfg) {
     buzz_relay_url: cfg.relay_url,
     // A bridged agent has no key here: the adapter's launcher runs the bridge forms of the channel and the Buzz tools,
     // which reach Desktop through GP_BRIDGE_SOCKET (the entrypoint sets it), and the channel watches the agent's key.
-    buzz_key_command: bridged(cfg) ? "" : `cat ${L.key}`,
+    // Where a key process holds the key (the image's own start, docker/keeper), nothing on this side reads it: the servers get its folder.
+    buzz_key_command: bridged(cfg) || keyFolder() ? "" : `cat ${L.key}`,
     ...(bridged(cfg) ? { buzz_watch_pubkey: cfg.agent } : {}),
-    buzz_key_socket: "",
+    buzz_key_socket: bridged(cfg) ? "" : (keyFolder() ?? ""),
     // buzz-mcp sends files from the workspace, not only the home (the outbox attach hook checks each one).
     buzz_mcp_root: ROOT,
     buzz_channels: cfg.channels || "*",
