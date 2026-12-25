@@ -16,11 +16,11 @@
 // is not under way gets none. Claude Code runs no hook for a turn that was interrupted, so the stop itself writes the turn marker idle, as hooks/turn-state does at a normal end; Buzz's dots end with it. A message
 // that came after the /stop and before the Escape may have gone into the turn that was ended: the agent is typed one line with its id (after()). The jobs get SIGTERM, and SIGKILL three seconds later when they are still there. The words are read only from the owner and the allowlist, as the channel reads them, and only in events whose signature checks. The channel does not matter: a stop in any channel the agent reads counts, and the reaction goes into that channel (an extra stop costs a restart; a stop that is missed is what this exists to prevent).
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { verifyEvent } from "nostr-tools/pure";
 import { GpError } from "./out.mjs";
 import { L, NAME } from "./layout.mjs";
-import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
+import { readJson, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
 import { busyReasons, workPids } from "./pulse.mjs";
 import { readAllowlist } from "./allow.mjs";
@@ -89,27 +89,54 @@ export async function endJobs(pids, { kill = process.kill.bind(process), sleep =
   return sent.length;
 }
 
-/** The turn marker of an interrupted turn, from `busy <prompt id>` to `idle <prompt id>`. `was` is what it held before the Escape: a turn that began since keeps its own. */
-function markIdle(was) {
-  const marker = `${L.startState}/turn`;
+/** Writes the turn marker as hooks/turn-state does, in one step. Whoever has the container may run the stop, so the agent must be able to read it. */
+function writeMarker(line) {
+  const file = `${L.startState}/turn`;
+  const tmp = `${L.startState}/.turn.stop.${process.pid}`;
   try {
-    if (/^busy\b/.test(was) && readFileSync(marker, "utf8") === was) writeFileAtomic(marker, was.replace(/^busy/, "idle"), 0o600);
+    writeFileSync(tmp, `${line}\n`, { mode: 0o644 });
+    renameSync(tmp, file);
   } catch {
-    // no marker: nothing says busy
+    rmSync(tmp, { force: true }); // the marker stays as it was, and the stop goes on
   }
+}
+
+const readMarker = () => {
+  try {
+    return readFileSync(`${L.startState}/turn`, "utf8").split("\n")[0];
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * Ends the turn under way, and marks it over: Claude Code runs no Stop hook for a turn a person interrupted, and a marker left on busy would make the next start (install/service/start, cut_prompt)
+ * tell the agent to go on with the work its owner stopped. The marker is written before the Escape, so that it can never overwrite that of the next turn, which may begin at once (the message that
+ * holds the words); it is put back when no Escape could be sent, beside a note that the turn is not to be given again.
+ */
+function stopTurn(interrupt) {
+  const busy = readMarker();
+  const idle = busy.replace(/^busy\b/, "idle");
+  writeMarker(idle);
+  if (interrupt()) {
+    rmSync(`${L.startState}/cut-turn`, { force: true }); // the turn that was given again is over too
+    return true;
+  }
+  // The turn may still run, or claude is not up. Either way its owner stopped it, so the next start does not give it again: start's own note says so.
+  try {
+    writeFileSync(`${L.startState}/cut-turn`, "stopped\n", { mode: 0o644 });
+    if (readMarker() === idle) writeMarker(busy);
+  } catch {
+    // With no note the marker stays idle, which says the same to the next start.
+  }
+  return false;
 }
 
 /** The stop itself. Returns what it ended: { turn, jobs }. */
 export async function stopNow({ env = process.env, proc, interrupt = interruptClaude, end = endJobs } = {}) {
   const reasons = busyReasons({ env, proc });
-  let was = "";
-  try {
-    was = readFileSync(`${L.startState}/turn`, "utf8");
-  } catch {
-    // none
-  }
-  const turn = reasons.includes("turn") && interrupt();
-  if (turn) markIdle(was);
+  const turn = reasons.includes("turn") && stopTurn(interrupt);
+  rmSync(`${L.startState}/limit-wait`, { force: true }); // nor does a restart go on with what waits for a usage limit
   const jobs = await end(workPids(env, proc));
   return { turn: Boolean(turn), jobs };
 }

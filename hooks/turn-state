@@ -29,6 +29,11 @@
 # <state>/transcript, when that changed: the Buzz channel reads there when a
 # turn is really over, and which messages it took (adapters/buzz/src/turns.mjs).
 #
+# When it writes idle it also removes <state>/cut-turn, start's note that a
+# turn which a stop had cut off was given to this claude again: a turn has
+# ended since, so the next one that is cut off is another one. At a Stop it
+# removes <state>/limit-wait too (hooks/turn-failed).
+#
 # Each file is replaced in one step. It prints nothing (a UserPromptSubmit
 # hook's output would join the prompt), and always exits 0. Needs jq; without
 # it, it does nothing, and --fresh goes by the transcript alone.
@@ -55,6 +60,9 @@ state="${XDG_STATE_HOME:-$HOME/.local/state}/ghost-protocol/$name"
 own_claude "$state" || exit 0
 marker="$state/turn"
 
+# A turn ended well: no usage limit is waited for any more (hooks/turn-failed).
+[ "$event" != Stop ] || rm -f "$state/limit-wait"
+
 case "$event" in
   UserPromptSubmit) line="busy $prompt" ;;
   Stop | StopFailure)
@@ -75,4 +83,5 @@ case "$event:$transcript" in
     [ "$(head -n 1 "$state/transcript" 2>/dev/null)" = "$transcript" ] || put "$state/transcript" "$transcript" ;;
 esac
 put "$marker" "$line"
+case "$line" in idle*) rm -f "$state/cut-turn" ;; esac
 exit 0

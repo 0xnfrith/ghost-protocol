@@ -40,7 +40,7 @@ test("delivered ids survive a restart; the file holds ids, times and refused aut
   assert.ok(again.has("a".padEnd(64, "0")) && again.has("b".padEnd(64, "0")));
   const text = readFileSync(f, "utf8");
   assert.ok(!text.includes("secret words"));
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ["agentTimes", "cursor", "refused", "seen", "threads", "version"]);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ["agentTimes", "cursor", "refused", "seen", "threads", "version", "wholeFrom"]);
   assert.equal(statSync(f).mode & 0o777, 0o600);
   assert.equal(statSync(join(f, "..")).mode & 0o777, 0o700);
 });
@@ -53,8 +53,64 @@ test("ids far older than the overlap window are pruned", () => {
   assert.ok(s.has("new".padEnd(64, "0")));
 });
 
+test("no id is forgotten that a catch-up of this process asked for, however often it asked again since", () => {
+  const s = new State(file(), { slack: 100, now: () => 10_000 }).load();
+  s.cursor = { id: null, created_at: 1000 };
+  s.wholeFrom = 0; // an agent that has run for long
+  assert.equal(s.since(86_400), 1000);
+  s.record(ev("a", 2000));
+  s.record(ev("b", 5000));
+  assert.equal(s.since(86_400), 4900, "a second connection asks from further on, while the first one's messages still wait");
+  s.record(ev("c", 9000));
+  for (const id of ["a", "b", "c"]) assert.ok(s.has(id.padEnd(64, "0")), id);
+});
+
+test("at most 5000 delivered ids are kept, and the next catch-up asks for none that was forgotten", () => {
+  const s = new State(file(), { slack: 900, now: () => 20_000 }).load();
+  s.save = () => {}; // thousands of records
+  s.cursor = { id: null, created_at: 10_000 };
+  s.wholeFrom = 0;
+  s.since(86_400);
+  for (let i = 0; i < 5010; i++) s.record({ id: hex(i), created_at: 10_000 + Math.floor(i / 10) });
+  assert.equal(s.seen.size, 5000);
+  assert.ok(!s.has(hex(9)) && s.has(hex(10)));
+  assert.equal(s.since(86_400), 10_001, "not 15 minutes back, where the forgotten ones are");
+});
+
+test("a file from before the longer overlap goes on with its own, which grows to the longer one as the cursor moves", () => {
+  const f = file();
+  mkdirSync(join(f, ".."), { recursive: true });
+  const known = ev("known", 10_000).id;
+  writeFileSync(f, JSON.stringify({ version: 1, cursor: { id: known, created_at: 10_000 }, seen: [[known, 10_000]] }));
+  let now = 10_050;
+  const open = () => new State(f, { slack: 900, now: () => now }).load();
+  let s = open();
+  assert.equal(s.since(86_400), 9_880, "the old overlap: older ids were forgotten");
+  now = 10_400;
+  s.record(ev("b", 10_400));
+  s = open(); // the point is kept in the file
+  assert.equal(s.since(86_400), 9_880);
+  now = 11_000;
+  s.record(ev("c", 11_000));
+  assert.equal(open().since(86_400), 10_100, "the whole 15 minutes");
+});
+
 const hex = (n) => n.toString(16).padStart(64, "0");
 const refusedEv = (n, pubkey, created_at) => ({ id: hex(0xf00000 + n), created_at, pubkey, content: "secret words" });
+
+test("after a first start nothing from well before it is asked for, also once the first message came: an agent whose folder was lost may have answered it", () => {
+  const f = file();
+  let now = 100_000;
+  const open = () => new State(f, { now: () => now }).load();
+  const s = open();
+  now += 60;
+  s.record({ id: "a".repeat(64), created_at: now });
+  assert.equal(s.since(86_400), 100_000 - 120);
+  assert.equal(open().since(86_400), 100_000 - 120, "nor after a restart");
+  now += 3600;
+  s.record({ id: "b".repeat(64), created_at: now });
+  assert.equal(s.since(86_400), now - 900, "the overlap is whole once the agent has run for a while");
+});
 
 test("a refused id never moves the cursor nor pushes a delivered id out; refused ids are bounded, per author too", () => {
   const s = new State(file(), { slack: 120, now: () => 10_000 }).load();

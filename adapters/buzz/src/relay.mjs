@@ -45,7 +45,7 @@ import { describeRefusal, isRefusal, needsNostrHttpAuth, RelaySocket } from "./s
 import { channelInfo, directPartners, KIND_GROUP_MEMBERS, KIND_GROUP_METADATA, memberships, roomsFor } from "./rooms.mjs";
 import { npubEncode } from "nostr-tools/nip19";
 import { attachmentsOf, contentMentions, KIND_PROFILE, mentionsOf, OVERLAY_KINDS, overlaysFor, profileNames } from "./extras.mjs";
-import { fetchMedia, MediaError } from "./media.mjs";
+import { fetchMedia, MEDIA_TIMEOUT_MS, MediaError } from "./media.mjs";
 import { OWNER_AGENTS_MAX, OWNER_AGENTS_WINDOW_S, OwnerAgents } from "./owner-agents.mjs";
 
 export const KIND_MESSAGE = 9;
@@ -581,6 +581,7 @@ export class RelayListener {
    * @param {() => void} [o.onLive] called when a connection has logged in and subscribed
    * @param {() => void} [o.onLost] called when a connection is given up (lost or stopped)
    * @param {{dir: string, maxBytes: number}|null} [o.media] where a delivered message's files are fetched to; none when absent
+   * @param {(place: {channel: string, event: string, root?: string}) => (() => void)} [o.onFetching] called before a message's files are fetched, with where the message is; what it returns is called when they are fetched or given up
    * @param {"mentions"|"all"|"off"} [o.canvasChanges] which canvas changes are delivered ("mentions" when absent)
    * @param {"mentions"|"all"|"off"} [o.noteChanges] which note changes are delivered ("mentions" when absent)
    */
@@ -603,6 +604,7 @@ export class RelayListener {
     this.watchNpub = npubEncode(o.watchPubkey);
     this.ownPubkey = o.ownPubkey;
     this.media = o.media ?? null;
+    this.onFetching = o.onFetching ?? (() => () => {});
     this.canvasChanges = o.canvasChanges ?? "mentions";
     this.noteChanges = o.noteChanges ?? "mentions";
     this.names = new Map(); // pubkey -> { name, at }: display names read lately
@@ -1255,29 +1257,40 @@ export class RelayListener {
       overlay = overlaysFor([event], overlays, { channel }).get(event.id);
     }
     const { name: channelName, solo } = await this.channelDetails(channel);
-    return { context, overlay, names, channelName, solo, files: await this.filesOf(event) };
+    // A message its author deleted is not delivered: nobody waits for its files, and no dots show for it.
+    const files = overlay?.deleted ? { files: [], more: 0 } : await this.filesOf(event, channel);
+    return { context, overlay, names, channelName, solo, files };
   }
 
   /**
    * The files of a delivered message (src/extras.mjs, attachmentsOf), each
    * with the local `path` it was fetched to, or a `note` that says why it
    * was not (no media folder, too large, not the community's own...).
+   *
+   * They are fetched one after another, so that on a slow line the first ones
+   * come whole, and have MEDIA_TIMEOUT_MS together: the queue holds every
+   * other message, of every room, until they are done. The cursor has not
+   * moved yet, so a stop meanwhile loses nothing: the next start delivers the
+   * message. onFetching is told before the first and after the last, whatever
+   * becomes of the message then.
    */
-  async filesOf(event) {
+  async filesOf(event, channel) {
     const { files, more } = attachmentsOf(event);
+    if (!this.media || files.length === 0) {
+      return { files: files.map((file) => ({ ...file, note: "not fetched: the channel has no media folder; fetch it with media_get" })), more };
+    }
     const out = [];
+    const signal = AbortSignal.timeout(MEDIA_TIMEOUT_MS);
+    const fetched = this.onFetching({ channel, event: event.id, root: threadOf(event) });
     for (const file of files) {
-      if (!this.media) {
-        out.push({ ...file, note: "not fetched: the channel has no media folder; fetch it with media_get" });
-        continue;
-      }
       try {
-        const got = await fetchMedia(file, { relayHttpUrl: this.httpUrl, signer: this.signer, authTag: this.authTag, dir: this.media.dir, maxBytes: this.media.maxBytes, fetchImpl: this.fetch });
+        const got = await fetchMedia(file, { relayHttpUrl: this.httpUrl, signer: this.signer, authTag: this.authTag, dir: this.media.dir, maxBytes: this.media.maxBytes, signal, fetchImpl: this.fetch });
         out.push({ ...file, path: got.path, size: got.size, type: got.type || file.type });
       } catch (err) {
         out.push({ ...file, note: err instanceof MediaError ? err.message : "could not be fetched" });
       }
     }
+    fetched();
     return { files: out, more };
   }
 

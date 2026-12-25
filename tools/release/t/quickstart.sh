@@ -19,6 +19,7 @@ check() {
 for h in "What you need" "Install, the Buzz way" "Install, the terminal way" "The relay setting: owner attestations on" "Docker Desktop on a laptop" "The model and the workspace" "Update" "The way back" "Stop, restart, remove"; do
   check "has the section: $h" grep -qx "## $h" "$DOC"
 done
+check "says the agent does not read forum channels yet, and the channel asks the relay for no forum post" bash -c 'grep -qF "It does not read forum channels yet." "$1" && grep -qF "KIND_MESSAGE = 9;" "$2" && ! grep -qE "4500[13]" "$2"' _ "$DOC" "$ROOT/adapters/buzz/src/relay.mjs"
 check "has no work-in-progress label" bash -c "! grep -qi 'work in progress' '$DOC'"
 
 # The Buzz way is enough for someone who has only the Buzz app: where the plugin is, the form as the plugin draws it, the agent's

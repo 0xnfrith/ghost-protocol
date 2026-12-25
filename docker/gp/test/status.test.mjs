@@ -7,7 +7,7 @@ import { join } from "node:path";
 const data = mkdtempSync(join(tmpdir(), "gp-status-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { collect, relayFromLog } = await import("../status.mjs");
+const { CHANNEL_ENDED, channelsEnded, collect, relayFromLog } = await import("../status.mjs");
 const { writeJson } = await import("../setup.mjs");
 const { main } = await import("../gp.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
@@ -31,6 +31,38 @@ test("the channel's log decides the relay, since the last start only", () => {
   assert.equal(relayFromLog(log, "2026-01-01T00:00:10Z"), null);
   assert.equal(relayFromLog(log.split("\n").slice(0, 2).join("\n"), "2026-01-01T00:00:02Z"), "connected");
   assert.equal(relayFromLog("2026-01-01T00:00:03.000Z buzz-channel: could not open a connection to the relay"), "unreachable");
+});
+
+test("a lost connection is unreachable until the channel is in again, and a refusal stays the reason", () => {
+  const line = (s, words) => `2026-01-01T00:00:0${s}.000Z buzz-channel: ${words}`;
+  const lost = [line(1, "caught up: 0 stored message(s) in the window"), line(2, "connection closed (code 1006)"), line(2, "reconnecting in 1000 ms (attempt 1)")];
+  assert.equal(relayFromLog(lost.join("\n")), "unreachable");
+  assert.equal(relayFromLog([...lost, line(3, "relay accepted AUTH")].join("\n")), "connected");
+  assert.equal(relayFromLog([line(1, "relay refused AUTH: restricted"), line(2, "reconnecting in 1000 ms (attempt 1)")].join("\n")), "refused-not-member");
+});
+
+test("the channels have ended when none of those started since the last start is there", () => {
+  const proc = join(data, "proc");
+  const program = (pid, ...words) => put(join(proc, String(pid), "cmdline"), words.map((w) => `${w}\0`).join(""));
+  program(10, "node", "/opt/adapters/buzz/src/channel.mjs");
+  program(11, "sleep", "600");
+  program(12); // ended and not collected yet
+  const since = "2026-01-01T00:00:05Z";
+  const started = (s, pid) => `2026-01-01T00:00:${s}.000Z buzz-channel: started (pid ${pid}); watching 1 channel(s)`;
+  const ended = (lines, o = {}) => channelsEnded(lines.join("\n"), since, { proc, ...o });
+  assert.equal(ended([started("06", 10)]), false, "it is there");
+  assert.equal(ended([started("06", 99)]), true, "it is gone");
+  assert.equal(ended([started("06", 11)]), true, "another program has its pid now");
+  assert.equal(ended([started("06", 12)]), true, "it ended and was not collected yet");
+  assert.equal(ended([started("06", 10), started("30", 99)]), false, "a second claude's channel came and went, and the agent's own is there");
+  assert.equal(ended([started("06", 98), started("30", 99)]), true, "both are gone");
+  assert.equal(ended([started("02", 99)]), false, "a channel from before the last start says nothing");
+  assert.equal(ended(["2026-01-01T00:00:06.000Z buzz-channel: relay accepted AUTH"]), false, "a log with no pid says nothing");
+  assert.equal(ended([]), false);
+  assert.equal(ended([started("30", 99)], { rotated: true }), false, "a rotated log that no longer reaches back to the start may have lost the agent's own channel");
+  assert.equal(ended([started("02", 97), started("06", 99)], { rotated: true }), true, "a rotated log that does reach back");
+  assert.equal(ended([started("06", 99)], { proc: join(data, "no-proc") }), false, "without /proc nothing is known");
+  rmSync(proc, { recursive: true });
 });
 
 test("not set up: state error, with every field", async () => {
@@ -81,6 +113,21 @@ test("the states, from the volume", async () => {
   assert.equal(s.state, "running");
   assert.equal(s.error, null);
   assert.deepEqual(s.update, { available: false, version: null });
+
+  // The channel has ended: the log's last word no longer counts, and the owner is told what to do.
+  const proc = join(data, "proc");
+  mkdirSync(proc);
+  const deaf = () => collect({ probe: async () => "connected", claude: () => true, proc });
+  put(L.channelLog, "2026-01-01T00:00:04.000Z buzz-channel: started (pid 99); watching 1 channel(s)\n2026-01-01T00:00:05.000Z buzz-channel: relay accepted AUTH\n");
+  s = await deaf();
+  assert.deepEqual([s.state, s.relay, s.error], ["connecting", "unreachable", { code: "channel-ended", message: CHANNEL_ENDED }]);
+  assert.match(s.error.message, /restart the agent/);
+  writeJson(L.updateState, { state: "updating", action: "update", from: "0.0.0", to: "9.9.9", at: new Date().toISOString() });
+  s = await deaf();
+  assert.deepEqual([s.state, s.error], ["updating", null], "an update stops the old agent on purpose");
+  rmSync(L.updateState);
+  rmSync(proc, { recursive: true });
+  put(L.channelLog, "2026-01-01T00:00:05.000Z buzz-channel: relay accepted AUTH\n");
 
   writeJson(L.updateAvailable, { version: "9.9.9" });
   put(L.previousVersion, "0.0.1\n");

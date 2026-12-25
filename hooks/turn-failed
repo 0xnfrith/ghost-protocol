@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# turn-failed: a Claude Code StopFailure hook. Claude Code runs it instead of
+# the Stop hooks when an API error (a usage limit, a sign-in, an overloaded
+# service) ended the turn, so the reply guard never sees such a turn, and the
+# channel does not hand a message in twice. Whoever wrote would hear nothing,
+# then or later. This hook answers them in their thread: why there is no
+# answer, and whether the agent goes on by itself or they should write again.
+#
+# Whom it tells: the senders of the messages the failed turn took that have no
+# answer yet, as the reply guard reads both (adapters/buzz/hooks/reply-guard).
+# A message of an earlier turn is not told again, but for one that was
+# promised to go on after a five-hour limit, when that then fails for good,
+# and one whose word could not be sent. A "seen" reaction (eyes) is no answer.
+# At most once an hour per sender and thread, so that nobody who writes for
+# the first time, and no other thread, is left without a word. A sender told
+# that the agent goes on by itself is told when that is no longer true.
+#
+# What it says: fixed words for each kind of error, and a limit's reset time
+# when Claude Code gave one in the form this knows. Never the error's own text.
+#
+# Which sessions: only the instance's own conversation, by the guards of
+# hooks/turn-state: GP_INSTANCE_NAME is set, the hook was run by that claude
+# itself (hooks/lib/own-claude.sh), not a subagent, and the session id is the
+# one in start's file.
+#
+# The menu: at a usage limit Claude Code can open a menu of its own (when the
+# first prompt of a start meets the limit, or the reset is over a day away),
+# and until it is closed neither the wait for the reset nor a later message
+# goes on. An unattended agent has nobody to close it. So for 30 seconds after
+# a limit a helper of this hook looks at claude's pane, and closes that menu,
+# and nothing else, with one Escape. The wait for the reset stays.
+#
+# It sends with the adapter's one-shot send (launch.mjs send), with the
+# plugin's key command, or through a key service that signs for the agent's
+# own programs. Where neither is there (a key service without that socket, a
+# bridged agent), nothing can be sent, and the log says so. Bounded: 25
+# seconds for all sends, side by side; hooks.json gives the hook 40.
+#
+# State: <state>/turn-failed.json, who was told when (ids only), and
+# <state>/limit-wait while someone was told that the agent goes on by itself:
+# a restart ends that wait, and start then has claude go on. Log: one line
+# per decision, ids only, at <plugin data>/hooks/turn-failed.log. It prints
+# nothing and always exits 0. Logic: turn-failed.py next to this file, Python
+# 3.9 or later; without python3 it does nothing.
+# Test: adapters/buzz/test/turn-failed.test.mjs
+set -uo pipefail
+umask 077
+name="${GP_INSTANCE_NAME:-}"
+case "$name" in '' | -* | *[!a-z0-9-]*) exit 0 ;; esac
+command -v python3 >/dev/null 2>&1 || exit 0
+here="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || exit 0
+# shellcheck source=lib/own-claude.sh
+. "$here/lib/own-claude.sh" || exit 0
+state="${XDG_STATE_HOME:-$HOME/.local/state}/ghost-protocol/$name"
+[ -f "$state/session-id" ] || exit 0
+own_claude "$state" || exit 0
+python3 "$here/turn-failed.py" "$state" >/dev/null 2>&1
+exit 0

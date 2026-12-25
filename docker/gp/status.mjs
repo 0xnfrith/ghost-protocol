@@ -29,7 +29,11 @@
 // found). Waiting does not get past it: the relay must admit the agent.
 //
 // The relay result is the channel's own, from its log since the agent's last
-// start. When the channel has not said yet (no sign-in, or it is starting), it
+// start. A channel that lost its connection is unreachable until it is in again.
+// When every channel started since then has ended, nothing the owner writes
+// reaches the agent, whatever the log said last: the relay is unreachable and
+// error is {code: "channel-ended"}, whose message says to restart the agent.
+// When the channel has not said yet (no sign-in, or it is starting), it
 // is a login of its own with the agent's key and tag, at most once a minute
 // for the same relay and tag (kept in .gp/relay-check.json).
 //
@@ -41,6 +45,7 @@
 // not get in by waiting until then.
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { INTERFACE, GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { bridged, readJson, writeJson } from "./setup.mjs";
@@ -96,9 +101,40 @@ export function relayLogResult(text, since = "") {
     if (/ buzz-channel: (relay accepted AUTH|caught up: .*)$/.test(line)) last = "connected";
     else if (/ buzz-channel: relay refused AUTH/.test(line)) last = "refused-not-member";
     else if (/ buzz-channel: (could not open a connection|the connection did not open within)/.test(line)) last = "unreachable";
+    // The connection it had is gone. A refusal before it stays the last word: that is why the relay does not let it in.
+    else if (last === "connected" && / buzz-channel: reconnecting in \d+ ms/.test(line)) last = "unreachable";
   }
   return { relay: last, refusal: last === "refused-at-handshake" ? refusal : null };
 }
+
+// The channel's line at its start (src/channel.mjs), with its process.
+const CHANNEL_STARTED = / buzz-channel: started \(pid (\d+)\)/;
+
+// Whether a pid the log names is a channel now. Its command line is asked too, because a pid is given again to another program; one that ended and was not collected yet has an empty one.
+// When /proc does not say (another user's rules, or no /proc), it counts as there: a healthy agent is never called deaf on a guess.
+function channelLives(pid, proc) {
+  try {
+    return readFileSync(join(proc, pid, "cmdline"), "utf8").split("\0").some((word) => /(^|\/)channel(\.mjs)?$/.test(word));
+  } catch (err) {
+    return !["ENOENT", "ESRCH"].includes(err?.code) || !existsSync(proc);
+  }
+}
+
+/**
+ * Whether channels were started since `since` and none of them is there any more. All of them are asked, not the last one alone: a `claude -p` that the agent runs has a channel of its own, which
+ * ends with it while the agent's lives on. A log that names none (an older version's) says nothing. Nor does one that was rotated (`rotated`: there is a file before it) and no longer reaches
+ * back to the start: the line of the agent's own channel may be among those that are gone.
+ */
+export function channelsEnded(text, since, { rotated = false, proc = "/proc" } = {}) {
+  if (!since) return false;
+  const from = since.slice(0, 19);
+  if (rotated && text.trimStart().slice(0, 19) >= from) return false;
+  const pids = text.split("\n").filter((line) => line.slice(0, 19) >= from).map((line) => CHANNEL_STARTED.exec(line)?.[1]).filter(Boolean);
+  return pids.length > 0 && !pids.some((pid) => channelLives(pid, proc));
+}
+
+/** What gp status says when the agent's channel has ended: Claude Code does not start it again by itself. */
+export const CHANNEL_ENDED = "the agent's connection to Buzz has ended, so no message reaches it: restart the agent";
 
 /** What gp status says of a refused upgrade: the status, and what the relay asks for when it is Nostr HTTP auth. */
 export const handshakeRefusedMessage = (refusal) =>
@@ -174,7 +210,7 @@ async function bridgeProbe(env = process.env) {
   }
 }
 
-export async function collect({ now = Date.now(), probe = relayProbe, claude = claudeActive, bridge = bridgeProbe } = {}) {
+export async function collect({ now = Date.now(), probe = relayProbe, claude = claudeActive, bridge = bridgeProbe, proc = "/proc" } = {}) {
   // A swap to this version is done once this container answers (the plugin
   // waits for a status with the new version).
   try {
@@ -213,7 +249,10 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
     s.error = { code: "not-set-up", message: "the agent is not set up: run init" };
     return s;
   }
-  const fromLog = phase === "running" && !isBridged ? relayLogResult(read(L.channelLog + ".1") + "\n" + read(L.channelLog), since) : { relay: null };
+  const older = read(L.channelLog + ".1");
+  const log = phase === "running" && !isBridged ? older + "\n" + read(L.channelLog) : "";
+  const ended = channelsEnded(log, since, { rotated: older !== "", proc });
+  const fromLog = ended ? { relay: "unreachable", refusal: null } : relayLogResult(log, since);
   // A probe answers {relay, refusal}; a bare string (a test's) is the relay alone. A Desktop bridge agent never opens
   // the relay itself: it is connected while Desktop runs it.
   const found = isBridged ? await bridge() : fromLog.relay ? fromLog : await probe(cfg, now);
@@ -244,6 +283,8 @@ export async function collect({ now = Date.now(), probe = relayProbe, claude = c
   }
   // A refused upgrade is said whatever else the agent still needs: no tag or sign-in gets past it.
   if (isBridged && s.relay !== "connected" && !s.error) s.error = { code: "desktop-not-connected", message: DESKTOP_NOT_CONNECTED };
+  // So is a channel that ended: no tag, sign-in or waiting starts it again. During an update the old agent is meant to stop.
+  if (ended && !s.error && s.state !== "updating") s.error = { code: "channel-ended", message: CHANNEL_ENDED };
   if (s.relay === "refused-at-handshake" && !s.error) s.error = { code: "relay-refused-at-handshake", message: refusal ? handshakeRefusedMessage(refusal) : "The relay refused the connection" };
   return s;
 }

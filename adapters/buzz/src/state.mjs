@@ -4,6 +4,8 @@
 // the next delivery in that thread counts what the agent has not seen. And
 // the times of the messages it took from its owner's other agents since the
 // owner last wrote (src/owner-agents.mjs).
+// And the time from which its delivered ids are whole (`wholeFrom`), so that
+// a catch-up never asks for messages whose ids it no longer knows.
 //
 // The file holds event ids, timestamps and, for a refused event, the public
 // key the allowlist refused (its author's, or its workflow's owner's): never
@@ -14,6 +16,13 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { join } from "node:path";
 
 const MAX_SEEN = 5000;
+/**
+ * How far behind the newest delivered message a catch-up still asks: a message carries its sender's own time, and the relay takes one dated
+ * up to 15 minutes from its clock. Whoever opens the file uses the same, or it would forget ids that the channel still needs.
+ */
+export const SLACK_SECONDS = 15 * 60;
+/** The overlap of the versions that wrote no `wholeFrom`, and of a first start: how far behind its cursor such a file's delivered ids are sure to be whole. */
+const OLD_SLACK = 120;
 /** The most threads whose last seen message is kept; the ones seen longest ago go first. */
 export const MAX_THREADS = 1000;
 /** The most times of the owner's agents' messages kept: more than any limit on them needs. */
@@ -38,11 +47,11 @@ export class State {
   /**
    * @param {string} file where the state lives
    * @param {object} opts
-   * @param {number} opts.slack seconds of overlap kept for late or same-second events
+   * @param {number} [opts.slack] SLACK_SECONDS, but for tests: seconds of overlap kept for late or same-second events
    * @param {() => number} opts.now current unix time in seconds
    * @param {number} [opts.refusedSaveMs] REFUSED_SAVE_MS, for tests
    */
-  constructor(file, { slack, now, refusedSaveMs = REFUSED_SAVE_MS }) {
+  constructor(file, { slack = SLACK_SECONDS, now, refusedSaveMs = REFUSED_SAVE_MS }) {
     this.file = file;
     this.slack = slack;
     this.now = now;
@@ -51,6 +60,8 @@ export class State {
     this.unsaved = false; // refused ids not in the file yet
     this.cursor = null; // { id: string|null, created_at: number }
     this.seen = new Map(); // id -> created_at
+    this.wholeFrom = 0; // every id delivered with a time from here on is in `seen`; 0 until one was forgotten
+    this.askedFrom = Infinity; // the furthest back this process asked for messages
     this.refused = new Map(); // id -> [created_at, refused key], never a delivered id
     this.threads = new Map(); // thread root id -> [created_at, id] of the last message the agent was shown there
     this.agentTimes = []; // when each message of the owner's other agents was taken, since the owner last wrote
@@ -67,6 +78,9 @@ export class State {
       const c = data.cursor;
       if (c && Number.isInteger(c.created_at)) {
         this.cursor = { id: typeof c.id === "string" ? c.id : null, created_at: c.created_at };
+        // A file from before the overlap grew has forgotten ids the longer overlap would ask for: it goes on with its own overlap, and
+        // `since` reaches further back as the cursor moves on, never handing in again what was already delivered.
+        this.wholeFrom = Number.isInteger(data.wholeFrom) ? data.wholeFrom : c.created_at - OLD_SLACK;
       }
       if (Array.isArray(data.seen)) {
         for (const entry of data.seen) {
@@ -92,8 +106,10 @@ export class State {
     if (!this.cursor) {
       // First start: begin at now and replay nothing older. Persist the
       // starting point at once, so a reconnect before the first event
-      // still catches up from here.
+      // still catches up from here. The ids are whole only from about here:
+      // an agent whose folder was lost may have answered what is older.
       this.cursor = { id: null, created_at: this.now() };
+      this.wholeFrom = this.cursor.created_at - OLD_SLACK;
       this.save();
     }
     return this;
@@ -208,19 +224,38 @@ export class State {
   /**
    * The `since` for the next subscription: the cursor minus the slack, but no
    * older than maxAge. Before the first delivery the cursor is the start time,
-   * and nothing older than that is replayed.
+   * and nothing older than that is replayed. And no older than the delivered
+   * ids are whole, unless the cursor itself is.
+   *
+   * It remembers the furthest back it was asked for: what a dropped connection
+   * asked for may still wait for its turn when the next one asks again, so the
+   * ids from there on are kept (`floor`), or the second copy would be new.
    */
   since(maxAge) {
-    const from = this.cursor.id === null ? this.cursor.created_at : this.cursor.created_at - this.slack;
-    return Math.max(from, this.now() - maxAge);
+    const { id, created_at: at } = this.cursor;
+    const from = id === null ? at : Math.min(at, Math.max(at - this.slack, this.wholeFrom));
+    const since = Math.max(from, this.now() - maxAge);
+    this.askedFrom = Math.min(this.askedFrom, since);
+    return since;
+  }
+
+  /** The time before which an id can be forgotten: no catch-up asks that far back, and none of this process did. */
+  floor() {
+    return Math.min(this.cursor.created_at - this.slack * 2, this.askedFrom);
+  }
+
+  /** Forgets a delivered id. From then on the ids are whole only after its time. */
+  forget(id, at) {
+    this.seen.delete(id);
+    this.wholeFrom = Math.max(this.wholeFrom, at + 1);
   }
 
   prune() {
-    const floor = this.cursor.created_at - this.slack * 2;
-    for (const [id, at] of this.seen) if (at < floor) this.seen.delete(id);
+    const floor = this.floor();
+    for (const [id, at] of this.seen) if (at < floor) this.forget(id, at);
     if (this.seen.size > MAX_SEEN) {
       const sorted = [...this.seen].sort((a, b) => a[1] - b[1]);
-      for (const [id] of sorted.slice(0, this.seen.size - MAX_SEEN)) this.seen.delete(id);
+      for (const [id, at] of sorted.slice(0, this.seen.size - MAX_SEEN)) this.forget(id, at);
     }
     this.pruneRefused();
   }
@@ -232,7 +267,7 @@ export class State {
    */
   pruneRefused(author) {
     if (this.cursor) {
-      const floor = this.cursor.created_at - this.slack * 2;
+      const floor = this.floor();
       for (const [id, [at]] of this.refused) if (at < floor) this.refused.delete(id);
     }
     const oldestFirst = (entries) => entries.sort((a, b) => a[1][0] - b[1][0]);
@@ -255,7 +290,7 @@ export class State {
     const tmp = `${this.file}.${process.pid}.tmp`;
     const refused = [...this.refused].map(([id, [at, author]]) => [id, at, author]);
     const threads = [...this.threads].map(([id, [at, last]]) => [id, at, last]);
-    const body = JSON.stringify({ version: 1, cursor: this.cursor, seen: [...this.seen], refused, threads, agentTimes: this.agentTimes });
+    const body = JSON.stringify({ version: 1, cursor: this.cursor, wholeFrom: this.wholeFrom, seen: [...this.seen], refused, threads, agentTimes: this.agentTimes });
     writeFileSync(tmp, body, { mode: 0o600 });
     chmodSync(tmp, 0o600);
     renameSync(tmp, this.file);

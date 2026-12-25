@@ -92,7 +92,7 @@ test("the count of their messages is kept across a restart, ends with the window
 let relay;
 let ROOM;
 let tick = 0;
-// A relay for each test: a channel that starts again reads the last two minutes, and an earlier test's owner would start the count again.
+// A relay for each test: a channel that starts again reads the last 15 minutes, and an earlier test's owner would start the count again.
 beforeEach(async () => {
   relay = await startFakeRelay();
   ROOM = randomUUID();

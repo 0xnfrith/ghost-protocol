@@ -238,6 +238,22 @@
 # instance's own claude, so a restart or a crash comes back to the conversation
 # it went on in.
 #
+# A turn that a stop cut off: a resumed claude waits for its next input, and
+# the channel hands no message in twice, so a message whose turn a stop, a
+# crash or a restart cut off would never be answered. When the turn marker (the
+# file turn in that folder) still says busy at a start that resumes the session,
+# claude is told, as its first prompt or after the start prompt, to answer
+# what that turn had left open, unless its sender asked to stop. The same when
+# claude was waiting for a usage limit to reset (the file limit-wait there,
+# hooks/turn-failed). Once for each cut turn: the file cut-turn there says so. It is written before the prompt is
+# given, and stays until a turn has ended (hooks/turn-state) or the next start
+# has read it, so a task that brings the machine down is not started again at
+# every start; when it cannot be written, nothing is given again. A prompt that
+# claude never began (no marker since) is given again. Not for a turn
+# a person stopped: gp stop leaves the marker idle, and an Esc in the terminal
+# is the last thing in the transcript, unless it came before claude's first
+# word: Claude Code notes nothing then, and that turn is given again.
+#
 # A fresh start: while the file fresh is in that folder (a regular file; a
 # link, a folder or anything else of that name is ignored, with a log line, and
 # never followed), the next start begins a new session instead of resuming. It
@@ -540,6 +556,8 @@ fi
 #                                          background Agent runs or workflows still
 #                                          going (pendingBackgroundAgentCount,
 #                                          pendingWorkflowCount above 0); 1 otherwise
+#   interrupted <transcript>               exit 0 when a person's interruption (Esc) is
+#                                          the last thing in the conversation; 4 when it is not
 #   activity <quiet> <project> <session id or ""> <pane pid or "">
 #                                          exit 0, printing the sign, when the session
 #                                          shows work outside its transcript's turn
@@ -713,7 +731,7 @@ try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(s, f)
             os.replace(tmp, path)
-    elif cmd == "turn-ended":
+    elif cmd in ("turn-ended", "interrupted"):
         cap = 4 * 1024 * 1024
         with open(args[0], "rb") as f:
             size = f.seek(0, 2)
@@ -728,6 +746,22 @@ try:
                 continue
             if not isinstance(d, dict) or d.get("isSidechain") is True:
                 continue
+            if cmd == "interrupted":
+                if d.get("type") not in ("user", "assistant"):
+                    continue
+                if d["type"] == "assistant":
+                    sys.exit(4)
+                c = (d.get("message") or {}).get("content")
+                if isinstance(c, list) and c and isinstance(c[0], dict):
+                    c = c[0].get("text")
+                if isinstance(c, str) and c.startswith("[Request interrupted by user"):
+                    sys.exit(0)
+                # What a person typed in the terminal after it (/exit, a ! command) starts no
+                # turn: look further back. A message from a channel has an origin.
+                if not isinstance(d.get("origin"), dict) and (d.get("isMeta") is True or (isinstance(c, str) and c.startswith(
+                        ("<command-name>", "<command-message>", "<local-command-", "<bash-input>", "<bash-stdout>", "<bash-stderr>")))):
+                    continue
+                sys.exit(4)
             if d.get("type") == "system" and d.get("subtype") == "turn_duration":
                 # Claude Code 2.1.314 counts here the background Agent runs and
                 # workflows the turn left going; they go on after it.
@@ -741,6 +775,8 @@ try:
                 sys.exit(0)
             if d.get("type") in ("user", "assistant"):
                 sys.exit(1)
+        if cmd == "interrupted":
+            sys.exit(4)
         sys.exit(0 if size <= cap else 1)
     elif cmd == "activity":
         quiet, proj, sid, pane = int(args[0]), args[1], args[2], args[3]
@@ -952,9 +988,60 @@ prompt_time() {
     date '+%Y-%m-%d %H:%M %z'
 }
 
+# The first prompt of this start: the start prompt, then the one for a turn
+# that was cut off; nothing (and status 1) when there is neither.
+start_prompt() {
+    local file cut both
+    file="$(file_prompt)" || file=""
+    cut="$(cut_prompt)" || cut=""
+    [ -n "$file$cut" ] || return 1
+    if [ -n "$file" ] && [ -n "$cut" ]; then
+        both="$file"$'\n\n'"$cut"
+        if [ "$(printf '%s' "$both" | wc -c)" -le "$START_PROMPT_MAX" ]; then printf '%s' "$both"; return 0; fi
+        log "the start prompt and the one for the turn that was cut off are too long together; starting without the start prompt" >&2
+        file=""
+    fi
+    printf '%s' "$file$cut"
+}
+
+# The prompt for a turn that a stop cut off (see the top), once for each such
+# turn. Fixed words: which message it was, claude reads in its conversation.
+cut_prompt() {
+    local marker given=""
+    [ "$SESSION_REASON" = resumed ] || return 1
+    marker="$(head -c 200 "$STATE/turn" 2>/dev/null | head -n 1)"
+    if [ -z "$marker" ]; then
+        # No turn began since the last start: a prompt that start gave was never read.
+        given="$(head -c 200 "$STATE/cut-turn" 2>/dev/null | head -n 1)"
+        marker="$given"
+    fi
+    case "$marker" in
+        busy*) ;;
+        *) [ -f "$STATE/limit-wait" ] || return 1
+           marker="busy -" ;;
+    esac
+    if [ -n "$given" ]; then :
+    elif [ -e "$STATE/cut-turn" ] || [ -L "$STATE/cut-turn" ]; then
+        log "the last turn was cut off, and it was one that had been given again; it is not given another time" >&2
+        return 1
+    fi
+    # Only a clear no (4) goes on: a transcript that is there and cannot be read may end with a person's Esc.
+    if [ -e "$PROJECT_DIR/$SID.jsonl" ]; then
+        claude_json interrupted "$PROJECT_DIR/$SID.jsonl" 2>/dev/null
+        [ $? -eq 4 ] || return 1
+    fi
+    # On disk before claude has it: a second crash finds it there.
+    if [ "$MODE" = run ] && ! state_write cut-turn "$marker"; then
+        log "the last turn was cut off; it is not given again, since $STATE/cut-turn could not be written (it could then be given at every start)" >&2
+        return 1
+    fi
+    log "the last turn was cut off; telling claude to answer what it left open" >&2
+    printf '%s' "Your last turn was cut off: this machine or Claude Code stopped in the middle of it, and the session has been resumed. If that turn left a message without an answer, the last one above all, answer it now, where it was asked. First look at what you already did and said, so that nothing is done or answered twice. If its sender asked you to stop, do not go on with that work. If nothing is open, do nothing."
+}
+
 # The start prompt with its placeholders filled in, or nothing (and status 1)
 # when there is none to send.
-start_prompt() {
+file_prompt() {
     local text host now bytes
     [ -n "$START_PROMPT_FILE" ] || return 1
     if [ ! -f "$START_PROMPT_FILE" ] || [ ! -r "$START_PROMPT_FILE" ]; then
@@ -1632,6 +1719,14 @@ fresh_back() {
     if [ "$SESSION_REASON" = fresh ]; then fresh_create || true; fi
 }
 
+# The same for a cut-off turn that was to be given again (cut_prompt): claude
+# did not get the prompt, so the marker says busy again and the note goes.
+CUT_GIVEN=""
+cut_back() {
+    [ -n "$CUT_GIVEN" ] || return 0
+    if state_write turn "$CUT_GIVEN"; then rm -f "$STATE/cut-turn"; fi
+}
+
 # How often the watchdog looks at the session and claude's pane, in seconds.
 WATCH_SECONDS="${GP_WATCH_SECONDS:-10}"
 case "$WATCH_SECONDS" in '' | *[!0-9]* | 0) WATCH_SECONDS=10 ;; esac
@@ -1658,6 +1753,15 @@ launch() {
     # A launch after the first is a start of its own.
     if [ -z "$STEPS" ]; then now_ms; STEPS_BEGAN="$NOW_MS" STEP_FROM="$NOW_MS"; fi
     build_command
+    # The note cut_prompt wrote now holds the marker as it still is, or there is no marker (see there); an earlier start's holds that of the turn before.
+    CUT_GIVEN="$(head -c 200 "$STATE/cut-turn" 2>/dev/null)"
+    n="$(head -c 200 "$STATE/turn" 2>/dev/null | head -n 1)"
+    case "$CUT_GIVEN" in
+        "busy -") ;;
+        busy*) [ -z "$n" ] || [ "$CUT_GIVEN" = "$n" ] || CUT_GIVEN="" ;;
+        *) CUT_GIVEN="" ;;
+    esac
+    [ "$SESSION_REASON" = resumed ] || CUT_GIVEN=""
     pane_env=()
     # A new window gets the session's environment, which tmux rewrites at each
     # attach from the attaching client for the names in update-environment
@@ -1682,6 +1786,7 @@ launch() {
         if ! claude_json overlay "$from" "$UNATTENDED_SETTINGS" "$overlay_for"; then
             log "could not write $UNATTENDED_SETTINGS from ${from:-no settings file}"
             fresh_back
+            cut_back
             return 1
         fi
     fi
@@ -1702,7 +1807,8 @@ launch() {
         else "${TMUX_CMD[@]}" set-environment -gu GP_CLAUDE_SETTINGS 2>/dev/null || true; fi
     fi
     printf '%s\n' "$SID" >"$STATE/session-id"
-    rm -f "$STATE/turn" "$STATE/pane-pid" "$STATE/pane-id"
+    rm -f "$STATE/turn" "$STATE/limit-wait" "$STATE/pane-pid" "$STATE/pane-id"
+    [ -n "$CUT_GIVEN" ] || rm -f "$STATE/cut-turn"
     CLAUDE_PANE="" CLAUDE_PID="" CLAUDE_START=""
     # A tmux server left on this socket is stopped, so the new one starts with
     # this environment. A new window shares the running server's environment,
@@ -1732,6 +1838,7 @@ launch() {
     # shellcheck disable=SC2181  # the status of the command substitution above
     if [ $? != 0 ]; then
         fresh_back
+        cut_back
         if [ "$how" = server ]; then log "tmux new-session failed"; else log "tmux new-window failed"; fi
         return 1
     fi

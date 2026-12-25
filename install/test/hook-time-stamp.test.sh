@@ -83,7 +83,10 @@ if t_tool jq; then
 $(t_env jq -r '.hooks[][].hooks[].command' "$SRC/hooks/hooks.json")
 EOF
     check "every hook command is an executable file in the plugin" [ -z "$missing" ]
-    check "hooks.json wires the twenty-six hook commands" [ "$n" = 26 ]
+    check "hooks.json wires the twenty-seven hook commands" [ "$n" = 27 ]
+    # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
+    check "turn-failed runs at StopFailure alone, with longer than its sends" \
+        [ "$(t_env jq -r '[.hooks | to_entries[] | .key as $e | .value[].hooks[] | select(.command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/turn-failed\"") | "\($e) \(.timeout)"] | join(",")' "$SRC/hooks/hooks.json")" = "StopFailure 40" ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "turn-state runs at UserPromptSubmit, Stop and StopFailure (a turn an API error ended)" \
         [ "$(t_env jq -r '[.hooks | to_entries[] | select(any(.value[].hooks[]; .command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/turn-state\"")) | .key] | sort | join(",")' "$SRC/hooks/hooks.json")" = "Stop,StopFailure,UserPromptSubmit" ]

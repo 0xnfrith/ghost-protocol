@@ -286,3 +286,14 @@ test("media: the folder is kept under its cap, the files fetched longest ago goi
   assert.deepEqual(["a", "b", "c"].map((ch) => existsSync(join(dir, name(ch)))), [true, false, false]);
   assert.ok(existsSync(join(dir, "notes.txt")));
 });
+
+test("media: a half-written file that a killed process left goes with the next fetch, one being written now stays", () => {
+  const dir = tempDir("media-partial");
+  const partial = (id) => join(dir, `.${"a".repeat(64)}.jpg.${id}`);
+  const left = partial("11111111-1111-4111-8111-111111111111");
+  const current = partial("22222222-2222-4222-8222-222222222222");
+  for (const path of [left, current]) writeFileSync(path, "half");
+  utimesSync(left, 1000, 1000);
+  pruneMedia(dir, 150, "");
+  assert.deepEqual([existsSync(left), existsSync(current)], [false, true]);
+});

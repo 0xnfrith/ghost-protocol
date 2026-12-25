@@ -192,11 +192,41 @@ test("the stop ends the turn only when one is under way, and the jobs the image 
   assert.deepEqual(await stopNow({ env, proc, interrupt, end }), { turn: false, jobs: 2 });
   assert.deepEqual(calls, [["end", [12, 13]]], "no Escape when no turn is under way");
   calls.length = 0;
+  writeFileSync(join(L.startState, "limit-wait"), "1\n");
+  await stopNow({ env: {}, proc: procOf([]), interrupt, end });
+  assert.equal(existsSync(join(L.startState, "limit-wait")), false, "what waited for a usage limit is stopped too: a restart does not go on with it");
+  calls.length = 0;
   setTurn("busy p1");
   assert.deepEqual(await stopNow({ env, proc, interrupt, end }), { turn: true, jobs: 2 });
   assert.deepEqual(calls[0], "escape");
   calls.length = 0;
   assert.deepEqual(await stopNow({ env: {}, proc, interrupt: () => false, end }), { turn: false, jobs: 0 }, "an interrupt that could not be sent is not a stop of the turn");
+});
+
+// Claude Code runs no Stop hook for an interrupted turn. A marker left on busy would make the next start tell the agent to go on with what its owner stopped (install/service/start).
+test("a stopped turn is marked over, before the next one can begin, and one that no Escape reached stays busy", async () => {
+  reset();
+  const marker = () => readFileSync(join(L.startState, "turn"), "utf8");
+  const again = join(L.startState, "cut-turn"); // start's note of a cut-off turn that it gave again
+  const end = async () => 0;
+  const proc = procOf([]);
+  setTurn("busy p1");
+  writeFileSync(again, "busy p0\n");
+  assert.deepEqual(await stopNow({ env: {}, proc, interrupt: () => true, end }), { turn: true, jobs: 0 });
+  assert.equal(marker(), "idle p1\n");
+  assert.equal(existsSync(again), false);
+  setTurn("busy p2");
+  await stopNow({ env: {}, proc, interrupt: () => (setTurn("busy p3"), true), end });
+  assert.equal(marker(), "busy p3\n", "the turn that begins at the Escape keeps its own marker");
+  await stopNow({ env: {}, proc, interrupt: () => false, end });
+  assert.equal(marker(), "busy p3\n", "nothing was stopped");
+  assert.equal(readFileSync(again, "utf8"), "stopped\n", "but the next start does not give again what its owner stopped");
+  rmSync(again);
+  mkdirSync(again); // the note cannot be written
+  await stopNow({ env: {}, proc, interrupt: () => false, end });
+  assert.equal(marker(), "idle p3\n", "with no note the marker says it");
+  rmSync(again, { recursive: true });
+  assert.deepEqual(readdirSync(L.startState).filter((f) => f.startsWith(".turn")), [], "no temporary file is left");
 });
 
 test("the jobs get SIGTERM, and SIGKILL when they are still there after the grace", async () => {

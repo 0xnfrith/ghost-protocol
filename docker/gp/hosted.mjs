@@ -384,10 +384,12 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     out.kv("PACK", r.pack);
   } catch (err) {
     steps.mark("pull-failed");
-    // A volume that was booted has its config, senders and pack: an order service that does not answer must not stop it from starting. Any other refusal, a 401 included, still does.
-    if (!before || !["order-unreachable", "pack-unreachable"].includes(err?.code)) throw err;
+    // A volume that was booted has its config, senders and pack: an order service that does not answer must not stop it from starting. Nor must a new pack that is refused, when an earlier one
+    // is installed and stays: every start would meet the same pack. An agent with no pack yet does not start without its skills in silence. Any other refusal, a 401 included, still stops it.
+    const packRefused = ["pack-refused", "pack-checksum"].includes(err?.code) && existsSync(L.pack);
+    if (!before || !(packRefused || ["order-unreachable", "pack-unreachable"].includes(err?.code))) throw err;
     out.log(`${err.message}: the agent starts with what it has`);
-    out.kv("PACK", "unchecked");
+    out.kv("PACK", packRefused ? "refused" : "unchecked");
   }
   // The pack of a backup that was killed, or cut off when the machine went down.
   clearLeftovers(Date.now());

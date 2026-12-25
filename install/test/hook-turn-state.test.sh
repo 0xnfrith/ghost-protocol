@@ -76,6 +76,13 @@ check "UserPromptSubmit: busy, with the prompt id" [ "$(marker)" = "busy $P1" ]
 run "$(event Stop "$P1")" GP_INSTANCE_NAME=inst
 check "Stop: exit 0, nothing printed" quiet_ok
 check "Stop of that prompt: idle" [ "$(marker)" = "idle $P1" ]
+echo "busy $P1" >"$ST/cut-turn"
+run "$(event UserPromptSubmit "$P2")" GP_INSTANCE_NAME=inst
+check "UserPromptSubmit: start's note of a turn given again stays (that turn may be cut off too)" [ -e "$ST/cut-turn" ]
+run "$(event Stop "$P1")" GP_INSTANCE_NAME=inst
+check "another prompt's Stop: the note stays" [ -e "$ST/cut-turn" ]
+run "$(event Stop "$P2")" GP_INSTANCE_NAME=inst
+check "Stop: a turn has ended, so the note goes" [ ! -e "$ST/cut-turn" ]
 check "UserPromptSubmit: the transcript's path is noted, for the answer marks" [ "$(cat "$ST/transcript")" = "/x/$SID.jsonl" ]
 rm "$ST/transcript"
 run "$(event Stop "$P1")" GP_INSTANCE_NAME=inst

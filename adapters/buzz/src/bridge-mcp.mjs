@@ -6,14 +6,25 @@
 //
 // Only GHOST Protocol's own Buzz tools go through (src/bridge-tools.mjs): `tools/list` is cut down to them and a call
 // to any other is refused here, before it leaves the container. The plugin checks the same again, and decides.
+//
+// Claude Code asks a stdio server for its handshake once, and the container often starts before Buzz is open. So with no hub
+// there this server answers `initialize` itself, offers no tools, and looks for the hub every LOOK_MS. Once it is there the
+// kept handshake goes to Desktop, whose answer stays here since the session has one already, and the session is told that
+// the list of tools changed.
+//
 // stdout belongs to the MCP stream, so this server says nothing else there.
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { BridgeClient, DEFAULT_SOCKET, MAX_LINE, readLines, parseLine, rpcError } from "./bridge.mjs";
+import { BridgeClient, DEFAULT_SOCKET, DESKTOP_GONE, MAX_LINE, readLines, parseLine, rpcError } from "./bridge.mjs";
 import { refusal, toolAllowed } from "./bridge-tools.mjs";
 
 // `refusal` is in src/bridge-tools.mjs, beside the lists it checks, so that the hub can hold it too; it stays importable from here.
 export { refusal };
+
+/** How long between two looks for the hub, for a session that started before it. */
+const LOOK_MS = 2000;
+/** The MCP version named to a client that asked for none. */
+const PROTOCOL_VERSION = "2025-06-18";
 
 /** The tools/list answer cut down to the allowed tools. */
 export function filterToolList(answer) {
@@ -35,6 +46,29 @@ export async function answer(message, ask) {
 const toolError = (message, text) =>
   message.id === undefined || message.id === null ? undefined : { jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text }], isError: true } };
 
+/**
+ * This server's own answer to a session that started before Buzz was open, or undefined for a notification. It names
+ * the protocol version the session asked for: nothing here depends on it, and Desktop is asked for the same one later.
+ */
+export function answerAlone(message) {
+  if (message.id === undefined || message.id === null) return undefined;
+  const result = (r) => ({ jsonrpc: "2.0", id: message.id, result: r });
+  switch (message.method) {
+    case "initialize":
+      return result({
+        protocolVersion: message.params?.protocolVersion ?? PROTOCOL_VERSION,
+        capabilities: { tools: { listChanged: true } },
+        serverInfo: { name: "buzz", version: "0.1.0" },
+      });
+    case "ping":
+      return result({});
+    case "tools/list":
+      return result({ tools: [] });
+    default:
+      return toolError(message, `${DESKTOP_GONE}. Your Buzz tools come by themselves once it does.`);
+  }
+}
+
 async function main() {
   const socketPath = process.env.GP_BRIDGE_SOCKET || DEFAULT_SOCKET;
   let client = null;
@@ -49,13 +83,44 @@ async function main() {
     client = next;
     return client;
   };
-  const ask = async (message) => {
-    const c = await connected();
-    if (!c) return rpcError(message, "Buzz Desktop is not connected: it is closed, or it does not run this agent now");
-    return c.request(message);
-  };
   const write = (obj) => {
     if (obj !== undefined) process.stdout.write(`${JSON.stringify(obj)}\n`);
+  };
+  // The session's `initialize` while Desktop has not had it, or null: until it has, this server answers alone.
+  let owed = null;
+  let initialized = null; // the session's notifications/initialized, once it came
+  let timer;
+  // Looks for the hub again in LOOK_MS. Only a session that has finished its handshake may be sent a notification, so the
+  // first look waits for that. The timer never keeps this process running by itself.
+  const lookLater = () => {
+    clearTimeout(timer);
+    if (owed && initialized) timer = setTimeout(look, LOOK_MS).unref();
+  };
+  const look = async () => {
+    const c = await connected();
+    const reply = c && (await c.request(owed));
+    // No hub yet, or it went away again before Desktop answered, or Desktop refused.
+    if (!reply?.result) return lookLater();
+    // Desktop hears the rest of the handshake before anything else the session asks.
+    c.request(initialized);
+    owed = null;
+    write({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+  };
+  const ask = async (message) => {
+    if (message.method === "notifications/initialized") {
+      initialized = message;
+      lookLater();
+    }
+    if (owed) return answerAlone(message);
+    const c = await connected();
+    const reply = c ? await c.request(message) : rpcError(message, DESKTOP_GONE);
+    // The hub may also go away with the handshake unanswered: that session too started before Buzz was there.
+    if (message.method === "initialize" && reply?.error?.message === DESKTOP_GONE) {
+      owed = message;
+      lookLater();
+      return answerAlone(message);
+    }
+    return reply;
   };
   let inFlight = 0;
   let ending = false;

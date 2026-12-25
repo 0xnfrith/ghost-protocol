@@ -4,11 +4,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { connect } from "node:net";
 import { PassThrough } from "node:stream";
-import { mkdtempSync, rmSync, statSync, existsSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import { BridgeClient, DESKTOP_GONE, MAX_LINE, line, startHub } from "../src/bridge.mjs";
+import { BridgeClient, DESKTOP_GONE, MAX_LINE, line, readLines, startHub } from "../src/bridge.mjs";
 import { notificationFor } from "../src/bridge-channel.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "gp-bridge-"));
@@ -216,6 +216,40 @@ test("the socket is its user's alone: the folder 0700, the socket 0600", async (
   await h.done;
 });
 
+test("two hubs overlap: the later one's socket takes the place of the first's, and stays when the first ends; the last to end leaves nothing", async () => {
+  const first = await hub();
+  const run = (socketPath) => {
+    const input = new PassThrough();
+    return startHub({ input, output: new PassThrough().resume(), socketPath }).then((h) => ({ ...h, input }));
+  };
+  const second = await run(first.socketPath);
+  assert.deepEqual(readdirSync(dirname(first.socketPath)), ["hub.sock"], "no name of a hub's own is left");
+  first.input.end();
+  await first.done;
+  await tick();
+  const c = await client(first.socketPath);
+  assert.equal((await c.state()).attached, true);
+  c.close();
+  second.input.end();
+  await second.done;
+  await tick();
+  assert.deepEqual(readdirSync(dirname(first.socketPath)), []);
+});
+
+test("the direct-message mark reaches the channel only when it is true, whatever else the line says", async () => {
+  const h = await hub();
+  const c = await client(h.socketPath);
+  const got = [];
+  c.subscribe((d) => got.push(d));
+  await tick();
+  for (const [id, dm] of [["d1", true], ["d2", "true"], ["d3", false], ["d4", undefined]]) h.toHub({ t: "delivery", id, event: { id }, dm });
+  await until(() => got.length === 4);
+  assert.deepEqual(got.map((d) => d.dm), [true, undefined, undefined, undefined]);
+  c.close();
+  h.input.end();
+  await h.done;
+});
+
 // --- the bridge channel: each delivery is judged as if it came from the relay ---
 
 const owner = generateSecretKey();
@@ -374,6 +408,68 @@ test("the tools' bridge form end to end: claude's stdio, the hub, Desktop's answ
   await new Promise((r) => child.on("exit", r));
   h.input.end();
   await h.done;
+});
+
+test("a session with no hub there: the tools' server answers alone, then Desktop gets the kept handshake in its order and the session no second answer", async () => {
+  const socketPath = join(dir, "later", "hub.sock");
+  const child = spawn(process.execPath, [new URL("../src/bridge-mcp.mjs", import.meta.url).pathname], { env: { ...process.env, GP_BRIDGE_SOCKET: socketPath }, stdio: ["pipe", "pipe", "inherit"] });
+  const said = [];
+  readLines(child.stdout, { onLine: (text) => said.push(JSON.parse(text)) });
+  const say = (m) => child.stdin.write(line({ jsonrpc: "2.0", ...m }));
+  const reply = async (id) => {
+    await until(() => said.some((m) => m.id === id), 20_000);
+    return said.find((m) => m.id === id);
+  };
+  say({ id: 0, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+  const own = (await reply(0)).result;
+  assert.equal(own.protocolVersion, "2025-03-26");
+  assert.equal(own.capabilities.tools.listChanged, true);
+  say({ method: "notifications/initialized" });
+  say({ id: 1, method: "tools/list" });
+  assert.deepEqual((await reply(1)).result, { tools: [] });
+  say({ id: 2, method: "ping" });
+  assert.deepEqual((await reply(2)).result, {});
+  say(call("send", 3));
+  const refused = (await reply(3)).result;
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /Buzz Desktop is not connected/);
+
+  // Buzz opens and goes away before it has answered the handshake; then it opens again.
+  const open = async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const got = [];
+    readLines(output, { onLine: (text) => ((m) => m.t === "mcp" && got.push(m))(JSON.parse(text)) });
+    return { ...(await startHub({ input, output, socketPath })), input, got };
+  };
+  const brief = await open();
+  await until(() => brief.got.length === 1, 20_000);
+  brief.input.end();
+  await brief.done;
+  const h = await open();
+  await until(() => h.got.length === 1, 20_000);
+  assert.equal(h.got[0].message.method, "initialize");
+  assert.equal(said.some((m) => m.method), false, "the session is told nothing before Desktop answered");
+  h.input.write(line({ t: "mcp-reply", id: h.got[0].id, message: { jsonrpc: "2.0", id: 0, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "d", version: "1" } } } }));
+  await until(() => said.some((m) => m.method === "notifications/tools/list_changed"), 20_000);
+  say(call("send", 4));
+  await until(() => h.got.length === 3);
+  assert.deepEqual(h.got.map((m) => m.message.method), ["initialize", "notifications/initialized", "tools/call"]);
+  assert.equal(said.filter((m) => m.id === 0).length, 1);
+  child.kill();
+  h.input.end();
+  await h.done;
+});
+
+test("a session that ends while its tools' server still looks for the hub leaves no process behind", async () => {
+  const child = spawn(process.execPath, [new URL("../src/bridge-mcp.mjs", import.meta.url).pathname], { env: { ...process.env, GP_BRIDGE_SOCKET: join(dir, "never", "hub.sock") }, stdio: ["pipe", "pipe", "inherit"] });
+  const exited = new Promise((r) => child.on("exit", r));
+  let out = "";
+  child.stdout.on("data", (c) => (out += c));
+  child.stdin.write(line({ jsonrpc: "2.0", id: 0, method: "initialize", params: {} }));
+  await until(() => out.includes("\n"), 20_000);
+  child.stdin.end(line({ jsonrpc: "2.0", method: "notifications/initialized" }));
+  assert.equal(await Promise.race([exited, tick(20_000).then(() => (child.kill(), "still running"))]), 0);
 });
 
 test("the launcher in the Desktop bridge: it reads no key, runs no key command, starts the tools' bridge form, and refuses every target that needs a key", async () => {

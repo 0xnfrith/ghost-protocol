@@ -366,7 +366,8 @@ def answers_in(d):
         elif REACT_RE.match(name):
             if inp.get("off") is True:
                 continue
-            out.append({"kind": "react", "id": tid, "event": str(inp.get("id") or "").lower(), "helper": None})
+            out.append({"kind": "react", "id": tid, "event": str(inp.get("id") or "").lower(), "helper": None,
+                        "emoji": str(inp.get("emoji") or "")})
         elif name == "Bash" and HELPERS:
             cmd = inp.get("command")
             if not isinstance(cmd, str):

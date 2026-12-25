@@ -222,7 +222,9 @@ export function loadConfig(env, signer) {
     authTag: parseAuthTag(env, ownPubkey),
     stateDir,
     logFile: pathSetting(env, "BUZZ_LOG_FILE") ?? join(stateDir, "channel.log"),
-    catchupMaxAge: positiveInt(env, "BUZZ_CATCHUP_MAX_AGE", 24 * 60 * 60),
+    // A hosted agent's owner may write a first task and sign in to Claude days later, and is told that it is next in line: 14 days. Any
+    // other agent keeps one day, so that after a long absence it does not act on hundreds of old messages at once.
+    catchupMaxAge: positiveInt(env, "BUZZ_CATCHUP_MAX_AGE", (hosted ? 14 : 1) * 24 * 60 * 60),
     backoffMs: positiveInt(env, "BUZZ_BACKOFF_MS", 1000),
     backoffMaxMs: positiveInt(env, "BUZZ_BACKOFF_MAX_MS", 60_000),
     heartbeatMs: positiveInt(env, "BUZZ_HEARTBEAT_MS", 30_000),

@@ -562,11 +562,12 @@ The plugin ships these Claude Code hooks. [`hooks/README.md`](hooks/README.md) e
 - **Memory backup trigger:** right after a Write or Edit inside a memory folder that an installed memory backup watches, that backup runs (see [Memory backup](#memory-backup)).
 - **Load proof:** at a start of the instance's own `claude`, the sha256 and first line of its class file and its team repo's `AGENTS.md` go to a `proof.json` in its state folder, and one line to a Buzz channel, so the operator can tell which rules an agent started with (see the [hooks README](hooks/README.md#load-proof)).
 - **Session id and turn state:** for the start script, in the instance's own session only (see [Fresh starts](#fresh-starts)).
+- **Failed turn** (Buzz adapter): when a usage limit or an error of Claude's service ends a turn, whoever wrote to the agent and has no answer yet is told why in their thread, and whether the agent goes on by itself: at most once an hour per sender and thread, in the instance's own session only (see the [adapter's README](adapters/buzz/README.md#a-turn-that-fails)).
 - **Work ledger:** the list of what a turn left running (Claude Code's own `background_tasks` of a Stop, a SubagentStop; unknown at a StopFailure), for the pulse's busy answer, in the instance's own session only (see the [hooks README](hooks/README.md#work-ledger)). A resumed session is told which of that work a stop cut off (`hooks/resume-recover`, once).
 - **Guards:** a Buzz message that holds a secret or a card number, a Buzz link wrapped in markdown or cut short, an id of the owner's systems with no plain name, a message to someone else not marked as the agent's, an approval ask out of its shape, a message that says it is late or puts work off, a message or note that says where the owner's private key is kept, and a command, or code in a file, that prints the environment, are refused, each with what to write instead (see the [hooks README](hooks/README.md#guards)). Each guard has its own switch.
 - **Unattended mode's permission hook** (Buzz adapter): off unless [unattended mode](#unattended-mode) is on.
 
-The first nine are on by default, each switched off by its own plugin setting. The session-id, turn-state and work-ledger hooks have no switch: they act only in the `claude` the start script launched. The permission hook follows `unattended`.
+The first nine are on by default, each switched off by its own plugin setting. The session-id, turn-state, turn-failed and work-ledger hooks have no switch: they act only in the `claude` the start script launched. The permission hook follows `unattended`.
 
 ## Status line
 

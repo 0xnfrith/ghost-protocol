@@ -6,10 +6,13 @@
 // Desktop runs the agent. Its stdin and stdout carry JSON lines, one object per line, to and from the plugin:
 //
 //   plugin -> container  {"t":"hello","v":1,"agent":<pubkey>,"relay":<wss://...>}
-//                        {"t":"delivery","id":<string>,"event":<the mention, a signed kind 9>,"context":[<events of its thread>]}
+//                        {"t":"delivery","id":<string>,"event":<the mention, a signed kind 9>,"context":[<events of its thread>],"dm":true}
 //                        {"t":"mcp-reply","id":<string>,"message":<a JSON-RPC response>}
 //   container -> plugin  {"t":"hello","v":1}
 //                        {"t":"mcp","id":<string>,"message":<a JSON-RPC request or notification>}
+//
+// `dm` is there, and true, only for a message in a direct message with the agent: the hub hands the mark on to the channel,
+// which delivers a trusted person's direct message without a mention.
 //
 // The plugin answers each `mcp` message with Desktop's own Buzz tools for the agent, which sign as it and attach the
 // NIP-FI evidence. Nothing here holds a key or a token.
@@ -21,8 +24,9 @@
 // by its type only, never its text.
 // A request for a method or a tool the bridge does not carry is refused here, whoever sent it (src/bridge-tools.mjs, `refusal`).
 import { createServer, connect } from "node:net";
-import { chmodSync, lstatSync, mkdirSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomBytes } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { refusal } from "./bridge-tools.mjs";
 
 export const BRIDGE_VERSION = 1;
@@ -142,7 +146,7 @@ export function rpcError(message, text, code = -32000) {
   return { jsonrpc: "2.0", id: message.id, error: { code, message: text } };
 }
 
-/** Makes the socket's folder, only its user's, and takes away a socket left by an earlier hub. Refuses anything else there. */
+/** Makes the socket's folder, only its user's. An earlier hub's socket may be there, to be replaced; anything else is refused. */
 function prepareSocket(path) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   chmodSync(dirname(path), 0o700);
@@ -153,13 +157,22 @@ function prepareSocket(path) {
     return;
   }
   if (!st.isSocket()) throw new Error(`${path} exists and is not a socket`);
-  rmSync(path);
+}
+
+/** The socket file at `path`, by its inode, or null when there is none. */
+function inodeOf(path) {
+  try {
+    return lstatSync(path, { bigint: true }).ino;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * The hub: the plugin's lines on `input` and `output` (the bridge's stdin and stdout), and the local clients on the
  * socket at `socketPath`. Resolves with `{ done }` once it listens; `done` settles when the plugin's side ends (its
- * input closes), after every waiting client was told Desktop is gone and the socket was taken away.
+ * input closes), after every waiting client was told Desktop is gone and the socket was taken away, unless a later hub
+ * has put its own there by then.
  */
 export async function startHub({ input, output, socketPath = DEFAULT_SOCKET, log = () => {}, queueMax = QUEUE_MAX, inFlightMax = IN_FLIGHT_MAX }) {
   const clients = new Set();
@@ -191,7 +204,7 @@ export async function startHub({ input, output, socketPath = DEFAULT_SOCKET, log
       }
       return;
     }
-    for (const c of listeners) toClient(c, { t: "delivery", id: msg.id, event: msg.event, ...(msg.context ? { context: msg.context } : {}) });
+    for (const c of listeners) toClient(c, { t: "delivery", id: msg.id, event: msg.event, ...(msg.context ? { context: msg.context } : {}), ...(msg.dm === true ? { dm: true } : {}) });
   };
 
   prepareSocket(socketPath);
@@ -233,14 +246,28 @@ export async function startHub({ input, output, socketPath = DEFAULT_SOCKET, log
       },
     });
   });
+  // Two hubs can overlap: the plugin starts a new bridge without waiting for the old one's end. So each listens on a name of
+  // its own and moves that into place. Node's server.close() deletes the name it listened on, whoever's file is there by
+  // then: that is this hub's own name, gone since the move, and never the shared one. The name is as long as "hub.sock",
+  // since a unix socket's path has room for about a hundred bytes. A bridge killed between the two steps leaves one small
+  // socket file behind, which nobody opens.
+  const ownPath = join(dirname(socketPath), `hub-${randomBytes(3).toString("base64url")}`);
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(socketPath, () => {
+    server.listen(ownPath, () => {
       server.off("error", reject);
       resolve();
     });
   });
-  chmodSync(socketPath, 0o600);
+  let inode;
+  try {
+    chmodSync(ownPath, 0o600);
+    inode = inodeOf(ownPath);
+    renameSync(ownPath, socketPath);
+  } catch (err) {
+    server.close();
+    throw err;
+  }
 
   let finish;
   const done = new Promise((resolve) => (finish = resolve));
@@ -256,12 +283,14 @@ export async function startHub({ input, output, socketPath = DEFAULT_SOCKET, log
       toClient(c, { t: "gone" });
       c.end();
     }
-    server.close();
+    // Only this hub's own socket is taken away: a later hub may have moved its own there. Looked at before the close, since
+    // the inode is surely this hub's only while its socket is open; after that a new file may get the same number.
     try {
-      rmSync(socketPath, { force: true });
+      if (inode !== null && inodeOf(socketPath) === inode) rmSync(socketPath, { force: true });
     } catch {
       // already gone
     }
+    server.close();
     log("bridge: Buzz Desktop's side closed");
     finish();
   };

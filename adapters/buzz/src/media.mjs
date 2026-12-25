@@ -16,8 +16,14 @@ import { join } from "node:path";
 export const MEDIA_MAX_BYTES = 25 * 1024 * 1024;
 /** The most the media folder holds, in bytes: past it, the files fetched longest ago go first. */
 export const MEDIA_DIR_MAX_BYTES = 500 * 1024 * 1024;
-const MEDIA_TIMEOUT_MS = 20_000;
+/** How long a message waits for its files, all of them together: every message behind it, in any room, waits too. */
+export const MEDIA_TIMEOUT_MS = 20_000;
+/** What a file says that was not here when the time was over, the one it cut off too: the agent can still ask for it. */
+const TOO_SLOW = `not fetched: the message's files did not all come within ${MEDIA_TIMEOUT_MS / 1000} seconds; fetch it with media_get`;
 const NAME = /^([0-9a-f]{64})(\.[a-z0-9]{1,8})?$/;
+/** The temporary name a file is written under. One this old was left by a process that was killed while it wrote. */
+const PARTIAL = /^\.[0-9a-f]{64}(\.[a-z0-9]{1,8})?\.[0-9a-f-]{36}$/;
+const PARTIAL_LEFT_MS = 3600_000;
 
 /** Why a fetch did not give a file: a short reason the agent can read. */
 export class MediaError extends Error {}
@@ -25,9 +31,11 @@ export class MediaError extends Error {}
 /**
  * The local copy of one attachment (src/extras.mjs, attachmentsOf): `{ path, size, type }`. Throws a
  * MediaError that says why when the file is not the community's own, is larger than `maxBytes` (said by its
- * tag or found while reading), does not match its sha256, or cannot be fetched.
+ * tag or found while reading), does not match its sha256, or cannot be fetched. `signal` ends the fetch: the
+ * files of one message share one, so that a slow line holds the message up once and not once per file. A file
+ * that is here already is given even after it.
  */
-export async function fetchMedia(file, { relayHttpUrl, signer, authTag, dir, maxBytes = MEDIA_MAX_BYTES, dirMaxBytes = MEDIA_DIR_MAX_BYTES, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now() / 1000) }) {
+export async function fetchMedia(file, { relayHttpUrl, signer, authTag, dir, maxBytes = MEDIA_MAX_BYTES, dirMaxBytes = MEDIA_DIR_MAX_BYTES, signal = AbortSignal.timeout(MEDIA_TIMEOUT_MS), fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now() / 1000) }) {
   const base = relayHttpUrl.replace(/\/+$/, "");
   const prefix = `${base}/media/`;
   if (!file.url.startsWith(prefix)) throw new MediaError("not this community's media; not fetched");
@@ -37,6 +45,7 @@ export async function fetchMedia(file, { relayHttpUrl, signer, authTag, dir, max
   if (file.size !== undefined && file.size > maxBytes) throw new MediaError(`larger than ${maxBytes} bytes; not fetched`);
   const path = join(dir, name);
   if (existsSync(path)) return { path, size: statSync(path).size, type: file.type };
+  if (signal.aborted) throw new MediaError(TOO_SLOW);
   let response;
   try {
     const at = now();
@@ -47,10 +56,10 @@ export async function fetchMedia(file, { relayHttpUrl, signer, authTag, dir, max
         ...(authTag ? { "x-auth-tag": JSON.stringify(authTag) } : {}),
       },
       redirect: "error",
-      signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS),
+      signal,
     });
   } catch {
-    throw new MediaError("could not be fetched");
+    throw new MediaError(signal.aborted ? TOO_SLOW : "could not be fetched");
   }
   if (!response.ok) {
     await response.body?.cancel?.().catch(() => {});
@@ -72,7 +81,7 @@ export async function fetchMedia(file, { relayHttpUrl, signer, authTag, dir, max
       chunks.push(chunk);
     }
   } catch (err) {
-    throw err instanceof MediaError ? err : new MediaError("could not be fetched");
+    throw err instanceof MediaError ? err : new MediaError(signal.aborted ? TOO_SLOW : "could not be fetched");
   }
   if (hash.digest("hex") !== m[1]) throw new MediaError("did not match its sha256; not kept");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -90,11 +99,15 @@ export async function fetchMedia(file, { relayHttpUrl, signer, authTag, dir, max
   return { path, size, type: type || file.type };
 }
 
-/** Removes the media files fetched longest ago (by modification time) until `dir` holds at most `maxTotal` bytes; never `keep`. */
+/** Removes the media files fetched longest ago (by modification time) until `dir` holds at most `maxTotal` bytes; never `keep`. A half-written file a killed process left goes too. */
 export function pruneMedia(dir, maxTotal, keep) {
   let files;
   try {
-    files = readdirSync(dir)
+    const names = readdirSync(dir);
+    for (const n of names.filter((n) => PARTIAL.test(n))) {
+      if (Date.now() - statSync(join(dir, n)).mtimeMs > PARTIAL_LEFT_MS) rmSync(join(dir, n), { force: true });
+    }
+    files = names
       .filter((n) => NAME.test(n))
       .map((n) => {
         const st = statSync(join(dir, n));

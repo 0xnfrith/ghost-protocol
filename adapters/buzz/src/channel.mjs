@@ -44,7 +44,7 @@ import { SenderAllowlist } from "./allowlist.mjs";
 import { RelayClient, RelayError } from "./client.mjs";
 import { ConfigError, loadConfig, parsePublicKey, relayHttpUrl, setting } from "./config.mjs";
 import { inOrder, signerFromEnv } from "./signer.mjs";
-import { Activity, activitySettings } from "./activity.mjs";
+import { Activity, activitySettings, typingTemplate } from "./activity.mjs";
 import { acquireLock } from "./lock.mjs";
 import { AnswerMarks, marksFileFor } from "./marks.mjs";
 import { createLog } from "./log.mjs";
@@ -72,7 +72,6 @@ import { changeNotification, INSTRUCTIONS, messageNotification } from "./notify.
 import { messageLink } from "./message-link.mjs";
 
 const VERSION = "0.3.0";
-const SLACK_SECONDS = 120;
 
 // stderr only until the settings say where the log file is.
 let log = createLog();
@@ -220,7 +219,6 @@ const now = () => Math.floor(Date.now() / 1000);
 let state;
 try {
   state = new State(stateFile, {
-    slack: SLACK_SECONDS,
     now,
   }).load();
 } catch {
@@ -459,6 +457,22 @@ function mediaSetting() {
   return { dir: dir ?? join(config.stateDir, "media"), maxBytes: config.mediaMaxBytes };
 }
 
+/**
+ * The working dots while a message's files are on their way: over a slow line that takes a while, and the agent must not
+ * look idle meanwhile. They are pulses of their own, beside the activity's: the message is not delivered yet, so no turn
+ * may count it as its own, and the dots of a turn that runs elsewhere stay where they are. Returns what ends them. A
+ * message that is delivered goes on with the activity's dots; one that is not, after all, has none from then on.
+ */
+function fetchingDots({ channel, event, root }) {
+  if (!activity?.typing) return () => {};
+  const pulse = () => {
+    if (activity.ready()) activity.publish(typingTemplate({ channel, root, parent: root ? event : null, at: Math.floor(Date.now() / 1000) }));
+  };
+  const timer = setInterval(pulse, activity.typingMs);
+  pulse();
+  return () => clearInterval(timer);
+}
+
 /** How long a stop waits for the last events to be signed and sent. */
 const GOODBYE_MS = 1000;
 let stopping = false;
@@ -471,6 +485,7 @@ const listener = new RelayListener({
   allows: (pubkey) => allowlist.allows(pubkey),
   allowsSettled: () => allowlist.settled(),
   media: mediaSetting(),
+  onFetching: fetchingDots,
   // Every attribute is either from the allowlist or checked by rejectReason
   // (hex ids and keys, a sane timestamp), or a name cut to one safe line
   // (src/extras.mjs, attributeLabel); a value that fails a check is left out.

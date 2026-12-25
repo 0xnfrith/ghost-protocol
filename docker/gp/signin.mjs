@@ -360,7 +360,7 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
 
 /** Marks messages as delivered in the channel's state (id and time), so that the channel never gives them to the agent. */
 export function markDelivered(file, messages, { State, now = () => Math.floor(Date.now() / 1000) } = {}) {
-  const state = new State(file, { slack: 120, now }).load();
+  const state = new State(file, { now }).load();
   for (const m of messages) state.seen.set(m.id, m.created_at);
   state.save();
 }
@@ -516,7 +516,7 @@ export async function signinBuzz(out, deps = {}) {
   // A sign-in that ended, on a box that has been up for long: the owner's words are read from now on, and what came before was the agent's.
   const again = (deps.again ?? existsSync(L.signedIn)) === true;
   const from = again ? Math.floor(Date.now() / 1000) : waitFrom(readJson(L.hosted).booted_at, Date.now());
-  new State(file, { slack: 120, now: () => from }).load();
+  new State(file, { now: () => from }).load();
   const tools = deps.tools ?? buzzTools({ url: s.relay, signer: s.signer, authTag: s.authTag, owner: s.owner, Client: RelayClient, dm: (who) => openDm({ owner: who, relay: s.relay, authTag: s.authTag }) });
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-signin: ${line}\n`);
   out.header();
