@@ -44,8 +44,8 @@ for _ in $(seq 30); do curl -fsS "http://127.0.0.1:$port/v2/" >/dev/null 2>&1 &&
 image=$registry/acme/ghost-protocol
 
 # The base image: the Dockerfile's own, with the stand-ins before everything else on the PATH.
-from=$(sed -n 's/^FROM \(node:[^ ]*\)$/\1/p' "$ROOT/docker/Dockerfile")
-[ -n "$from" ] || { echo "FAIL  no FROM node:... line for the runtime in docker/Dockerfile"; exit 1; }
+from=$(sed -n 's/^ARG NODE_IMAGE=\(node:[^ ]*@sha256:[0-9a-f]\{64\}\)$/\1/p' "$ROOT/docker/Dockerfile")
+[ -n "$from" ] || { echo "FAIL  no ARG NODE_IMAGE=node:...@sha256:... line in docker/Dockerfile"; exit 1; }
 mkdir -p "$T/base/bin" "$T/bin"
 cat >"$T/base/bin/apt-get" <<'STUB'
 #!/bin/sh

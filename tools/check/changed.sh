@@ -40,7 +40,8 @@ every_file_is_placed() {
 }
 changed_under() { local f; for f in "${files[@]}"; do case "$f" in "$1"*) return 0 ;; esac; done; return 1; }
 
-handled() { return 1; }
+# a file that a part below tests by its folder
+handled() { case "$1" in tools/pr-scan/*) return 0 ;; *) return 1 ;; esac; }
 adapter_tests() { cd adapters/buzz && npm ci --ignore-scripts && node --test "$@"; }
 run_changed() { # [<since>]
   local t image=no install=() adapter=() node_tests=() tools=()
@@ -74,6 +75,9 @@ run_changed() { # [<since>]
   if changed_under .github/tests-to-run; then part tests-to-run node --test .github/tests-to-run.test.mjs; tests+=(.github/tests-to-run.test.mjs); fi
   if changed_under .github/carry-verdict; then part carry-verdict node --test .github/carry-verdict.test.mjs; tests+=(.github/carry-verdict.test.mjs); fi
   if changed_under .github/merge-by-policy/; then part merge-by-policy python3 -I .github/merge-by-policy/test_merge_by_policy.py; tests+=(.github/merge-by-policy); fi
+  if changed_under tools/pr-scan/; then part pr-scan-tests node --test tools/pr-scan/test/*.test.mjs; tests+=(tools/pr-scan/test); fi
+  # what CI scans the pull request for (keys, movable actions, hidden characters, known holes), before the branch is pushed: a key that was pushed is known
+  part pr-scan node tools/pr-scan/scan.mjs --head "$commit"
   part install-test /bin/bash install/test/run.sh "${install[@]}"
   [ ${#adapter[@]} -eq 0 ] || part adapter-tests adapter_tests "${adapter[@]}"
   [ ${#node_tests[@]} -eq 0 ] || part node-tests env ROLLOUT_CHECK_TEST_REQUIRE=1 node --test "${node_tests[@]}"

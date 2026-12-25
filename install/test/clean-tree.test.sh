@@ -3,7 +3,8 @@
 # carry an operator's internal names, links, keys or addresses.
 #   - a denylist of words (built from pieces below, so this file holds none);
 #   - no 64-hex string (a stray key) outside the pins (install/pins.env,
-#     .github/workflows/) and the fixtures;
+#     .github/workflows/, tools/pr-scan/tools.json, an image's digest in
+#     docker/Dockerfile) and the fixtures;
 #   - no email address except example domains and git@github.com.
 # Only the files that tools/publish/allowlist names are scanned (the folders that stay internal may hold what the public tree must not).
 # Tests use the instance example/instance.
@@ -113,10 +114,12 @@ if [ -x "$PUBLIC_SCAN" ]; then
 fi
 
 # 64-hex strings: pins are 64 hex by design (the installer's in pins.env, CI's
-# own tools in .github/workflows/), and fixtures
-# may hold test values.
-hits="$(scan -E '[0-9a-fA-F]{64}' "^install/pins\\.env\$|^\\.github/workflows/|^install/test/fixtures/|^$SELF\$")"
-if [ -z "$hits" ]; then ok "no 64-hex string outside the pins (pins.env, .github/workflows/) and the fixtures"
+# own tools in .github/workflows/, the scanners' in tools/pr-scan/tools.json),
+# and fixtures may hold test values. In docker/Dockerfile only an image's
+# digest passes: 64 hex right after "@sha256:".
+hits="$(scan -E '[0-9a-fA-F]{64}' "^install/pins\\.env\$|^\\.github/workflows/|^tools/pr-scan/tools\\.json\$|^install/test/fixtures/|^$SELF\$" \
+    | grep -vE '^docker/Dockerfile:[0-9]+:[^@]*@sha256:[0-9a-f]{64}$' || true)"
+if [ -z "$hits" ]; then ok "no 64-hex string outside the pins (pins.env, .github/workflows/, tools/pr-scan/tools.json, the image's digest) and the fixtures"
 else bad "64-hex strings found (file:line):"; printf '%s\n' "$hits" | cut -d: -f1,2 | sed 's/^/      /'; fi
 
 # Email addresses: only example domains, and git@github.com (an ssh address).

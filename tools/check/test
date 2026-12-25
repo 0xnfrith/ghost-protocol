@@ -92,13 +92,13 @@ EOF
 
   echo 'export const a = 2;' >"$repo/adapters/buzz/src/a.mjs"; echo x >"$repo/docs/x.md"; g add -A; g commit -qm change
   if changed ./tools/check/check changed; then ok "changed is green"; else bad "changed: $(cat "$tmp/out")"; fi
-  if [ "$(cat "$tmp/calls")" = "$(printf 'install clean-tree pins\nnode --test test/a.test.mjs')" ]; then ok "only the test that covers the change runs, and the quick guards"; else bad "it ran: $(cat "$tmp/calls")"; fi
+  if [ "$(cat "$tmp/calls")" = "$(printf 'node tools/pr-scan/scan.mjs --head %s\ninstall clean-tree pins\nnode --test test/a.test.mjs' "$(git -C "$repo" rev-parse HEAD)")" ]; then ok "only the test that covers the change runs, and the quick guards and the scan"; else bad "it ran: $(cat "$tmp/calls")"; fi
   if grep -q '^left to CI: docs/x.md' "$tmp/out" && grep -qx 'left=docs/x.md' "$(rec).changed" && grep -q '^tests=adapters/buzz/test/a.test.mjs ' "$(rec).changed"; then ok "the record names what ran and what is left to CI"; else bad "the record: $(cat "$(rec).changed")"; fi
   if [ ! -f "$(rec)" ]; then ok "the full run's record is not written"; else bad "the full run's record is written"; fi
 
   since="$(git -C "$repo" rev-parse HEAD)"
   echo ': fixed' >"$repo/install/boot.sh"; g commit -qam fix
-  if changed ./tools/check/check changed --since "$since" && [ "$(cat "$tmp/calls")" = "install boot clean-tree pins" ] && [ ! -f "$(rec).changed" ]; then ok "--since tests the fix alone and writes no record"; else bad "--since: $(cat "$tmp/calls" "$tmp/out")"; fi
+  if changed ./tools/check/check changed --since "$since" && [ "$(cat "$tmp/calls")" = "$(printf 'node tools/pr-scan/scan.mjs --head %s\ninstall boot clean-tree pins' "$(git -C "$repo" rev-parse HEAD)")" ] && [ ! -f "$(rec).changed" ]; then ok "--since tests the fix alone and writes no record"; else bad "--since: $(cat "$tmp/calls" "$tmp/out")"; fi
   if changed NODE_EXIT=1 ./tools/check/check changed; then bad "a red test writes no record"; else
     [ ! -f "$(rec).changed" ] && ok "a red test writes no record" || bad "a red test wrote a record"
   fi

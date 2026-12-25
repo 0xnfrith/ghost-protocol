@@ -18,8 +18,8 @@
 # of rows (ROWS) in .github/tests-to-run.test.mjs, the `outputs` of the `changes` job, a job below that calls the workflow, and the
 # `needs` of `all-tests`. If one of these is missing, `changes`, `all-tests` or install-test's check of the workflows fails and says so.
 #
-# The short jobs. `changes` and `all-tests` here, the marking job of evals.yml and merge-by-policy-wake.yml only choose, add up, mark or wake, in about a minute
-# or less. The repository variable GP_CI_FAST_RUNS_ON can name runners kept for them, as JSON (for example ["self-hosted","<label>"]), so that they do not wait
+# The short jobs. `changes` and `all-tests` here, the marking job of evals.yml, merge-by-policy-wake.yml and pr-scan of gates.yml only choose, add up, mark, wake
+# or read what a pull request changed, in about a minute or less. The repository variable GP_CI_FAST_RUNS_ON can name runners kept for them, as JSON (for example ["self-hosted","<label>"]), so that they do not wait
 # in line behind the long tests. Unset, they run where GP_CI_RUNS_ON says (install-test.yml), and with neither set, on GitHub's runner. A job that runs the
 # tests of the product, builds an image or takes minutes never reads it: one such job holds up every short one. .github/short-jobs.test.mjs holds the list.
 # If those runners are down while the variable is set, `all-tests` waits and nothing merges. The way back: delete the variable, and new runs go where they went
@@ -201,6 +201,9 @@ jobs:
     name: gates
     needs: changes
     if: ${{ needs.changes.outputs.gates == 'true' }}
+    permissions:
+      contents: read
+      actions: read # the artifact with the scanners that an earlier job kept
     uses: ./.github/workflows/gates.yml
 
   all-tests:

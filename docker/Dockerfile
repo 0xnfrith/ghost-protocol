@@ -1,8 +1,14 @@
 # GHOST Protocol agent, one Linux image for Linux, macOS and Windows (Docker Desktop).
 # Build from the repo root:  docker build -f docker/Dockerfile -t ghost-protocol:dev .
 
+# The base of both stages is one exact image, by its digest: a tag can name another image later, and a build must
+# not change without a commit here. The digest is of the index that has every platform. To move it (a newer Node 22,
+# or Debian's fixes in the same one), take the tag's digest now and change the line below:
+#   docker buildx imagetools inspect node:22-bookworm-slim
+ARG NODE_IMAGE=node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+
 # --- stage 1: build buzz-mcp from the pinned block/buzz-app commit ---
-FROM node:22-bookworm-slim AS buzzmcp
+FROM ${NODE_IMAGE} AS buzzmcp
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY adapters/buzz/buzz-mcp.pin adapters/buzz/scripts/build-buzz-mcp.sh /src/adapters/buzz/
@@ -12,7 +18,7 @@ RUN mkdir -p /src/adapters/buzz/scripts && mv /src/adapters/buzz/build-buzz-mcp.
     && rm -rf /out/buzz-app /out/pnpm-store
 
 # --- stage 2: the runtime ---
-FROM node:22-bookworm-slim
+FROM ${NODE_IMAGE}
 # What changes in every release (its version, its files) stands below the two big steps, the system packages and Claude Code: a
 # release then reuses both as they are (tools/release/ci/run), and an update downloads only what changed. Declare no build
 # argument above them but the one that is meant to make them new: every RUN below an ARG is a new step when its value changes.

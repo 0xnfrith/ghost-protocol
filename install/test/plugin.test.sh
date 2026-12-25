@@ -10,11 +10,11 @@
 #   - plugin.json declares no dependency. Claude Code does not load a plugin
 #     whose dependency is missing, and GHOST Protocol (with its Buzz channel)
 #     must load whether or not security-guidance is there.
-#   - The installer's step 11 installs security-guidance at user scope when it
-#     is missing there, adding the official marketplace first when needed. A
-#     copy at project or local scope does not count, and no project's
-#     settings change the answer (claude runs from /). A failure is a warning
-#     and a SKIP line, and the run goes on to the end.
+#   - The installer's step 11 names security-guidance when it is missing at
+#     user scope, with the two commands that add it, and never installs it or
+#     adds its marketplace: that is the owner's choice. A copy at project or
+#     local scope does not count, and no project's settings change the answer
+#     (claude runs from /). The run goes on to the end.
 #   - Claude Code's JSON is read the same way pretty or compact, in any key
 #     order, with nested objects, and even when the command exits non-zero;
 #     output that is not JSON is read as "nothing there".
@@ -67,14 +67,17 @@ with_sg() {
 I=(--instance example/instance --yes)
 went_on() { out_has '== 16\. status'; }
 
-# 1. Missing, and the official marketplace not added: both are added.
+# 1. Missing: named with the two commands, and nothing is added.
+named() { out_has "SKIP +security +$SG not installed \\(recommended, not needed\\): claude plugin install $SG"; }
+untouched() { ! grep -qE '^claude plugin (install|marketplace add)( |$)' "$T/state/calls"; }
 fresh
 t_install "${I[@]}"
 check "missing: exit 0" rc_is 0
-check "missing: the official marketplace is added" called "claude plugin marketplace add"
-check "missing: security-guidance is installed" called "claude plugin install"
-check "missing: DONE" out_has "DONE +security +$SG installed"
-check "missing: installed at user scope, named explicitly" grep -qx "$SG enabled user" "$T/state/claude.plugins"
+check "missing: a SKIP line with the command" named
+check "missing: says how to add the marketplace" out_has "claude plugin marketplace add anthropics/claude-plugins-official\$"
+check "missing: neither the plugin nor its marketplace is added" untouched
+check "missing: no warning, since nothing went wrong" out_lacks "WARNING: .*security-guidance"
+check "missing: the run went on" went_on
 check "missing: GHOST Protocol's plugin is refreshed, not installed again" out_has "OK +gp-plugin +$GP installed and enabled"
 
 # 2. Already installed and enabled: nothing to do.
@@ -95,65 +98,33 @@ check "disabled: OK, left as it is" out_has "OK +security +.*disabled by choice 
 check "disabled: no install" not_called "claude plugin install"
 check "disabled: the run went on" went_on
 
-# 4. The official marketplace already added: only the install.
+# 4. The official marketplace already added: the same.
 fresh
 echo "claude-plugins-official" >>"$T/state/claude.marketplaces"
 t_install "${I[@]}"
-check "marketplace there: not added again" not_called "claude plugin marketplace add"
-check "marketplace there: installed" out_has "DONE +security"
+check "marketplace there: named" named
+check "marketplace there: not installed" untouched
 
-# 5. The install fails: a warning, a SKIP line, and the run goes on to the end.
-fresh
-touch "$T/state/claude.plugin-install-fails"
-t_install "${I[@]}"
-check "install fails: exit 0" rc_is 0
-check "install fails: a warning" out_has "WARNING: $SG was not installed: claude plugin install failed"
-check "install fails: says GHOST Protocol runs without it" out_has 'WARNING: GHOST Protocol runs without it'
-check "install fails: SKIP" out_has "SKIP +security +$SG not installed"
-check "install fails: no FAIL line" out_lacks '^  FAIL '
-check "install fails: the run went on" went_on
-
-# 6. The official marketplace can't be added: a warning, no install tried.
-fresh
-touch "$T/state/claude.marketplace-add-fails"
-t_install "${I[@]}"
-check "marketplace add fails: exit 0" rc_is 0
-check "marketplace add fails: a warning" out_has 'WARNING: .* could not add the official marketplace'
-check "marketplace add fails: no install tried" not_called "claude plugin install"
-check "marketplace add fails: the run went on" went_on
-check "marketplace add fails: SKIP" out_has "SKIP +security"
-
-# 7. The install says yes but the plugin is not listed: a warning.
-fresh
-touch "$T/state/claude.plugin-install-noop"
-t_install "${I[@]}"
-check "install lists nothing: exit 0" rc_is 0
-check "install lists nothing: SKIP" out_has "SKIP +security"
-check "install lists nothing: says why" out_has 'not listed as enabled at user scope after the install'
-check "install lists nothing: the run went on" went_on
-
-# 8. A dry run: planned, read-only.
+# 5. A dry run says the same.
 fresh
 t_install "${I[@]}" --dry-run
 check "dry run: exit 0" rc_is 0
-check "dry run: PLAN" out_has "PLAN +security +would install $SG"
-check "dry run: prints the marketplace it would add" out_has 'would run: claude plugin marketplace add anthropics/claude-plugins-official$'
-check "dry run: prints the install, at user scope" out_has "would run: claude plugin install $SG --scope user\$"
-check "dry run: no marketplace added" not_called "claude plugin marketplace add"
-check "dry run: no install" not_called "claude plugin install"
+check "dry run: named" named
+check "dry run: plans no install of it" out_lacks "would run: claude plugin install $SG"
+check "dry run: nothing added" untouched
 
 # 9. Only the user scope counts.
-#    (A) A copy installed for one project (local scope): installed for the user too.
+#    (A) A copy installed for one project (local scope) is not the user's.
 fresh
 echo "$SG enabled local" >>"$T/state/claude.plugins"
 t_install "${I[@]}"
-check "local copy only: installed at user scope" out_has "DONE +security"
-check "local copy only: the user-scope line" grep -qx "$SG enabled user" "$T/state/claude.plugins"
+check "local copy only: named" named
+check "local copy only: not installed" untouched
 #    (B) Enabled at project scope only: the same.
 fresh
 echo "$SG enabled project" >>"$T/state/claude.plugins"
 t_install "${I[@]}"
-check "project copy only: installed at user scope" out_has "DONE +security"
+check "project copy only: named" named
 #    (C) A project that disables it, around wherever the installer runs: no
 #        effect, since claude runs from /.
 fresh
@@ -161,10 +132,6 @@ echo "$SG enabled" >>"$T/state/claude.plugins"
 touch "$T/state/claude.cwd-disables"
 t_install "${I[@]}"
 check "a project disables it: still OK at user scope" out_has "OK +security +$SG installed and enabled \(user scope\)"
-fresh
-touch "$T/state/claude.cwd-disables"
-t_install "${I[@]}"
-check "a project disables it: a fresh install still reads as DONE" out_has "DONE +security"
 #    Disabled at user scope, enabled for one project: the user's choice stands.
 fresh
 printf '%s disabled user\n%s enabled local\n' "$SG" "$SG" >>"$T/state/claude.plugins"
@@ -186,15 +153,14 @@ fresh
 echo "$SG enabled local" >>"$T/state/claude.plugins"
 touch "$T/state/claude.json-reordered" "$T/state/claude.json-compact"
 t_install "${I[@]}"
-check "a nested object that claims user scope: not believed" out_has "DONE +security"
+check "a nested object that claims user scope: not believed" named
 
 # 11. plugin list and marketplace list that fail.
-#     Not JSON: read as nothing there; the install is tried, and since the
-#     list still can't be read, a warning; the run goes on.
+#     Not JSON: read as nothing there, so it is named; the run goes on.
 fresh
 touch "$T/state/claude.list-garbage"
 t_install "${I[@]}"
-check "plugin list not JSON: security-guidance is a SKIP" out_has "SKIP +security"
+check "plugin list not JSON: security-guidance is named" named
 check "plugin list not JSON: GHOST Protocol's own plugin cannot be confirmed: FAIL" out_has "FAIL +gp-plugin +$GP is not listed as enabled at user scope after the install"
 check "plugin list not JSON: exit 1, and the run stops before the service step" sh -c "[ $RC -eq 1 ] && ! grep -q '== 14\. service' '$OUT'"
 #     JSON, then a non-zero exit: the JSON counts.
@@ -206,19 +172,16 @@ check "plugin list JSON with exit 1: read" out_has "OK +security"
 fresh
 touch "$T/state/claude.mlist-garbage"
 t_install "${I[@]}"
-check "marketplace list not JSON: the marketplace is added, then the install" out_has "DONE +security"
 check "marketplace list not JSON: exit 0" rc_is 0
 fresh
-echo "claude-plugins-official" >>"$T/state/claude.marketplaces"
 touch "$T/state/claude.mlist-json-fails"
 t_install "${I[@]}"
 check "marketplace list JSON with exit 1: read, not added again" not_called "claude plugin marketplace add"
-check "marketplace list JSON with exit 1: installed" out_has "DONE +security"
 
 # 12. A dry run on a machine with no Claude Code yet.
 t_new; t_stub curl; t_stub sudo; t_make_instance "$FIX/manifests/good.toml"
 t_install "${I[@]}" --dry-run
-check "no claude, dry run: PLAN" out_has 'PLAN +security +would install .* once Claude Code is there'
+check "no claude, dry run: named" named
 check "no claude, dry run: GHOST Protocol's plugin planned too" out_has "PLAN +gp-plugin +would install $GP from $SRC .* once Claude Code is there"
 
 # ---------------------------------------------------------------- GHOST Protocol's own plugin
@@ -266,13 +229,12 @@ echo "ghost-protocol $T/elsewhere" >"$T/state/claude.marketplaces"
 t_install "${I[@]}" --dry-run
 check "GP elsewhere, dry run: FAIL" out_has "FAIL +gp-plugin +the ghost-protocol marketplace comes from"
 
-# 16. Its install fails: FAIL, the run stops; security-guidance is still in.
+# 16. Its install fails: FAIL, and the run stops.
 bare
 echo "$GP" >"$T/state/claude.plugin-install-fails"
 t_install "${I[@]}"
 check "GP install fails: exit 1" rc_is 1
 check "GP install fails: FAIL" out_has "FAIL +gp-plugin +claude plugin install $GP failed"
-check "GP install fails: security-guidance installed anyway" out_has "DONE +security"
 check "GP install fails: the run stops before the service step" out_lacks '== 14\. service'
 
 finish_tests

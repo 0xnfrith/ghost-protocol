@@ -1,7 +1,8 @@
-# The two scans that every change calls, because a change anywhere can add
-# what they look for: a secret scan of the whole history, and the scan of the
-# tree for internal names, stray keys and email addresses (clean-tree, which
-# install-test also runs). tests.yml calls this workflow; its `all-tests`
+# The scans that every change calls, because a change anywhere can add what
+# they look for: a secret scan of the whole history, the scan of the tree for
+# internal names, stray keys and email addresses (clean-tree, which
+# install-test also runs), and the scan of the pull request itself (pr-scan:
+# keys, movable actions, hidden characters, known holes in new packages). tests.yml calls this workflow; its `all-tests`
 # check is the one in .github/required-checks (which tools/ruleset/ruleset
 # turns into the branch ruleset); .github/CODEOWNERS lists the paths that
 # also need a person.
@@ -74,6 +75,70 @@ jobs:
         run: node --test .github/secret-scan.test.mjs
       - name: scan every commit for keys, tokens and passwords
         run: bash .github/secret-scan.sh "$RUNNER_TEMP/gitleaks" .
+
+  # What this pull request brings: keys in its commits, actions that are not pinned, text from outside in a command, hidden characters
+  # in the files agents read, known holes, and the Scorecard mark of each new package. tools/pr-scan/README.md says which rules block.
+  # A pull request does not judge itself: the first step takes the scan out of main, and that copy reads the pull request. This file and
+  # tests.yml are what no program can guard, since a pull request runs its own copy of them: the scan names them first when they change,
+  # and the reviewer reads them before all else.
+  # No secret. The log and the summary name a found key by its file, its line and its kind, never by its value. A push and a merge
+  # group pass at once: both bring only commits that a pull request's run has read. A short job (tests.yml, "The short jobs").
+  pr-scan:
+    runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # the artifact with the scanners that an earlier job kept
+    env:
+      # the branch's own head, never the merge commit GitHub makes for the run
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PR_SCAN_TOOLS: ${{ github.workspace }}/pr-scan-tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .github/check/node-version
+      # What judges is the scan as main has it now, in a folder of its own, and nothing of the pull request runs before it has ended. Only
+      # the pull request that brings the scan is judged by its own copy.
+      - name: Take the scan out of main
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          # the whole name: a tag called origin/main would come first
+          from="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')"
+          if [ -z "$(git ls-tree --name-only "$from" tools/pr-scan/scan.mjs)" ]; then from="$HEAD_SHA"; fi
+          mkdir "$RUNNER_TEMP/main"
+          GIT_INDEX_FILE="$RUNNER_TEMP/main.index" git --work-tree="$RUNNER_TEMP/main" checkout --quiet "$from" -- tools/pr-scan
+      # gitleaks and zizmor, from the artifact that an earlier job kept: no run waits for their makers' pages or fails by them. The scan reads one file for each out of it, checks that against its pin, and unpacks nothing.
+      - name: Take the kept scanners
+        if: github.event_name == 'pull_request'
+        id: tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node "$RUNNER_TEMP/main/tools/pr-scan/scan.mjs" tools --to "$PR_SCAN_TOOLS" >> "$GITHUB_OUTPUT"
+      - name: Keep the scanners for the next job
+        if: steps.tools.outputs.keep != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.tools.outputs.keep }}
+          path: pr-scan-tools
+          retention-days: 7
+          overwrite: true
+      - name: Scan
+        if: github.event_name == 'pull_request'
+        run: node "$RUNNER_TEMP/main/tools/pr-scan/scan.mjs" --head "$HEAD_SHA"
+      # Last, since these are the pull request's own code. They run in a folder of their own too, with the workflows, which one of them reads.
+      - name: The tests of this branch's copy of the scan
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/branch"
+          GIT_INDEX_FILE="$RUNNER_TEMP/branch.index" git --work-tree="$RUNNER_TEMP/branch" checkout --quiet "$HEAD_SHA" -- tools/pr-scan .github/workflows
+          node --test "$RUNNER_TEMP"/branch/tools/pr-scan/test/*.test.mjs
 
   # A release bump changes the version and the notes alone (tools/release/bump-only): a pull request from release/next that changes
   # anything else is red here, and all-tests with it, so the check is required. Every other pull request, push and merge group passes

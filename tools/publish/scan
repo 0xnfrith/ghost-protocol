@@ -29,7 +29,8 @@ The rules:
   - the internal words: every line of each --words file, or of tools/publish/internal/words.txt when none is given (a line is a
     Python regular expression, matched without regard to case; a line starting with cs: is case-sensitive; # starts a comment).
     That list is internal-only and is not on the allowlist. With no list the scan stops (exit 2), unless --public-only is given;
-  - a 64-hex string (a stray key), in a tree except where a fixture or a pin has one by design, and in every commit;
+  - a 64-hex string (a stray key), in a tree except where a fixture or a pin has one by design, and in every commit. In the files of
+    HEX64_PIN_IN below only a pin in its written form passes: the 64 hex right after the prefix given there;
   - an email address in a tree, except an example domain and git@github.com;
   - a path under evals/, docs/plans/ or the scan's internal folder (what tools/publish/export never exports) in a tree;
   - with --public, for a commit that is about to be public: every address other than --allow-email ones, any header besides tree,
@@ -93,6 +94,9 @@ PUBLIC_SERVER = re.compile(r"(?<![A-Za-z0-9.-])(?<![^\x00-\x7f])buzz-mega" "tech
 HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 # Where a 64-hex string is there by design: the installer's pins, CI's pinned tools, and fixtures.
 HEX64_OK = re.compile(r"^(install/pins\.env|\.github/workflows/.*|install/test/fixtures/.*|install/test/clean-tree\.test\.sh)$")
+# Two more files hold pins, and only as pins: exactly 64 hex right after this prefix (an image's digest, a scanner's checksum). Any other
+# 64-hex string in them is still a hit.
+HEX64_PIN_IN = {"docker/Dockerfile": "@sha256:", "tools/pr-scan/tools.json": '"sha256:'}
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 EMAIL_OK = re.compile(r"@example\.(com|org|net)$|^git@github\.com$", re.I)
 MAX_SHOWN = 100
@@ -213,6 +217,12 @@ def line_of(text, pos):
     return text.count("\n", 0, pos) + 1
 
 
+def is_pin(text, m, path):
+    """Whether the 64-hex string m of the file at path is a pin in the form that HEX64_PIN_IN allows there."""
+    prefix = HEX64_PIN_IN.get(path)
+    return prefix is not None and text.endswith(prefix, 0, m.start()) and not re.match(r"[0-9A-Za-z]", text[m.end():m.end() + 1])
+
+
 def scan_text(hits, where_of, text, rules, path=None, emails="tree", allow=()):
     """where_of(line) names a place. emails: 'tree' (example domains only), 'public' (only `allow`), or None. The text is read as it
     is and normalised (see normalised); the two readings have the same lines, so a place is the same in both."""
@@ -228,7 +238,7 @@ def scan_one(hits, where_of, text, rules, path, emails, allow):
         for m in rx.finditer(text):
             hits.add(where_of(line_of(text, m.start())), name)
     for m in HEX64.finditer(text):
-        if path is None or not HEX64_OK.match(path):
+        if path is None or not (HEX64_OK.match(path) or is_pin(text, m, path)):
             hits.add(where_of(line_of(text, m.start())), "hex64 (a stray key)")
     if emails:
         for m in EMAIL.finditer(text):

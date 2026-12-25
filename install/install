@@ -22,8 +22,8 @@
 #                   11: GHOST Protocol's own plugin, from this checkout as a
 #                       directory marketplace, at user scope (installed, or
 #                       refreshed when it is there; a failure stops the run),
-#                       and Anthropic's security-guidance plugin (installed if
-#                       missing; a failure is a warning)
+#                       and Anthropic's security-guidance plugin (named when it
+#                       is missing, with the commands to add it; never installed)
 #                   14: the memory guard (earlyoom on Debian and Ubuntu; the
 #                       manifest's [memory_guard]) and the auto-mode guard (a
 #                       systemd timer; the manifest's [automode_guard]), where

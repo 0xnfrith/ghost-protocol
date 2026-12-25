@@ -13,8 +13,8 @@
 # (`node-version-file`), and this script refuses to run a row with any other Node. Python and the rest are the runner's own, as in CI.
 #
 # THE ROWS it cannot run on a builder's machine are SKIPPED BY NAME, with the reason, and never counted as passed: `blackout-test` (CI runs it on
-# macOS too, with Homebrew's ImageMagick and Tesseract), `evals` (a real agent signed in with CI's secret Claude token), and the secret scan of
-# `gates` (CI fetches its pinned gitleaks; this script runs the rest of `gates`).
+# macOS too, with Homebrew's ImageMagick and Tesseract), `evals` (a real agent signed in with CI's secret Claude token), and the secret scan of the
+# whole history in `gates` (CI fetches its pinned gitleaks; this script runs the rest of `gates`, the scan of the branch among it).
 #
 # THE RECORD (the same in every repository of ours, so a pull request can be opened only from a commit whose change was tested): on a green run with no row named,
 # ~/.gp/checks/<owner>/<repo>/<commit> and the log beside it, <commit>.log. key=value lines: repo, commit, tree, clean, result, started, ended, ran,
@@ -54,7 +54,7 @@ run_row() {
       done
       return "$rc"
       ;;
-    gates) bash install/test/run.sh clean-tree && python3 -I .github/merge-by-policy/test_merge_by_policy.py ;;
+    gates) bash install/test/run.sh clean-tree && python3 -I .github/merge-by-policy/test_merge_by_policy.py && node --test tools/pr-scan/test/*.test.mjs && node tools/pr-scan/scan.mjs ;;
     *) echo "check: no row $1"; return 2 ;;
   esac
 }
@@ -65,8 +65,8 @@ skip_reason() {
     *) echo "" ;;
   esac
 }
-# The rows that run Node, and so need the pinned one. install-test and gates run on the runner's own shell and Python (install-test also on macOS).
-needs_node() { case "$1" in adapter-tests | rollout-check-test | backlog-test | tool-tests) return 0 ;; *) return 1 ;; esac; }
+# The rows that run Node, and so need the pinned one. install-test runs on the runner's own shell and Python (also on macOS).
+needs_node() { case "$1" in adapter-tests | rollout-check-test | backlog-test | tool-tests | gates) return 0 ;; *) return 1 ;; esac; }
 KNOWN="install-test blackout-test adapter-tests rollout-check-test backlog-test tool-tests evals gates"
 
 MODE=full SINCE=""

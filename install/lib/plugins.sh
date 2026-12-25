@@ -26,12 +26,12 @@
 # when the instance starts again. A changed buzz-mcp pin is a warning with the
 # build command: buzz-mcp is built by hand for now.
 #
-# Anthropic's security-guidance plugin, installed at user scope when it is
-# missing there. GHOST Protocol recommends security-guidance but never needs
-# it. plugin.json declares no dependency on it, because Claude Code does not
-# load a plugin whose dependency is missing, and GHOST Protocol must load (and
-# with it the Buzz channel) whether or not security-guidance is there. So a
-# failure there is a warning and a SKIP line, and the run goes on.
+# Anthropic's security-guidance plugin is named and never installed: what runs
+# in an agent beside GHOST Protocol is its owner's choice. GHOST Protocol
+# recommends it but never needs it. plugin.json declares no dependency on it,
+# because Claude Code does not load a plugin whose dependency is missing, and
+# GHOST Protocol must load (and with it the Buzz channel) whether or not
+# security-guidance is there. One that is there is left as it is.
 #
 # Only the user scope counts. A copy installed for one project (project or
 # local scope) does not cover the instance, and every claude call runs from /,
@@ -43,7 +43,6 @@
 SECURITY_PLUGIN="security-guidance@claude-plugins-official"
 GP_PLUGIN="ghost-protocol@ghost-protocol"
 GP_MARKETPLACE="ghost-protocol"
-OFFICIAL_MARKETPLACE="claude-plugins-official"
 OFFICIAL_MARKETPLACE_SOURCE="anthropics/claude-plugins-official"
 
 # claude, run from / so no project's settings apply; it never prompts.
@@ -108,20 +107,6 @@ $(printf '%s\n' "$out" | json_entries)
 EOF
 }
 
-marketplace_added() {   # name
-    local out names
-    out="$(plugin_claude plugin marketplace list --json 2>/dev/null)" || true
-    names="$(printf '%s\n' "$out" | json_entries | cut -f 4)"
-    case "
-$names
-" in
-        *"
-$1
-"*) return 0 ;;
-    esac
-    return 1
-}
-
 # Where the marketplace of that name comes from: "<source>\t<path>" (path
 # only for a directory), or nothing when it is not added.
 marketplace_source() {   # name
@@ -139,59 +124,23 @@ plugin_run() {   # args for claude
     return 1
 }
 
-plugins_skip() {   # why
-    warn "$SECURITY_PLUGIN was not installed: $1."
-    warn "GHOST Protocol runs without it. To add it later: claude plugin install $SECURITY_PLUGIN"
-    record SKIP security "$SECURITY_PLUGIN not installed ($1); GHOST Protocol runs without it"
-}
-
 plugins_security_guidance() {
-    local state
+    local state=""
     claude_find
-    if [ -z "$CLAUDE_BIN" ]; then
-        if [ "$DRY_RUN" = "1" ]; then
-            record PLAN security "would install $SECURITY_PLUGIN once Claude Code is there"
-        else
-            plugins_skip "no claude to install it with"
-        fi
-        return 0
-    fi
-    state="$(plugin_state "$SECURITY_PLUGIN")"
+    [ -z "$CLAUDE_BIN" ] || state="$(plugin_state "$SECURITY_PLUGIN")"
     case "$state" in
         enabled)
             say "$SECURITY_PLUGIN is installed and enabled (user scope)"
-            record OK security "$SECURITY_PLUGIN installed and enabled (user scope)"
-            return 0 ;;
+            record OK security "$SECURITY_PLUGIN installed and enabled (user scope)" ;;
         disabled)
             say "$SECURITY_PLUGIN is installed but disabled (user scope); left as it is"
-            record OK security "$SECURITY_PLUGIN installed, disabled by choice (user scope); left as it is"
-            return 0 ;;
+            record OK security "$SECURITY_PLUGIN installed, disabled by choice (user scope); left as it is" ;;
+        *)
+            say "$SECURITY_PLUGIN is recommended, and was not found at user scope. GHOST Protocol runs without it. To add it:"
+            say "  claude plugin marketplace add $OFFICIAL_MARKETPLACE_SOURCE"
+            say "  claude plugin install $SECURITY_PLUGIN"
+            record SKIP security "$SECURITY_PLUGIN not installed (recommended, not needed): claude plugin install $SECURITY_PLUGIN" ;;
     esac
-    if [ "$DRY_RUN" = "1" ]; then
-        marketplace_added "$OFFICIAL_MARKETPLACE" || show_cmd claude plugin marketplace add "$OFFICIAL_MARKETPLACE_SOURCE"
-        show_cmd claude plugin install "$SECURITY_PLUGIN" --scope user
-        record PLAN security "would install $SECURITY_PLUGIN (recommended; a failure would be a warning)"
-        return 0
-    fi
-    if ! marketplace_added "$OFFICIAL_MARKETPLACE"; then
-        say "adding Anthropic's official marketplace ($OFFICIAL_MARKETPLACE_SOURCE)"
-        if ! plugin_run plugin marketplace add "$OFFICIAL_MARKETPLACE_SOURCE"; then
-            plugins_skip "could not add the official marketplace"
-            return 0
-        fi
-    fi
-    say "installing $SECURITY_PLUGIN (user scope)"
-    if ! plugin_run plugin install "$SECURITY_PLUGIN" --scope user; then
-        plugins_skip "claude plugin install failed"
-        return 0
-    fi
-    if [ "$(plugin_state "$SECURITY_PLUGIN")" != "enabled" ]; then
-        plugins_skip "it is not listed as enabled at user scope after the install"
-        return 0
-    fi
-    say "$SECURITY_PLUGIN installed"
-    record DONE security "$SECURITY_PLUGIN installed (recommended, not required)"
-    return 0
 }
 
 # The folder GHOST Protocol's plugin is installed from: this checkout. A dry

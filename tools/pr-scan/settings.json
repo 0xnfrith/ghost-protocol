@@ -1,0 +1,43 @@
+{
+  "checkName": "gates / pr-scan",
+  "testFiles": [
+    "(^|/)(tests?|testdata|fixtures?|evals)/",
+    "_test\\.go$",
+    "\\.(test|spec)\\.[cm]?[jt]sx?$",
+    "(^|/)test[-_][^/]*$"
+  ],
+  "agentFiles": [
+    "\\.(md|mdx)$",
+    "(^|/)\\.claude/",
+    "(^|/)skills?/",
+    "^(agents|persona|rules|settings)/",
+    "^(\\.mcp|hooks/hooks)\\.json$"
+  ],
+  "scanStart": ["^\\.github/workflows/(gates|tests)\\.yml$"],
+  "scanFiles": [
+    "(^|/)pr-scan/(?!README\\.md$|known-holes[^/]*\\.json$)",
+    "^\\.github/(tests-to-run|tree-skip|carry-verdict)\\.sh$",
+    "^tools/check/(check|changed\\.sh)$"
+  ],
+  "blocks": {
+    "keys": [
+      "buzz-private-key", "claude-sign-in-token", "private-key", "stripe-live-key", "age-secret-key",
+      "anthropic-api-key", "anthropic-admin-api-key", "openai-api-key",
+      "aws-access-token", "gcp-api-key", "digitalocean-pat", "digitalocean-access-token", "cloudflare-origin-ca-key",
+      "github-pat", "github-fine-grained-pat", "github-app-token", "github-oauth", "github-refresh-token",
+      "gitlab-pat", "npm-access-token", "pypi-upload-token",
+      "slack-bot-token", "slack-user-token", "slack-app-token", "slack-webhook-url",
+      "1password-service-account-token", "linear-api-key", "sendgrid-api-token", "flyio-access-token", "vault-service-token"
+    ],
+    "workflows": ["unpinned-uses", "template-injection"],
+    "hidden": ["agent-file"],
+    "holes": ["called-hole"]
+  },
+  "never": {
+    "holes": ["new-hole", "new-call"],
+    "scan": ["changed"]
+  },
+  "dropped": {
+    "keys": ["generic-api-key"]
+  }
+}

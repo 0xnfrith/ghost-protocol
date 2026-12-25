@@ -1,4 +1,4 @@
-// Which jobs read GP_CI_FAST_RUNS_ON, the variable that names the runners kept for short jobs (tests.yml, "The short jobs"): exactly the four below, each
+// Which jobs read GP_CI_FAST_RUNS_ON, the variable that names the runners kept for short jobs (tests.yml, "The short jobs"): exactly the five below, each
 // only in its runs-on and only as the whole expression, whose fallback is where the job runs without it. A long job on those runners would hold up every
 // short one, so a job is added here by hand, after a look at how long it takes. The `changes` job of tests.yml runs this test.
 // Run by hand: node --test .github/short-jobs.test.mjs
@@ -15,6 +15,7 @@ const SHORT = {
   "tests.yml/changes": runsOn("ubuntu-latest"),
   "tests.yml/all-tests": runsOn("ubuntu-latest"),
   "evals.yml/mark": runsOn("ubuntu-latest"),
+  "gates.yml/pr-scan": runsOn("ubuntu-latest"),
   "merge-by-policy-wake.yml/wake": runsOn("ubuntu-24.04"),
 };
 

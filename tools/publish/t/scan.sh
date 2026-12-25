@@ -124,6 +124,25 @@ done
 c=$(git -C "$R" commit-tree -m "Add $S" "$clean")
 check_not "the server's name is refused in a commit's subject" "$SCAN" --public-only commit "$c"
 
+# A pin (HEX64_PIN_IN in the scan): an image's digest in the Dockerfile and a scanner's checksum in tools.json, in that form alone; not
+# without its prefix, not with another one, not longer than 64, and not in any other file.
+H=$(printf 'ab%.0s' $(seq 32))
+check "docker/Dockerfile: an image's digest passes" at_path docker/Dockerfile "ARG NODE_IMAGE=node:22@sha256:$H"
+check "tools/pr-scan/tools.json: a checksum passes" at_path tools/pr-scan/tools.json "\"sha256\": \"sha256:$H\","
+for m in "$H" "key $H" "sha256:$H" "@sha256: $H" "@sha256:x$H" "@sha256:${H}ab" "@sha256:${H}x" "@sha256:$H $H"; do
+  out=$(at_path docker/Dockerfile "$m" 2>&1)
+  check_eq "docker/Dockerfile: a 64-hex string that is no digest: exit 1" "$?" "1"
+  check "docker/Dockerfile: a 64-hex string that is no digest: by its rule" grep -q "^docker/Dockerfile:2: hex64" <<<"$out"
+done
+for m in "\"$H\"" "\"key\": \"$H\"" "sha256:$H" "\"sha256:${H}ab\"" "\"sha256:$H\", \"$H\""; do
+  check_not "tools/pr-scan/tools.json: a 64-hex string that is no checksum is refused" at_path tools/pr-scan/tools.json "$m"
+done
+for f in docker/Dockerfile.old x/docker/Dockerfile tools/pr-scan/allowed.json src/any.json; do
+  check_not "$f: a pin's form is refused in any other file" at_path "$f" "\"node@sha256:$H\" \"sha256:$H\""
+done
+c=$(git -C "$R" commit-tree -m "node@sha256:$H" "$clean")
+check_not "a pin's form is refused in a commit" "$SCAN" --public-only commit "$c"
+
 # A path is scanned too, and a path that is never public is a hit.
 rm -f "$R/src/seed.txt"
 mkdir -p "$R/evals" "$R/docs/plans" "$R/tools/publish/internal"
