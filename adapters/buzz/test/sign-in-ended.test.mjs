@@ -9,6 +9,8 @@
 // The sequence: Claude refuses to renew the sign-in, and Claude Code (2.1.354, the image's) empties it in its credentials file and ends each turn with an
 // authentication error, for which it runs the StopFailure hooks: the two there are (hooks/hooks.json:165-180) keep a marker and a ledger, and tell nobody.
 // The agent has no sign-in from then on, but only the start of the box looks for one (docker/entrypoint.sh:250-255), not the loop that starts claude again (:338).
+//
+// The two last tests are the owner's change to their other Claude account while the agent runs (`/login console`, docker/gp/stop.mjs): the same entrypoint and sign-in, with the image's own watch for the owner's words.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -44,6 +46,7 @@ put(
   `#!/bin/sh
 case "$*" in
   hosted*) exit 0 ;;
+  "stop watch") exec "${process.execPath}" "${join(dir, "stop.mjs")}" ;;
   *" watch") exec sleep 600 ;;
   "claude signin-buzz") exec "${process.execPath}" "${join(dir, "signin.mjs")}" ;;
 esac
@@ -59,13 +62,30 @@ const tools = buzzTools({ url: s.relay, signer: s.signer, authTag: s.authTag, ow
 await signinBuzz({ header() {}, kv() {}, log() {} }, { tools });
 `,
 );
+writeFileSync(
+  join(dir, "stop.mjs"),
+  `import { stop } from "${join(gp, "stop.mjs")}";
+await stop(["watch"], { header() {}, kv() {}, log() {} }, { openDm: async () => process.env.TEST_DM, orderStop: async () => false, timing: { pollMs: 300 } });
+`,
+);
+// With a word in `takes`, the sign-in reads the owner's code. Claude Code drops the sign-in it had as soon as Claude has taken the code, and then asks for the key, which a role may refuse (seen with 2.1.356).
+const takes = join(dir, "takes");
 put(
   join(bin, "claude"),
   `#!/bin/sh
 case "$*" in
-  "auth login"*) echo "Open ${LINK}"; exec sleep 600 ;;
+  "auth login"*)
+    echo "Open ${LINK}"
+    [ -e "${takes}" ] || exec sleep 600
+    read -r code
+    echo '{}' >"\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
+    if [ "$(cat "${takes}")" = no-key ]; then echo "Couldn't log in: Request failed with status code 403"; exit 1; fi
+    echo '{"primaryApiKey":"a-made-up-key"}' >"\${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+    exit 0 ;;
   "auth status"*) echo '{"loggedIn":false}'; exit 1 ;;
-  "-p "*) echo '{"type":"result","is_error":true,"api_error_status":401,"error":"authentication_failed"}'; exit 1 ;;
+  "-p "*)
+    if [ -e "${takes}" ]; then echo '{"type":"result","is_error":false}'; exit 0; fi
+    echo '{"type":"result","is_error":true,"api_error_status":401,"error":"authentication_failed"}'; exit 1 ;;
 esac
 `,
 );
@@ -104,6 +124,7 @@ after(async () => {
 function box({ signedIn }) {
   rmSync(data, { recursive: true, force: true });
   rmSync(log, { force: true });
+  rmSync(takes, { force: true });
   const agent = identity();
   const owner = identity();
   const dm = randomUUID();
@@ -123,6 +144,7 @@ function box({ signedIn }) {
   const told = () => relay.stats.events.filter((e) => e.kind === 9 && e.pubkey === agent.pubkey).map((e) => e.content);
   return {
     told,
+    launches,
     says: (content) => relay.publish(message(owner.secret, { channel: dm, content })),
     /** The container starts: until claude is launched, or the agent waits for a sign-in and has asked its owner for it. */
     async start() {
@@ -184,4 +206,39 @@ test("when Claude no longer takes the saved sign-in, the owner is asked for a ne
   }
   const asked = await waitFor(() => b.told().some((words) => words.includes(LINK)), { timeout: 20_000 }).catch(() => false);
   assert.ok(asked, "the agent's Claude sign-in has ended and it answers nothing: its owner was told nothing, and got no new sign-in link, not even after writing 'sign in to Claude'");
+});
+
+/** The owner of a running agent asks for their Console account, and pastes the code of the link they get; until claude is launched again. `what` is what Claude does with it. */
+async function changes(what) {
+  const b = box({ signedIn: true });
+  writeFileSync(takes, what);
+  const saved = readFileSync(L.claudeCredentials, "utf8");
+  await b.start();
+  const before = b.launches();
+  // The watch for the owner's words is up once it has kept where it reads from.
+  await waitFor(() => existsSync(L.stop), { timeout: 20_000, what: "the watch" });
+  b.says("/login console");
+  await waitFor(() => b.told().some((words) => words.includes(LINK)), { timeout: 20_000, what: "the link" });
+  assert.equal(b.launches(), before, "the agent waits");
+  assert.equal(readFileSync(L.claudeCredentials, "utf8"), saved);
+  b.says(`${"C0DE".repeat(8)}#ST1`);
+  await waitFor(() => b.launches() > before, { timeout: 30_000, what: "the agent to be back at work" });
+  assert.ok(!existsSync(L.signinChange), "it is asked once");
+  return { told: b.told(), saved };
+}
+
+test("an owner changes a running agent to their Console account: the link says what it costs, and the agent starts again with the new sign-in alone", async () => {
+  const { told } = await changes("yes");
+  assert.equal(told.length, 2);
+  assert.match(told[0], /it costs by use, billed to you by Claude, and Claude's own connectors .* don't load with it/);
+  assert.match(told[1], /^Signed in with your own Claude Console account/);
+  assert.equal(JSON.parse(readFileSync(L.claudeJson, "utf8")).primaryApiKey, "a-made-up-key");
+  assert.equal(JSON.parse(readFileSync(L.claudeCredentials, "utf8")).claudeAiOauth, undefined);
+});
+
+test("an owner whose role in the Console account may make no key is told so, and the agent goes back to work with the sign-in it had", async () => {
+  const { told, saved } = await changes("no-key");
+  assert.equal(told.length, 2);
+  assert.match(told[1], /your role in that Console account may not make an API key.*I keep the Claude sign-in I had, and I am back at work with it/s);
+  assert.equal(readFileSync(L.claudeCredentials, "utf8"), saved, "byte for byte");
 });

@@ -3,7 +3,7 @@
 // when the agent is signed in, by this or by any other way (a setup token, say), and the entrypoint then starts the agent as it does after any sign-in.
 //
 // Only the owner's messages count, and only in their DM with the agent: a code from anyone else is nothing, and so is a stranger's mention. Nothing here reads the owner's words for anything but a
-// code and a request for a fresh link ("sign in to Claude", "/login"). The code is useless anywhere else: Claude's sign-in binds it to a verifier that stays in the process that made the link.
+// code, a request for a fresh link ("sign in to Claude", "/login") and which account they choose ("console", "plan"). The code is useless anywhere else: Claude's sign-in binds it to a verifier that stays in the process that made the link.
 //
 // What the owner says while the agent waits is kept on the relay, and the agent's channel reads it when it starts: this makes the channel's cursor (the adapter's state file) as the wait begins, so
 // that its first catch-up goes back to there, and not to the moment the agent first runs, which would drop everything said meanwhile. The code messages are marked as delivered, so that the agent
@@ -28,12 +28,13 @@
 // already holds from before, at its first look and before its link goes out, is old and is left alone. What comes later is new, however it is dated.
 import { PassThrough } from "node:stream";
 import { verifyEvent } from "nostr-tools/pure";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
+import { signedInFast } from "./signedin.mjs";
 import { adapter, GP_ROOT } from "./paths.mjs";
 import { agentSigner, hasAgent, keyFolder, keyForBuzzTools } from "./signer.mjs";
 
@@ -67,20 +68,6 @@ const within = (promise, ms) =>
       (e) => (clearTimeout(timer), reject(e)),
     );
   });
-
-/** Whether the agent has a Claude sign-in, as the entrypoint reads it: a setup token in the volume, or Claude Code's own credentials. */
-export function signedInFast() {
-  try {
-    if (readFileSync(L.token, "utf8").trim()) return true;
-  } catch {
-    // none
-  }
-  try {
-    return Boolean(JSON.parse(readFileSync(L.claudeCredentials, "utf8")).claudeAiOauth?.accessToken);
-  } catch {
-    return false;
-  }
-}
 
 // A web address, with its scheme or without: what is in one is never a code.
 const ADDRESS = /(?:https?:\/\/|www\.)\S+|(?:[\w-]+\.)+[a-z]{2,}\/\S*/gi;
@@ -129,6 +116,25 @@ export const asksLogin = (text) => {
   const t = String(text ?? "");
   return t.length < 200 && (/(^|\s)\/login\b/i.test(t) || /\b(sign|log)\s?in\b[^.\n]{0,20}\bclaude\b/i.test(t));
 };
+
+/** The owner's sign-out, and their change to the other account, each alone in a message (gp stop watch takes them, in their DM only). */
+export const LOGOUT_WORDS = /^\s*(?:!logout|\/logout)\s*$/i;
+export const CHANGE_WORDS = /^\s*[!/]login\s+(console|plan)\s*$/i;
+const CANCEL_WORDS = /^\W*(?:cancel|stop|never ?mind)\W*$/i;
+
+/**
+ * The account a short message asks for: "console" (their own Claude Console account, which costs by use), "plan", or null when it names neither, or both. Either the message is only that ("console", "use my
+ * plan"), or it asks to sign in and names it ("sign in to Claude with my Console account").
+ */
+export function wayAsked(text) {
+  const t = String(text ?? "");
+  if (t.length >= 200) return null;
+  const alone = /^\W*(?:use\s+)?(?:my\s+|the\s+)?(?:own\s+)?(?:claude\s+)?(console|plan)(?:\s+account)?\W*$/i.exec(t);
+  if (alone) return alone[1].toLowerCase();
+  if (!asksLogin(t)) return null;
+  const named = ["console", "plan"].filter((w) => new RegExp(`\\b${w}\\b`, "i").test(t));
+  return named.length === 1 ? named[0] : null;
+}
 
 // The state Claude Code makes is 43 characters of base64url; a shorter or longer one is allowed here, and no other character is.
 const STATE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -186,17 +192,42 @@ export const stateOfCode = (code) => (code.includes("#") ? /^[A-Za-z0-9_-]*/.exe
 /** The code as the sign-in is given it: up to `#` and the state, and nothing after the state. */
 export const cleanCode = (code) => (code.includes("#") ? code.slice(0, code.lastIndexOf("#") + 1) + stateOfCode(code) : code);
 
-const FIRST = (url) => `Your agent is ready. First it needs your own Claude account, because it runs on your plan. Open this link, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
-const ENDED = (url) =>
-  `Your agent's Claude sign-in has ended, so I can't answer until you sign in again. Open this link, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}. If you have just written to me, please send that again afterwards:\n\n${url}`;
-const FRESH = (url) => `Here is a fresh sign-in link. Open it, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
-const STALE = (url) => `That code is from an older sign-in link. Use this one, then paste its code here:\n\n${url}`;
-const EXPIRED = (url) => `That link expired after ${WINDOW}. Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
-const RESTARTED = (url) => `I restarted, so the sign-in link I sent before no longer works. Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
-const NUDGE = (url) => `I am waiting for your Claude sign-in before I can answer. Open this link, sign in, then paste the code it shows you here (or say "sign in to Claude" for a fresh link):\n\n${url}`;
-const NOT_CODE = (url) => `I could not find the whole code in that. Open this link, sign in, then copy the code the page shows you and paste it here with nothing else:\n\n${url}`;
+// The two accounts, and what each link's words call them. What a Console account means is said before the owner chooses it (OFFER, in the first link's words) and again with its link (BY_USE).
+const COSTS = "it costs by use, billed to you by Claude, and Claude's own connectors (mail, calendar, files) don't load with it";
+const OFFER = `If you would rather pay by use, with your own Claude Console account, say "console" and I will send that link instead: ${COSTS}.`;
+const ACCOUNT = { plan: "your Claude account", console: "your own Claude Console account" };
+const BY_USE = (way) => (way === "console" ? `This is the link for your own Claude Console account: ${COSTS}. For your Claude plan, say "plan". ` : "");
+const OPEN = (way) => (way === "console" ? `${BY_USE(way)}Open` : `${OFFER} For your plan, open`);
+const FIRST = (url, way) => `Your agent is ready. First it needs your own Claude account${way === "console" ? "" : ", because it runs on your plan"}. ${OPEN(way)} this link, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
+const ENDED = (url, way) =>
+  `Your agent's Claude sign-in has ended, so I can't answer until you sign in again. ${OPEN(way)} this link, sign in with ${ACCOUNT[way]}, then paste the code it shows you as a reply here, within ${WINDOW}. If you have just written to me, please send that again afterwards:\n\n${url}`;
+const FRESH = (url, way) => `Here is a fresh sign-in link. ${BY_USE(way)}Open it, sign in with ${ACCOUNT[way]}, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
+const STALE = (url, way) => `That code is from an older sign-in link. ${BY_USE(way)}Use this one, then paste its code here:\n\n${url}`;
+const EXPIRED = (url, way) => `That link expired after ${WINDOW}. ${BY_USE(way)}Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
+const RESTARTED = (url, way) => `I restarted, so the sign-in link I sent before no longer works. ${BY_USE(way)}Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
+const NUDGE = (url, way) => `I am waiting for your Claude sign-in before I can answer. ${BY_USE(way)}Open this link, sign in, then paste the code it shows you here (or say "sign in to Claude" for a fresh link${way === "console" ? "" : ', or "console" to pay by use with your own Claude Console account'}):\n\n${url}`;
+const NOT_CODE = (url, way) => `I could not find the whole code in that. ${BY_USE(way)}Open this link, sign in, then copy the code the page shows you and paste it here with nothing else:\n\n${url}`;
 const WAITING = 'That link expired too, so I will send no more until I hear from you. When you are ready, write "sign in to Claude" here and I will send a fresh link.';
-const FAILED = 'The Claude sign-in did not work: the code may be wrong, incomplete or expired. Say "sign in to Claude" for a fresh link.';
+// Why a sign-in failed, by the error of gp claude login: what the owner can do about it, in plain words. Any other is the code's.
+const WHY = {
+  "claude-key-refused": "Claude took your code, but your role in that Console account may not make an API key, which this sign-in needs. Ask an admin of the account to give you the Developer or the Claude Code role",
+  "claude-no-credit": "The sign-in worked, but that account has no credit, so Claude does not answer with it. Add credit in the Claude Console",
+  "claude-login-unchecked": "I could not reach Claude to try the new sign-in, so I am not using it. Wait a few minutes",
+  "claude-login-refused": "The sign-in worked, but Claude did not answer with that account, so I am not using it",
+};
+const FAILED = (way, code) => {
+  const plan = way === "console" ? ', or "plan" to use your Claude plan' : "";
+  return WHY[code] ? `${WHY[code]}. Then say "sign in to Claude" for a fresh link${plan}.` : `The Claude sign-in did not work: the code may be wrong, incomplete or expired. Say "sign in to Claude" for a fresh link${plan}.`;
+};
+// A change of the account of an agent that is signed in (/login console, /login plan). The old sign-in stays until the new one has worked, and whatever else happens the agent goes back to work with it.
+const KEEP = "I keep the Claude sign-in I had, and I am back at work with it.";
+const CHANGE = (url, way) =>
+  `You asked to change the Claude account I run on. ${way === "console" ? `This is the link for your own Claude Console account: ${COSTS}. ` : "This is the link for your Claude plan. "}Open it, sign in with ${ACCOUNT[way]}, then paste the code it shows you as a reply here, within ${WINDOW}. I keep the sign-in I have until the new one works, and I do no other work until then; say "cancel" to stop this:\n\n${url}`;
+const CHANGE_NUDGE = (url, way) => `I am waiting for the code of your new Claude sign-in (${ACCOUNT[way]}). Paste it here, or say "cancel" and I go back to work with the sign-in I have. The link:\n\n${url}`;
+const CHANGE_FAILED = (way, code) => `${WHY[code] ?? "The new Claude sign-in did not work: the code may be wrong, incomplete or expired"}. ${KEEP} To try again, write /login ${way} here.`;
+const CHANGE_LATE = (way) => `No code came for the new Claude sign-in in time, so I stopped waiting. ${KEEP} To try again, write /login ${way} here.`;
+const CHANGE_CANCELLED = `All right, nothing is changed. ${KEEP}`;
+export const CHANGED = (way) => `Signed in with ${ACCOUNT[way]}, and I'm back at work. Anything you wrote while you waited is next in line for me.${way === "plan" ? " An API key that an earlier Console sign-in made stays in your Console account until you delete it there." : ""}`;
 const NO_LINK = (reason) =>
   `I could not make a Claude sign-in link, so I cannot sign in yet. Please ask whoever set this agent up for help: the program that makes the link gave me none I can use. I keep trying, and I will send the link here as soon as I have one.${reason ? `\n\nFor whoever helps: ${reason}` : ""}`;
 // The welcome: the one message after an accepted code, in the same DM. It says the sign-in worked and the agent is online, says hello, and gets things moving (the owner's row on the first production run).
@@ -204,11 +235,14 @@ const NO_LINK = (reason) =>
 export const WELCOME = "Signed in, and I'm online. Hello! What would you like to start with? (Anything you wrote while you waited is next in line for me.)";
 
 /**
- * The wait. `tools` is { channel(owner) -> id, post(channel, text), since(channel, seconds) -> the channel's messages }, `startLogin()` a sign-in { url, submit(code), done, cancel() }, `signedIn()` whether
+ * The wait. `tools` is { channel(owner) -> id, post(channel, text), since(channel, seconds) -> the channel's messages }, `startLogin(way)` a sign-in, with the owner's plan or their Console account, { url, submit(code), done, cancel() }, `signedIn()` whether
  * the agent is signed in. Returns "signed-in" when it is. `store` keeps what was handled: { load(), save(state) }; `onDone(messages)` is told the messages that were the sign-in's (codes and
  * requests for a link), once it is done, so that they are not delivered to the agent as its owner's words. `again` is a wait for a new sign-in after one that ended.
+ *
+ * `change` ({ way, until }) is a change of the account of an agent that is signed in: one link, for that account, until that time (ms). It ends when the new sign-in is in its place ("signed-in"), or with the
+ * first thing that stops it ("kept"): a sign-in that failed, no code in time, the owner's "cancel". The old sign-in was never touched, and the owner is told that it is still there.
  */
-export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {}, from, again = false }) {
+export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {}, from, again = false, change = null }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   // Where the owner's words are read from: `from` (in seconds) when the caller says, which is the channel's cursor, or now.
@@ -220,16 +254,22 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
   let linked = saved.linked === true;
   // How many links in a row expired with no word from the owner. At QUIET_LINKS no link is sent until they write, after a restart too.
   let quiet = Number.isInteger(saved.quiet) ? saved.quiet : 0;
-  const keep = () => store.save({ since, handled: [...handled].slice(-HANDLED_KEPT), linked, quiet, ...(sorting ? { sorting } : {}) });
+  let way = change?.way ?? (saved.way === "console" ? "console" : "plan"); // the account the current link is for: the plan, until the owner asks for the other
+  const keep = () => store.save({ since, handled: [...handled].slice(-HANDLED_KEPT), linked, quiet, ...(way === "console" ? { way } : {}), ...(sorting ? { sorting } : {}) });
   keep();
   const consumed = [];
   let channel = null;
   let attempt = null; // { url, submit, done, cancel, settled, ok, state }: the current link, and the one sign-in program that can use a code of it
-  let owed = quiet >= QUIET_LINKS ? null : linked ? RESTARTED : again ? ENDED : FIRST; // the message that a new link is still to be posted with: the first one, then what the owner asked for or a code that had no link; null while the current link is posted
+  let owed = quiet >= QUIET_LINKS ? null : linked ? RESTARTED : change ? CHANGE : again ? ENDED : FIRST; // the message that a new link is still to be posted with: the first one, then what the owner asked for or a code that had no link; null while the current link is posted
   let noLinkTold = false; // the owner was told there is no link, and has not been given one since
   let nudgedAt = 0;
   let lastError = ""; // a relay that is down is said once, not at every round
+  let kept = null; // in a change: the last word to the owner when it came to nothing
+  const nudge = change ? CHANGE_NUDGE : NUDGE;
   let unsent = null; // { text, of }: a word to the owner that the relay has not taken yet, and the link it is about (null: none)
+
+  // The words that began this wait, which gp stop watch took.
+  const asked = (m) => m.pubkey === owner && m.kind === KIND_MESSAGE && (LOGOUT_WORDS.test(m.content) || CHANGE_WORDS.test(m.content));
 
   // A word to the owner that is no new link. One the relay does not take is sent again at the next round; the owner may then read it twice, when only the relay's answer was lost.
   const tell = async (text, of = null) => {
@@ -248,7 +288,7 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     const why = []; // what each try that gave no usable link looked like, for the log: shapes and the program's own words, never a value
     let lastWhy = []; // the same for the last try, for the word to the owner
     for (let tries = 0; tries < LINK_TRIES && !made; tries++) {
-      const a = startLogin();
+      const a = startLogin(way);
       const url = await within(Promise.race([a.url, a.done.then(() => null, () => null)]), LINK_WAIT_MS);
       const state = linkState(url);
       if (state === null) {
@@ -270,9 +310,9 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     noLinkTold = false;
     // The handlers hold this attempt itself: the sign-in of a link that was replaced ends later, and must not mark the link that replaced it.
     const mine = made;
-    mine.done.then(() => ((mine.settled = true), (mine.ok = true)), () => (mine.settled = true));
+    mine.done.then(() => ((mine.settled = true), (mine.ok = true)), (err) => ((mine.settled = true), (mine.why = err?.code)));
     attempt = mine;
-    await tools.post(channel, say(mine.url));
+    await tools.post(channel, say(mine.url, way));
     owed = null;
     if (!linked) {
       linked = true;
@@ -281,17 +321,28 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     nudgedAt = now();
   };
 
-  for (;;) {
+  while (kept === null) {
     if (signedIn()) break;
+    // Before the relay is asked for anything: one that does not answer must not hold a working agent.
+    if (change && now() >= change.until) kept = CHANGE_LATE(way);
+    if (kept !== null) break;
     try {
       channel ??= await tools.channel(owner);
       if (sorting) {
-        for (const m of await tools.since(channel, since)) if (m.created_at < since + LOOK_BACK_S) handled.add(m.id);
+        for (const m of await tools.since(channel, since)) {
+          if (m.created_at >= since + LOOK_BACK_S && !asked(m)) continue;
+          handled.add(m.id);
+          if (asked(m)) consumed.push(m); // done already: it is why there is a wait
+        }
         sorting = false;
         keep();
       }
       // The current link's sign-in program ended by itself, with no code given to it (LINK_LIFE_MS, or a crash): its link is dead, so a new one goes out now, and the owner never pastes a code for a link
       // that can no longer take it.
+      if (change && !owed && attempt?.settled && !attempt.ok) {
+        kept = CHANGE_LATE(way);
+        break;
+      }
       if (!owed && attempt && attempt.settled && !attempt.ok) {
         quiet++;
         keep();
@@ -326,23 +377,37 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
             const end = now() + CODE_WAIT_MS;
             while (!attempt.settled && !signedIn() && now() < end) await sleep(pollMs);
             if (attempt.ok || signedIn()) break;
-            log("the code was not taken");
+            const why = attempt.why;
+            log(WHY[why] ? `the sign-in is not used: ${why}` : "the code was not taken");
+            // One that is still on its way must not be put in place after the owner was told that it failed.
+            attempt.cancel();
             attempt = null;
-            await tell(FAILED);
+            if (change) {
+              kept = CHANGE_FAILED(way, why);
+              break;
+            }
+            await tell(FAILED(way, why));
           } else if (attempt && !attempt.settled) {
             log(`a code of another link: its state is ${stateOfCode(code).length} characters, the link's is ${attempt.state.length}`); // lengths only: never a value
-            await tell(STALE(attempt.url), attempt);
+            await tell(STALE(attempt.url, way), attempt);
           } else await link(STALE);
-        } else if (asksLogin(m.content)) {
+        } else if (LOGOUT_WORDS.test(m.content)) consumed.push(m); // there is nothing to sign out of
+        else if (change && CANCEL_WORDS.test(m.content)) {
           consumed.push(m);
+          kept = CHANGE_CANCELLED;
+          break;
+        } else if (wayAsked(m.content) || asksLogin(m.content)) {
+          consumed.push(m);
+          way = wayAsked(m.content) ?? way;
+          keep();
           await link(FRESH);
         } else if (tried) {
           // The address of the code page, or a code that is not whole: the link again, at once. Words beside an address are the agent's to read.
           if (tried === "code" || m.content.replace(ADDRESS, "").trim() === "") consumed.push(m);
-          if (live) await tell(NOT_CODE(attempt.url), attempt);
+          if (live) await tell(NOT_CODE(attempt.url, way), attempt);
           else await link(NOT_CODE);
-        } else if (!live) await link(NUDGE);
-        else if (now() - nudgedAt >= NUDGE_MS) await tell(NUDGE(attempt.url), attempt);
+        } else if (!live) await link(nudge);
+        else if (now() - nudgedAt >= NUDGE_MS) await tell(nudge(attempt.url, way), attempt);
       }
     } catch (err) {
       // The relay or the sign-in program did not answer: look again at the next round.
@@ -350,12 +415,23 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
       if (why !== lastError) log(why);
       lastError = why;
     }
-    if (signedIn() || attempt?.ok) break;
+    if (signedIn() || attempt?.ok || kept !== null) break;
     await sleep(pollMs);
   }
-  if (channel) await tools.post(channel, WELCOME).catch((err) => log(`${err?.message ?? err}`));
+  if (kept !== null) attempt?.cancel();
+  // In a change the last word says which sign-in the agent runs on: one the relay does not take is sent again.
+  for (let tries = 1; change && channel && tries < 5; tries++) {
+    try {
+      await tools.post(channel, kept ?? CHANGED(way));
+      break;
+    } catch (err) {
+      log(`${err?.message ?? err}`);
+      await sleep(pollMs);
+    }
+  }
+  if (channel && !change) await tools.post(channel, WELCOME).catch((err) => log(`${err?.message ?? err}`));
   onDone(consumed);
-  return "signed-in";
+  return kept === null ? "signed-in" : "kept";
 }
 
 /** Marks messages as delivered in the channel's state (id and time), so that the channel never gives them to the agent. */
@@ -449,10 +525,11 @@ export const REASON_LENGTH = 400;
  * with every address taken out of them), for the log when no usable link came. A line that comes after the code went in is never kept: it could say the code back.
  */
 export function makeLogin({ login, out = () => ({}) } = {}) {
-  return () => {
+  return (way) => {
     const stdin = new PassThrough();
     let resolveUrl;
     let sent = false;
+    let gone = false; // the wait gave this link up: its sign-in is not put in place any more
     const said = [];
     const url = new Promise((r) => (resolveUrl = r));
     const note = (line) => {
@@ -462,7 +539,7 @@ export function makeLogin({ login, out = () => ({}) } = {}) {
     };
     const sink = { header() {}, kv: (k, v) => (k === "CLAUDE_LOGIN_URL" ? resolveUrl(v) : undefined), log: note, raw() {}, error() {}, ...out() };
     // The program lives as long as the link does (LINK_LIFE_MS, the window the owner is told), and is then ended: the wait sends a new link at once.
-    const done = login(sink, { stdin, timeoutMs: LINK_LIFE_MS });
+    const done = login(sink, { stdin, timeoutMs: LINK_LIFE_MS, byUse: way === "console", wanted: () => !gone });
     done.catch(() => {});
     return {
       url,
@@ -471,7 +548,7 @@ export function makeLogin({ login, out = () => ({}) } = {}) {
         sent = true;
         return stdin.write(`${code}\n`);
       },
-      cancel: () => stdin.end(),
+      cancel: () => ((gone = true), stdin.end()),
       said: () => said.slice(),
     };
   };
@@ -514,16 +591,21 @@ export async function signinBuzz(out, deps = {}) {
   // its box is still being made) and during it is read when the agent starts. An agent's key is new with its box, so nothing older is
   // there to replay; a cursor already made is kept.
   // A sign-in that ended, on a box that has been up for long: the owner's words are read from now on, and what came before was the agent's.
-  const again = (deps.again ?? existsSync(L.signedIn)) === true;
+  // The owner asked a running agent to change its account (stop.mjs, changeAccount): the time runs from then, so that a restart in the middle does not make it longer.
+  const asked = readJson(L.signinChange);
+  const change = ["console", "plan"].includes(asked.way) ? { way: asked.way, until: (Date.parse(asked.at) || 0) + LINK_LIFE_MS } : null;
+  const again = (deps.again ?? (change !== null || existsSync(L.signedIn))) === true;
   const from = again ? Math.floor(Date.now() / 1000) : waitFrom(readJson(L.hosted).booted_at, Date.now());
   new State(file, { now: () => from }).load();
   const tools = deps.tools ?? buzzTools({ url: s.relay, signer: s.signer, authTag: s.authTag, owner: s.owner, Client: RelayClient, dm: (who) => openDm({ owner: who, relay: s.relay, authTag: s.authTag }) });
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-signin: ${line}\n`);
   out.header();
-  await wait({
+  const end = await wait({
     tools,
     startLogin: deps.startLogin ?? makeLogin({ login }),
-    signedIn: deps.signedIn ?? signedInFast,
+    // In a change the agent is signed in all along: the new sign-in's own end is what counts.
+    signedIn: deps.signedIn ?? (change ? () => false : signedInFast),
+    change,
     owner: s.owner,
     store: { load: () => readJson(L.signin), save: (v) => writeJson(L.signin, v) },
     onDone: (messages) => markDelivered(file, messages, { State }),
@@ -532,6 +614,7 @@ export async function signinBuzz(out, deps = {}) {
     again,
     ...(deps.timing ?? {}),
   });
-  out.kv("SIGNIN", "signed-in");
+  rmSync(L.signinChange, { force: true });
+  out.kv("SIGNIN", end);
   return 0;
 }

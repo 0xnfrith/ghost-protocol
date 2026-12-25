@@ -449,6 +449,32 @@ check "a federation profile in the volume is a sign-in: the agent goes on" sh -c
 check "gp claude status says active for the profile" test "$(docker exec "$c" gp claude status)" = "$(printf 'GP_INTERFACE=1\nGP_CLAUDE=active')"
 docker rm -f "$c" >/dev/null
 
+# The owner's own Claude Console account: the key that Claude Code's sign-in makes (a made-up one here, in a container with no network), put where Claude Code keeps it. The agent goes on, a new container on
+# the same volume does too (a restart, an update, a machine that takes the volume over), and a sign-out brings it back to the wait, from which the other way is open.
+volume console
+seed=(-v "$v:/data" --network none -e GP_RELAY_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" -e BUZZ_RELAY_URL=ws://127.0.0.1:9 -e BUZZ_ALLOWED_PUBKEYS="$(printf '%064d' 0 | tr 0 a)")
+docker run -d --name "$c" "${seed[@]}" "$IMAGE" >/dev/null
+for _ in $(seq 1 60); do docker exec "$c" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
+check "with no sign-in on its volume the agent waits first" docker exec "$c" grep -q '^needs-claude ' /data/.gp/agent-state
+docker exec -u node "$c" sh -c 'jq ".primaryApiKey = \"a-made-up-key-0123456789\"" ~/.claude.json > ~/.claude.json.new && chmod 600 ~/.claude.json.new && mv ~/.claude.json.new ~/.claude.json'
+for _ in $(seq 1 60); do docker logs "$c" 2>&1 | grep -q 'start: starting claude' && break; sleep 2; done
+check "a Console account's key is a sign-in: the agent goes on" sh -c "docker logs '$c' 2>&1 | grep -q 'start: starting claude'"
+check "gp claude status says active for a Console account" test "$(docker exec "$c" gp claude status)" = "$(printf 'GP_INTERFACE=1\nGP_CLAUDE=active')"
+docker rm -f "$c" >/dev/null
+docker run -d --name "$c" "${seed[@]}" "$IMAGE" >/dev/null
+for _ in $(seq 1 60); do docker logs "$c" 2>&1 | grep -q 'start: starting claude' && break; sleep 2; done
+check "a new container on the same volume is still signed in with it, and did not wait" sh -c "docker logs '$c' 2>&1 | grep -q 'start: starting claude' && ! docker logs '$c' 2>&1 | grep -q 'waiting for a Claude sign-in'"
+check "the key is in no log and in no output of gp status, and its file is the agent's user's alone" sh -c "! docker logs '$c' 2>&1 | grep -q a-made-up-key && ! docker exec '$c' gp status --json | grep -q a-made-up-key && [ \"\$(docker exec '$c' stat -c '%a %U' /data/.claude.json)\" = '600 node' ]"
+out=$(docker exec "$c" gp claude logout 2>&1) || true
+check "gp claude logout signs out" grep -qx GP_CLAUDE=not-active <<<"$out"
+grep -qx GP_CLAUDE=not-active <<<"$out" || printf '%s\n' "$out"
+for _ in $(seq 1 60); do docker exec "$c" grep -q '^needs-claude ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
+check "after the sign-out the agent waits for a sign-in, in the same container, and the key is gone" sh -c "docker exec '$c' grep -q '^needs-claude ' /data/.gp/agent-state && ! docker exec '$c' grep -q a-made-up-key /data/.claude.json"
+docker exec -u node "$c" sh -c 'umask 077; printf "%s\n" "{\"claudeAiOauth\":{\"accessToken\":\"a-made-up-token\"}}" > ~/.claude/.credentials.json'
+for _ in $(seq 1 60); do docker exec "$c" grep -q '^running ' /data/.gp/agent-state 2>/dev/null && break; sleep 1; done
+check "then a plan's sign-in is taken, and the agent goes on" docker exec "$c" grep -q '^running ' /data/.gp/agent-state
+docker rm -f "$c" >/dev/null
+
 # The plugin commands of the entrypoint (plugin marketplace list, list, marketplace update, update) need no account, but each trades the token of a
 # federation sign-in it can see, and the token is good for one exchange at Anthropic. So they run with that sign-in hidden (plugin_cmd), and the first
 # exchange of an agent's start, the one that wins, is its own claude's.

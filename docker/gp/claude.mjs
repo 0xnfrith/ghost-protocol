@@ -9,6 +9,27 @@
 //                      Keep stdin open until the address is shown: the code
 //                      goes to the same sign-in that printed it. With stdin
 //                      closed before a code, or no code in 15 minutes, it fails.
+//                      It is the owner's Claude plan. With --console it is
+//                      their own Claude Console account instead, which costs
+//                      by use and loads no claude.ai connectors: Claude Code
+//                      makes an API key there and keeps it in its own file
+//                      (~/.claude.json, 0600). Each takes the other's place,
+//                      and only once it has worked: Claude Code drops the
+//                      sign-in it had before it has the new one, so this
+//                      signs in beside it, in a folder of its own, asks
+//                      Claude one short question with it, and then puts it in
+//                      place. Until then, and when it fails, the agent works
+//                      on with the sign-in it had. GP_ERROR says why it
+//                      failed: claude-login-failed (the code),
+//                      claude-key-refused (the owner's role in the Console
+//                      account may not make an API key), claude-no-credit,
+//                      claude-login-unchecked (Claude was not reached; exit
+//                      75) or claude-login-refused.
+//   gp claude logout   signs the agent out, whichever way it signed in, the
+//                      setup token too: GP_CLAUDE=not-active, and the agent
+//                      waits for a new sign-in. GP_ERROR=claude-logout-failed
+//                      when Claude Code did not sign out or a sign-in that is
+//                      not its own is left (a federation's, another tool's).
 //   gp claude token    a setup token (claude setup-token) on stdin, way B. It
 //                      is tried once (one short claude -p) before it is kept
 //                      in the volume (0600); GP_CLAUDE=active, or
@@ -52,8 +73,9 @@
 //                      model-locked, writes nothing and restarts nothing.
 // After a new sign-in or model the agent's claude restarts to use it, and
 // resumes its conversation.
-import { spawn, execFile } from "node:child_process";
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { spawn, execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { GpError } from "./out.mjs";
 import { L, PLUGIN_ID } from "./layout.mjs";
@@ -61,6 +83,7 @@ import { CLAUDE_DEFAULTS, dropEffort, effortOf, readJson, setEffort, writeFileAt
 import { CLIENT_EFFORTS, flagged as managedBaseline, managedLock, managedModel, managedSetsModel, stageClient } from "./managed.mjs";
 import { claudeActive } from "./status.mjs";
 import { firstLine, readStdin, restartAgent } from "./agentctl.mjs";
+import { signedInFast } from "./signedin.mjs";
 
 const CLAUDE = () => process.env.GP_CLAUDE || "claude";
 const TOKEN_SHAPE = /^[A-Za-z0-9_\-.]{20,400}$/;
@@ -205,14 +228,20 @@ function lineReader(onLine) {
   };
 }
 
-export function login(out, { claude = CLAUDE(), stdin = process.stdin, active = claudeActive, timeoutMs = 15 * 60 * 1000 } = {}) {
+// What Claude Code 2.1.356 prints when the owner's role may not make the key ("Couldn't log in: Request failed with status code 403"); a code that is wrong has words of its own.
+const NO_KEY = /status code 403\b/;
+
+/** Claude Code's sign-in program, from its link to its end: resolves { code, signal, noKey }; noKey says that it took the owner's code and Claude then made no API key for it (HTTP 403: the role). */
+function runLogin(out, { claude, stdin, timeoutMs, byUse, env = {} }) {
   return new Promise((resolve, reject) => {
     // FORCE_HYPERLINK=0 asks Claude Code for a plain address; the reader above does not depend on it. CLAUDE_CODE_FULL_SIGN_IN_LINK=1 asks 2.1.337 for the full address, with its `state`, and not the compact one
     // that it prints otherwise (a version that has no such switch ignores it, and signin.mjs reads the compact one too).
-    const child = spawn(claude, ["auth", "login", "--claudeai"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "", BROWSER: "true", FORCE_HYPERLINK: "0", CLAUDE_CODE_FULL_SIGN_IN_LINK: "1" } });
+    const child = spawn(claude, ["auth", "login", byUse ? "--console" : "--claudeai"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "", BROWSER: "true", FORCE_HYPERLINK: "0", CLAUDE_CODE_FULL_SIGN_IN_LINK: "1", ...env } });
     let shown = false;
+    let noKey = false;
     // Each stream has its own reader: a line of one is never joined to a half line of the other. The address counts when its line has ended, never from a chunk that stops inside it.
     const onLine = (line) => {
+      if (byUse && NO_KEY.test(line)) noKey = true;
       const m = line.match(URL_RE);
       if (m && !shown) {
         shown = true;
@@ -266,24 +295,121 @@ export function login(out, { claude = CLAUDE(), stdin = process.stdin, active = 
       out.log(`claude did not start: ${err?.code ?? "error"}`);
       reject(new GpError("claude-login-failed", "could not run claude auth login"));
     });
+    // Its last words may still be on their way when it has ended: `close` comes after them, and is not waited for long.
     child.on("exit", (code, signal) => {
       clearTimeout(limit);
       stdin.pause?.();
-      if (code === 0 && active()) {
-        try {
-          unlinkSync(L.token);
-        } catch {
-          // none
-        }
-        out.kv("CLAUDE", "active");
-        if (restartAgent()) out.log("the agent restarts to use the new sign-in");
-        resolve(0);
-      } else {
-        out.log(`claude ended with ${code === null ? `signal ${signal}` : `code ${code}`}`);
-        reject(new GpError("claude-login-failed", "the sign-in did not finish; the code may be wrong, incomplete or expired, so start again for a new address"));
-      }
+      const finish = () => (clearTimeout(late), resolve({ code, signal, noKey }));
+      const late = setTimeout(finish, 1000);
+      child.once("close", finish);
     });
   });
+}
+
+/** One short request with the sign-in that Claude Code keeps in `dir`; resolves what trialVerdict says, or "no-credit". */
+export function trySignIn(dir, { claude = CLAUDE(), timeoutMs = 90_000 } = {}) {
+  return new Promise((resolve) => {
+    execFile(claude, tokenTrialArgs(), { env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CONFIG_DIR: dir }, timeout: timeoutMs, cwd: dir }, (err, stdout) => {
+      if (err?.killed) return resolve("unchecked");
+      const verdict = trialVerdict(stdout);
+      resolve(verdict !== "ok" && /credit balance/i.test(stdout ?? "") ? "no-credit" : verdict);
+    });
+  });
+}
+
+/**
+ * Puts the sign-in that Claude Code keeps in `dir` in the agent's own files, and then takes the other kind out of them: at no moment is there none. Everything else in the two files stays (the MCP servers and
+ * their sign-ins, the projects). False, and nothing written, when there is no sign-in of the kind in `dir`.
+ */
+export function putInPlace(dir, { byUse }) {
+  const made = readJson(join(dir, ".claude.json"));
+  const plan = readJson(join(dir, ".credentials.json")).claudeAiOauth;
+  if (byUse ? !made.primaryApiKey : !plan?.accessToken) return false;
+  const config = () => {
+    const c = readJson(L.claudeJson);
+    // The key, and whose sign-in it is.
+    for (const k of ["primaryApiKey", "savedApiKeyAccount", "oauthAccount"]) {
+      if (made[k] === undefined) delete c[k];
+      else c[k] = made[k];
+    }
+    // Claude Code asks a person before it uses a key it has not seen; its sign-in has said yes to the one it made.
+    const yes = made.customApiKeyResponses?.approved ?? [];
+    if (yes.length) {
+      const had = c.customApiKeyResponses ?? {};
+      c.customApiKeyResponses = { ...had, approved: [...new Set([...(had.approved ?? []), ...yes])] };
+    }
+    writeJson(L.claudeJson, c);
+  };
+  const credentials = () => {
+    const c = readJson(L.claudeCredentials);
+    if (byUse) delete c.claudeAiOauth;
+    else c.claudeAiOauth = plan;
+    writeJson(L.claudeCredentials, c);
+  };
+  for (const step of byUse ? [config, credentials] : [credentials, config]) step();
+  rmSync(L.token, { force: true }); // Claude Code would use a setup token before either
+  return true;
+}
+
+/** gp claude login: the owner's plan, or with `byUse` their Console account. `had` says whether the agent has a sign-in now, which stays until the new one has worked; `wanted` whether the caller still waits for this one. */
+export async function login(out, { claude = CLAUDE(), stdin = process.stdin, active = claudeActive, timeoutMs = 15 * 60 * 1000, byUse = false, had = signedInFast, tryIt = trySignIn, restart = restartAgent, wanted = () => true } = {}) {
+  const keeps = had();
+  const fail = (code, message, exit) => new GpError(code, `${message}${keeps ? "; the agent keeps the sign-in it had" : ""}`, exit);
+  const notFinished = ({ code, signal }) => {
+    out.log(`claude ended with ${code === null ? `signal ${signal}` : `code ${code}`}`);
+    return fail("claude-login-failed", "the sign-in did not finish; the code may be wrong, incomplete or expired, so start again for a new address");
+  };
+  const done = () => {
+    out.kv("CLAUDE", "active");
+    if (restart()) out.log("the agent restarts to use the new sign-in");
+    return 0;
+  };
+  // A first sign-in with a plan has nothing to take the place of: Claude Code keeps it where it belongs by itself.
+  if (!byUse && !keeps) {
+    const end = await runLogin(out, { claude, stdin, timeoutMs, byUse });
+    if (end.code !== 0 || !active()) throw notFinished(end);
+    try {
+      unlinkSync(L.token);
+    } catch {
+      // none
+    }
+    return done();
+  }
+  mkdirSync(dirname(L.signinBeside), { recursive: true });
+  const dir = mkdtempSync(L.signinBeside); // 0700
+  try {
+    const end = await runLogin(out, { claude, stdin, timeoutMs, byUse, env: { CLAUDE_CONFIG_DIR: dir } });
+    if (end.noKey) throw fail("claude-key-refused", "Claude took the code, but your role in that Console account may not make an API key, which this sign-in needs: ask an admin of the account for the Developer or the Claude Code role, or use your Claude plan");
+    if (end.code !== 0) throw notFinished(end);
+    out.log("trying the new sign-in once");
+    const verdict = await tryIt(dir, { claude });
+    if (verdict === "no-credit") throw fail("claude-no-credit", "the sign-in worked, but that account has no credit, so Claude does not answer with it: add credit in the Claude Console, then sign in again");
+    if (verdict === "unchecked") throw fail("claude-login-unchecked", "Claude could not be reached or did not answer, so the new sign-in was not checked and is not used; sign in again in a few minutes", LIMITED_EXIT);
+    if (verdict !== "ok" && verdict !== "limited") throw fail("claude-login-refused", "the sign-in worked, but Claude did not answer with it, so it is not used");
+    if (!wanted()) throw fail("claude-login-failed", "the sign-in was given up before it had worked");
+    if (!putInPlace(dir, { byUse })) throw fail("claude-login-refused", "Claude Code kept the new sign-in in a way that this version does not know, so it is not used");
+    if (verdict === "limited") out.log("that account is at its usage limit now: the agent answers once the limit resets");
+    return done();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** gp claude logout: Claude Code's own sign-out, and the setup token's file; the agent's session then ends, and the entrypoint waits for a new sign-in. */
+export function logout(out, { claude = CLAUDE(), active = claudeActive, restart = restartAgent } = {}) {
+  const madeKey = Boolean(readJson(L.claudeJson).primaryApiKey);
+  try {
+    execFileSync(claude, ["auth", "logout"], { env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "" }, stdio: "ignore", timeout: 60_000 });
+  } catch (err) {
+    out.log(`claude ended with ${err?.signal ? `signal ${err.signal}` : `code ${err?.status ?? err?.code ?? "unknown"}`}`);
+    throw new GpError("claude-logout-failed", "Claude Code did not sign out; nothing else was changed");
+  }
+  rmSync(L.token, { force: true });
+  if (active()) throw new GpError("claude-logout-failed", "a Claude sign-in that Claude Code did not make is still there (a federation's, or another tool's profile): sign out where it was made");
+  out.kv("CLAUDE", "not-active");
+  if (madeKey) out.log("the API key that Claude Code made stays in your Claude Console account until you delete it there");
+  if (restart()) out.log("the agent waits for a new sign-in");
+  return 0;
 }
 
 // A full model id, with an optional date (-YYYYMMDD or @YYYYMMDD) and [1m].
@@ -418,7 +544,8 @@ export async function claude(argv, out) {
     out.header();
     return model(rest, out);
   }
-  if (!["status", "login", "token", "signin-buzz"].includes(sub) || rest.length) throw new GpError("usage", "usage: gp claude status | login | token | signin-buzz | model [<model>] [--effort <level>]", 2);
+  const byUse = sub === "login" && rest.length === 1 && rest[0] === "--console";
+  if (!["status", "login", "logout", "token", "signin-buzz"].includes(sub) || (rest.length && !byUse)) throw new GpError("usage", "usage: gp claude status | login [--console] | logout | token | signin-buzz | model [<model>] [--effort <level>]", 2);
   if (sub === "signin-buzz") return await (await import("./signin.mjs")).signinBuzz(out);
   out.header();
   if (sub === "status") {
@@ -426,5 +553,11 @@ export async function claude(argv, out) {
     return 0;
   }
   if (sub === "token") return await token(out);
-  return await login(out);
+  if (sub === "logout") return logout(out);
+  out.log(
+    byUse
+      ? "your own Claude Console account: it costs by use, billed to you by Claude, and claude.ai connectors (mail, calendar, files) do not load with it"
+      : "your Claude plan (to pay by use with your own Claude Console account instead: gp claude login --console; claude.ai connectors do not load with it)",
+  );
+  return await login(out, { byUse });
 }

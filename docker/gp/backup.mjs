@@ -17,7 +17,7 @@
 // ~/.claude/ is left out until it is named here. In it is what a new box can't make again: the workspace, Claude Code's
 // memory, settings, rules, skills, agents, commands and workflows, and a few of GHOST Protocol's own records. Out of it,
 // always: the agent's key, the Claude sign-in, the browser profile with its logins, every stored token and key, Claude
-// Code's transcripts and .claude.json (which can hold an MCP server's key). Inside the workspace, a name that says it holds a
+// Code's transcripts and .claude.json (which can hold an MCP server's key, and the API key of a Console sign-in). Inside the workspace, a name that says it holds a
 // secret, a file in which git keeps a password or a token (both: packrules.mjs), a cache folder, a link and anything but a
 // plain file or folder are left out too. Each one is named, with the reason: in `list`, and in the state of the run that made
 // the backup, which `status` shows.

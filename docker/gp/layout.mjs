@@ -40,8 +40,10 @@
 //   .gp/backup.json        {recipient}: the age public key backups are encrypted to, when the order service names one; none means no backups (hosted.mjs, backup.mjs)
 //   .gp/zernio-key         the key of the machine's own Zernio profile, when the order service gave one (0600; hosted.mjs, never printed)
 //   .gp/stop.json          {since, handled}: what gp stop watch has stopped for, so that a restart answers nothing twice (stop.mjs)
-//   .gp/signin.json        {since, handled, linked, quiet, sorting}: what the owner's Claude sign-in over Buzz has handled (gp claude signin-buzz, signin.mjs); gone once the agent is signed in
+//   .gp/signin.json        {since, handled, linked, quiet, way, sorting}: what the owner's Claude sign-in over Buzz has handled (gp claude signin-buzz, signin.mjs); gone once the agent is signed in
 //   .gp/signed-in          a hosted agent has had a Claude sign-in: a wait for one is then for a new one (the entrypoint writes it, signin.mjs reads it)
+//   .gp/signin-change.json {way, at}: the owner asked to change the Claude account of a running agent (`/login console`, stop.mjs): the entrypoint asks for the new sign-in, and the old one stays until it has worked
+//   .gp/signin-beside.*    a folder in which a new sign-in is made and tried while the old one stays (gp claude login, claude.mjs); gone when that ends
 //   .gp/name-said.json    {ids}: the owner's messages that have changed the agent's name, so that a message changes it once (gp name, name.mjs)
 //   .gp/guard.json        {event}: the owner's newest signed `/allow`, which the hook that guards the Buzz tools checks on every call (gp guard, guard.mjs)
 //   .gp/guard-state.json  {since, handled}: what gp guard watch has handled, so that a restart answers nothing twice (guard.mjs)
@@ -111,6 +113,8 @@ export const L = {
   pulse: join(GPDIR, "pulse.json"),
   signin: join(GPDIR, "signin.json"),
   signedIn: join(GPDIR, "signed-in"),
+  signinChange: join(GPDIR, "signin-change.json"),
+  signinBeside: join(GPDIR, "signin-beside."),
   stop: join(GPDIR, "stop.json"),
   restartPrompt: join(GPDIR, "restart-prompt"),
   nameSaid: join(GPDIR, "name-said.json"),
@@ -143,6 +147,7 @@ export const L = {
   transcripts: join(DATA, ".claude", "projects", join(ROOT, NAME).replace(/[^A-Za-z0-9]/g, "-")),
   claudeSettings: join(DATA, ".claude", "settings.json"),
   claudeCredentials: join(DATA, ".claude", ".credentials.json"),
+  anthropicConfig: join(DATA, ".config", "anthropic"),
   // The work ledger (hooks/work-ledger): what a turn left running in the instance's claude, from the Stop and SubagentStop input (pulse.mjs, hooks/resume-recover).
   workLedger: join(DATA, ".local", "state", "ghost-protocol", NAME, "work.json"),
 };

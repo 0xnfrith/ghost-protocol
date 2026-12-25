@@ -10,7 +10,7 @@ import { finalizeEvent, generateSecretKey, getEventHash, getPublicKey } from "no
 const data = mkdtempSync(join(tmpdir(), "gp-stop-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { watch, stopNow, endJobs, interruptClaude, stopTools, signed, stop, takeOrderStop, STOP_WORDS, POLL_MS, RESTART_WORDS, restartNow, restartPrompt, after, afterLine, LOOK_BACK_S } = await import("../stop.mjs");
+const { watch, stopNow, endJobs, interruptClaude, stopTools, signed, stop, takeOrderStop, STOP_WORDS, POLL_MS, RESTART_WORDS, restartNow, restartPrompt, after, afterLine, LOOK_BACK_S, signOut, changeAccount } = await import("../stop.mjs");
 const { hosted } = await import("../hosted.mjs");
 const { makeOut } = await import("../out.mjs");
 const { fakeOrder } = await import("./fake-order.mjs");
@@ -643,4 +643,49 @@ test("a stop that ended the turn leaves the marker idle for that turn, and one w
   assert.equal(marker(), "busy p2\n");
   await stopNow({ env: {}, proc: procOf([]), interrupt: () => (setTurn("busy p3"), true), end });
   assert.equal(marker(), "busy p3\n");
+});
+
+test("the owner's own /logout signs out once, in their direct message alone; an allowed sender's and one in a room sign nobody out", async () => {
+  const h = harness();
+  let outs = 0;
+  const leave = (m) => signOut(m, { dm: async () => "dm-1", logout: async () => outs++, phase: () => "running" });
+  h.at(5_000, () => h.say("/logout", { from: SENDER, channel: "dm-1" }));
+  h.at(10_000, () => h.say("/logout"));
+  h.at(15_000, () => h.say("/logout", { channel: "dm-1" }));
+  await h.run({ signOut: leave });
+  assert.equal(outs, 1);
+  assert.deepEqual(h.reactions.map((r) => r[1]), ["\u{1F44B}"]);
+  assert.equal(h.stops, 0);
+});
+
+test("the owner's /login console leaves a note for the entrypoint and ends the session, in their direct message alone, and signs nothing out", async () => {
+  reset();
+  const h = harness();
+  let restarts = 0;
+  const change = (m) => changeAccount(m, { dm: async () => "dm-1", phase: () => "running", restart: async () => (restarts++, true), now: () => T0 });
+  const no = async () => assert.fail("no sign-out");
+  h.at(5_000, () => h.say("/login console", { from: SENDER, channel: "dm-1" }));
+  h.at(10_000, () => h.say("/login console"));
+  await h.run({ change, signOut: no });
+  assert.deepEqual([restarts, existsSync(L.signinChange)], [0, false]);
+  const g = harness();
+  g.at(5_000, () => g.say("/login Console", { channel: "dm-1" }));
+  await g.run({ change, signOut: no });
+  assert.deepEqual(readJson(L.signinChange), { way: "console", at: new Date(T0).toISOString() });
+  assert.deepEqual(g.reactions.map((r) => r[1]), ["\u{1F511}"]);
+  assert.equal(restarts, 1);
+  reset();
+  const m = { content: "/login plan", tags: [["h", "dm-1"]] };
+  assert.equal(await changeAccount(m, { dm: async () => "dm-1", phase: () => "needs-claude" }), "\u{1F44C}", "the wait reads it itself");
+  assert.equal(await changeAccount(m, { dm: async () => "dm-1", phase: () => "running", restart: async () => false }), "\u{26A0}\u{FE0F}");
+  assert.equal(existsSync(L.signinChange), false, "no note is left for a later start");
+});
+
+test("a sign-out that did not work, and one while the agent waits for a sign-in, are answered so", async () => {
+  const m = { tags: [["h", "dm-1"]] };
+  const logs = [];
+  const opts = { dm: async () => "dm-1", log: (l) => logs.push(l) };
+  assert.equal(await signOut(m, { ...opts, phase: () => "running", logout: () => { throw new Error("no"); } }), "\u{26A0}\u{FE0F}");
+  assert.deepEqual(logs, ["the sign-out did not work: no"]);
+  assert.equal(await signOut(m, { ...opts, phase: () => "needs-claude", logout: () => assert.fail("there is nothing to sign out of") }), "\u{1F44C}");
 });

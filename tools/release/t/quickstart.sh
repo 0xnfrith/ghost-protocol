@@ -73,6 +73,17 @@ check "the terminal way's sign-in leads with gp claude login, and the token is t
   bash -c 'grep -qF "**Sign in with a code (recommended).**" "$1" && grep -qF "**Or paste a setup token (no claude.ai connectors).**" "$1" && [ "$(grep -nF "**Sign in with a code (recommended).**" "$1" | cut -d: -f1)" -lt "$(grep -nF "**Or paste a setup token" "$1" | cut -d: -f1)" ]' _ "$DOC"
 check "the quick start says gp claude login removes a setup token the agent had (docker/gp/claude.mjs)" \
   bash -c 'grep -qF "a setup token the agent had is removed, so the new sign-in is the one it uses" "$1" && grep -qF "unlinkSync(L.token)" "$2"' _ "$DOC" "$ROOT/docker/gp/claude.mjs"
+# The other account, a Claude Console one: what it means is said before the command that chooses it, in each doc and in the owner's DM, and no doc says that a key can be pasted.
+check "the quick start, README and AGENTS.md say a Console account costs by use and brings no claude.ai connectors, and name its command" \
+  bash -c 'for f in "$@"; do grep -qF "gp claude login --console" "$f" && grep -qF "costs by use, billed to" "$f" && grep -qE "claude.ai connectors( \(mail, calendar, files\))? do not load with it" "$f" || exit 1; done' _ "$DOC" "$ROOT/README.md" "$ROOT/AGENTS.md"
+check "the terminal way says what a Console account means before its command, after the two ways of a plan" \
+  bash -c 'n() { grep -nF "$1" "$2" | head -1 | cut -d: -f1; }; [ "$(n "**Or paste a setup token" "$1")" -lt "$(n "**Or sign in with your own Claude Console account (costs by use).** Know this first:" "$1")" ]' _ "$DOC"
+check "gp claude login --console is Claude Code's own Console sign-in, and the plan's is the default" grep -qF '["auth", "login", byUse ? "--console" : "--claudeai"]' "$ROOT/docker/gp/claude.mjs"
+check "the docs say the image takes no API key that is pasted, and nothing in it reads one" \
+  bash -c 'grep -qF "the agent takes no API key that you paste" "$1/docs/quick-start.md" && grep -qF "The image takes no API key that you paste" "$1/README.md" && grep -qF "the image takes no API key that somebody pastes" "$1/AGENTS.md" && ! grep -rqF ANTHROPIC_API_KEY "$1"/docker/gp/*.mjs "$1/docker/entrypoint.sh" "$1/docker/Dockerfile"' _ "$ROOT"
+check "a Console sign-in's key is where the quick start says, and the entrypoint and signedin.mjs both count it" \
+  bash -c 'grep -qF "/data/.claude.json" "$1/docs/quick-start.md" && grep -qF ".primaryApiKey" "$1/docker/entrypoint.sh" && grep -qF "readJson(L.claudeJson).primaryApiKey" "$1/docker/gp/signedin.mjs"' _ "$ROOT"
+check "the quick start and AGENTS.md say how the owner changes over" bash -c 'grep -qF "gp claude logout" "$1" && grep -qF "gp claude logout" "$2"' _ "$DOC" "$ROOT/AGENTS.md"
 check "AGENTS.md says how an agent on a token switches to the sign-in that loads claude.ai connectors" \
   grep -qF "**An agent signed in by token that should have its claude.ai connectors** switches once" "$ROOT/AGENTS.md"
 check "README and AGENTS.md lead with the sign-in at an address" \
@@ -95,7 +106,7 @@ check "quick start: after a restart of the computer the agent waits for the owne
 check "both installers ask with what a yes means: by itself, a day later, between two tasks, a way back, a switch" \
   bash -c 'for f in "$@"; do for w in "by itself" "a day after it came out" "between two tasks" "goes back when one does not work" "ask you first"; do grep "Let GHOST Protocol update itself?" "$f" | grep -qF "$w" || exit 1; done; done' _ "$ROOT/docker/get.sh" "$ROOT/docker/get.ps1"
 for w in request rollback; do check "gp update $w exists" grep -q "$w" "$ROOT/docker/gp/update.mjs"; done
-for w in login token status; do check "gp claude $w exists" grep -q "$w" "$ROOT/docker/gp/claude.mjs"; done
+for w in login logout token status; do check "gp claude $w exists" grep -q "$w" "$ROOT/docker/gp/claude.mjs"; done
 check "gp auth-tag set exists" grep -q "set" "$ROOT/docker/gp/authtag.mjs"
 check "gp claude model exists" grep -q 'sub === "model"' "$ROOT/docker/gp/claude.mjs"
 
@@ -285,6 +296,10 @@ check "hosted.md: the entrypoint looks at the agent's work every fifteen seconds
 check "hosted.md: the entrypoint waits for a boot file that is not there or is empty, three seconds at a time" bash -c 'grep -qF "waiting-for-boot" "$1" && grep -qF "[ ! -s \"\$GP_BOOT_FILE\" ]" "$1" && grep -qF "sleep 3" "$1" && grep -qF "or while it is empty, waits for it" "$2" && grep -qF "three seconds at a time" "$2"' _ "$ROOT/docker/entrypoint.sh" "$HOSTED"
 check "hosted.md: gp claude signin-buzz exists and the entrypoint runs it beside the wait for a sign-in" bash -c 'grep -qF "\"signin-buzz\"" "$1" && grep -qF "        gp claude signin-buzz >/dev/null" "$2" && grep -qF "## The owner'"'"'s Claude sign-in" "$3" && grep -qF "the entrypoint starts \`gp claude signin-buzz\` beside the wait" "$3"' _ "$ROOT/docker/gp/claude.mjs" "$ROOT/docker/entrypoint.sh" "$HOSTED"
 check "hosted.md: the owner who writes other words is nudged at most every five minutes" bash -c 'grep -qF "NUDGE_MS = 5 * 60 * 1000" "$1" && grep -qF "at most every five minutes" "$2"' _ "$ROOT/docker/gp/signin.mjs" "$HOSTED"
+check "hosted.md: the first link's words say what a Console account means, and the owner chooses it with a word" bash -c 'grep -qF "it costs by use, billed to you by Claude, and Claude'"'"'s own connectors (mail, calendar, files) don'"'"'t load with it" "$1" && grep -qF "it costs by use, billed to them by Claude, and Claude'"'"'s own connectors (mail, calendar, files) don'"'"'t load with it" "$2"' _ "$ROOT/docker/gp/signin.mjs" "$HOSTED"
+check "hosted.md: /login console and /login plan change the account, in the owner's direct message alone, and the sign-in there was stays until the new one has worked" bash -c 'grep -qF "[!/]login\\s+(console|plan)" "$1" && grep -qF "mkdtempSync(L.signinBeside)" "$2" && grep -qF "**The old sign-in stays until the new one has worked:**" "$3" && grep -qF "The sign-in the agent has stays, and the agent works on with it, until the new one has worked" "$4"' _ "$ROOT/docker/gp/signin.mjs" "$ROOT/docker/gp/claude.mjs" "$HOSTED" "$DOC"
+check "the quick start names each error of a sign-in that failed, as gp claude login gives them" bash -c 'for e in claude-login-failed claude-key-refused claude-no-credit claude-login-unchecked claude-login-refused; do grep -qF "\`$e\`" "$1" && grep -qF "fail(\"$e\"" "$2" || exit 1; done' _ "$DOC" "$ROOT/docker/gp/claude.mjs"
+check "hosted.md: the owner's /logout signs out in their direct message alone" bash -c 'grep -qF "(?:!logout|" "$1" && grep -qF "!== (await dm())) return null" "$2" && grep -qF "(in a room it is none)" "$3"' _ "$ROOT/docker/gp/signin.mjs" "$ROOT/docker/gp/stop.mjs" "$HOSTED"
 check "hosted.md: a message counts only when its signature checks under the owner's key" bash -c 'grep -qF "verifyEvent(event) === true" "$1" && grep -qF "A message counts only when its signature checks under the owner'"'"'s key" "$2"' _ "$ROOT/docker/gp/signin.mjs" "$HOSTED"
 check "hosted.md: what the sign-in handled is kept in signin.json" bash -c 'grep -qF "signin: join(GPDIR, \"signin.json\")" "$1" && grep -qF "/data/.gp/signin.json" "$2"' _ "$ROOT/docker/gp/layout.mjs" "$HOSTED"
 check "hosted.md: the onboarding's limits are the code's" bash -c 'grep -qF "value.questions.length < 1 || value.questions.length > 20" "$1" && grep -qF "text(q.text, 2000)" "$1" && grep -qF "1 to 20 questions, every text 1 to 2000 characters" "$2"' _ "$ROOT/docker/gp/onboarding.mjs" "$HOSTED"

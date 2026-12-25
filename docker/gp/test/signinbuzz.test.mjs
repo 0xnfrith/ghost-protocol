@@ -12,7 +12,8 @@ const data = mkdtempSync(join(tmpdir(), "gp-signinbuzz-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { login } = await import("../claude.mjs");
-const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, triedCode, QUIET_LINKS, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, LINK_LIFE_MS, LOOK_BACK_S, NUDGE_MS, POLL_MS, waitFrom, BEFORE_BOOT_S, WELCOME } = await import("../signin.mjs");
+const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, triedCode, QUIET_LINKS, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, LINK_TRIES, LINK_LIFE_MS, LOOK_BACK_S, NUDGE_MS, POLL_MS, waitFrom, BEFORE_BOOT_S, WELCOME, wayAsked, LOGOUT_WORDS, CHANGE_WORDS, CHANGED } = await import("../signin.mjs");
+const { signedInFast } = await import("../signedin.mjs");
 const { writeJson, writeFileAtomic } = await import("../files.mjs");
 // Where the checkout is is the image's business (paths.mjs: GP_ROOT, /opt/ghost-protocol), and a test run elsewhere sets GP_ROOT.
 const { adapter } = await import("../paths.mjs");
@@ -204,7 +205,7 @@ test("the first link's words state the window up front, and the window is the li
   const h = harness();
   h.at(10_000, () => h.say(goodCode(1)));
   await h.run();
-  assert.match(h.posts[0], /^Your agent is ready\. First it needs your own Claude account, because it runs on your plan\. Open this link, sign in with your Claude account, then paste the code it shows you as a reply here, within 15 minutes:\n\nhttps:/);
+  assert.match(h.posts[0], /^Your agent is ready\. First it needs your own Claude account, because it runs on your plan\. If you would rather pay by use, [^\n]* For your plan, open this link, sign in with your Claude account, then paste the code it shows you as a reply here, within 15 minutes:\n\nhttps:/);
   assert.equal(LINK_LIFE_MS, 15 * 60 * 1000);
   const asked = [];
   const login = (_out, opts) => (asked.push(opts.timeoutMs), new Promise(() => {}));
@@ -567,7 +568,7 @@ test("on a box that has been signed in before, the wait takes nothing the owner 
   assert.match(posts[0], /^Your agent's Claude sign-in has ended/);
 });
 
-test("a sign-in is seen by the setup token or by Claude Code's own credentials, and by nothing else", () => {
+test("a sign-in is seen by the setup token, Claude Code's own credentials or a Console account's, and by nothing else", () => {
   rmSync(L.token, { force: true });
   rmSync(L.claudeCredentials, { force: true });
   assert.equal(signedInFast(), false);
@@ -581,6 +582,29 @@ test("a sign-in is seen by the setup token or by Claude Code's own credentials, 
   assert.equal(signedInFast(), false);
   writeFileSync(L.claudeCredentials, JSON.stringify({ claudeAiOauth: { accessToken: "tok" } }));
   assert.equal(signedInFast(), true);
+  // A Console sign-in empties the plan's credentials, and is a key in Claude Code's own file.
+  writeFileSync(L.claudeCredentials, "{}");
+  writeJson(L.claudeJson, { hasCompletedOnboarding: true, primaryApiKey: "" });
+  assert.equal(signedInFast(), false, "an empty key is none");
+  writeJson(L.claudeJson, { hasCompletedOnboarding: true, primaryApiKey: "a-made-up-key" });
+  assert.equal(signedInFast(), true, "the key claude auth login --console made");
+  writeJson(L.claudeJson, { hasCompletedOnboarding: true });
+  // With no key: a profile, only with a stored credential.
+  const profile = (name, type, credentials) => {
+    writeJson(join(L.anthropicConfig, "configs", `${name}.json`), { authentication: { type } });
+    if (credentials) writeJson(join(L.anthropicConfig, "credentials", `${name}.json`), credentials);
+  };
+  profile("default", "user_oauth");
+  assert.equal(signedInFast(), false, "a profile with no credential is none");
+  profile("default", "user_oauth", { access_token: "a-made-up-token" });
+  assert.equal(signedInFast(), true);
+  writeFileAtomic(join(L.anthropicConfig, "active_config"), "other\n");
+  assert.equal(signedInFast(), false, "the active profile is the one that counts");
+  profile("other", "user_oauth", { access_token: "a-made-up-token" });
+  assert.equal(signedInFast(), true);
+  writeFileAtomic(join(L.anthropicConfig, "active_config"), "../other\n");
+  assert.equal(signedInFast(), false, "a name that is a path is none");
+  rmSync(L.anthropicConfig, { recursive: true, force: true });
   assert.equal(POLL_MS, 5000);
 });
 
@@ -1177,4 +1201,174 @@ test("a first wait looks no further back than it is told to", async () => {
     await h.run({ from, again });
     assert.deepEqual([...new Set(h.sinceCalls)], [since]);
   }
+});
+
+test("the account a message asks for: only that word, or a request to sign in that names it", () => {
+  for (const t of ["console", "Console.", "use my Claude Console account", "my own console account", "/login console", "sign in to Claude with my Console account"]) assert.equal(wayAsked(t), "console", t);
+  for (const t of ["plan", "use my plan", "my Claude plan!", "sign in to Claude with my plan"]) assert.equal(wayAsked(t), "plan", t);
+  for (const t of ["", "/login", "sign in to Claude", "what is the plan for today?", "open the browser console and look", "sign in to Claude: console or plan?", `console ${"x ".repeat(120)}`]) assert.equal(wayAsked(t), null, t);
+});
+
+test("the owner is told what a Console account means before they choose it, chooses it with a word, and gets that account's link, whose words say it again", async () => {
+  const h = harness();
+  const ways = [];
+  const { startLogin } = h;
+  h.at(10_000, () => h.say("console"));
+  h.at(20_000, () => h.say("/login"));
+  h.at(30_000, () => h.say("plan"));
+  h.at(40_000, () => h.say("Console"));
+  h.at(50_000, () => h.say(goodCode(5)));
+  assert.equal(await h.run({ startLogin: (way) => (ways.push(way), startLogin()) }), "signed-in");
+  assert.deepEqual(ways, ["plan", "console", "console", "plan", "console"], "the plan first; a fresh link is for the account chosen last");
+  for (const i of [0, 1, 2, 4]) assert.match(h.posts[i], /it costs by use, billed to you by Claude, and Claude's own connectors \(mail, calendar, files\) don't load with it/, `link ${i + 1}`);
+  assert.match(h.posts[0], /say "console"/);
+  assert.match(h.posts[1], /^Here is a fresh sign-in link\. This is the link for your own Claude Console account: .* For your Claude plan, say "plan"\. .*sign in with your own Claude Console account.*state=ST2$/s);
+  assert.ok(!/Console/.test(h.posts[3]), "a fresh link for the plan is as before");
+  assert.deepEqual(h.consumed.map((m) => m.content), ["console", "/login", "plan", "Console", goodCode(5)], "none of it is the agent's to answer");
+});
+
+test("the account chosen holds over a restart, and a code that did not work says what else a Console account may lack", async () => {
+  const h = harness();
+  h.store.saved = { since: T0 / 1000, handled: [], linked: true, way: "console" };
+  const ways = [];
+  const { startLogin } = h;
+  h.at(10_000, () => h.say(`WRONGCODE${"7".repeat(20)}#ST1`));
+  h.at(200_000, () => (h.signed = true));
+  await h.run({ startLogin: (way) => (ways.push(way), startLogin()) });
+  assert.deepEqual(ways, ["console"]);
+  assert.match(h.posts[0], /^I restarted, .*it costs by use/s);
+  assert.match(h.posts[1], /^The Claude sign-in did not work: .*or "plan" to use your Claude plan/s);
+});
+
+test("a wait after a sign-out offers both accounts again, and the sign-out itself is not given to the agent", async () => {
+  const h = harness();
+  h.say("a word from before");
+  h.say("/logout");
+  h.at(10_000, () => h.say(goodCode(1)));
+  assert.equal(await h.run({ again: true }), "signed-in");
+  assert.match(h.posts[0], /^Your agent's Claude sign-in has ended, .*say "console".*state=ST1$/s);
+  assert.deepEqual(h.posts.slice(1), [WELCOME]);
+  assert.deepEqual(h.consumed.map((m) => m.content), ["/logout", goodCode(1)]);
+  for (const t of ["/logout", " !LOGOUT\n"]) assert.ok(LOGOUT_WORDS.test(t), t);
+  for (const t of ["logout", "please /logout", "/logout now"]) assert.ok(!LOGOUT_WORDS.test(t), t);
+  for (const t of ["/login console", "!login plan", " /LOGIN Console \n"]) assert.ok(CHANGE_WORDS.test(t), t);
+  for (const t of ["/login", "/login both", "please /login console", "login console"]) assert.ok(!CHANGE_WORDS.test(t), t);
+});
+
+test("a sign-in that Claude let in and then did not answer says why, in words the owner can act on", async () => {
+  for (const [code, says] of [["claude-key-refused", /your role in that Console account may not make an API key.*Ask an admin/], ["claude-no-credit", /no credit/], ["claude-login-unchecked", /could not reach Claude/], ["claude-login-refused", /did not answer with that account/]]) {
+    const h = harness();
+    const { startLogin } = h;
+    h.at(5_000, () => h.say("console"));
+    h.at(15_000, () => h.say(goodCode(2)));
+    h.at(60_000, () => (h.signed = true));
+    await h.run({ startLogin: () => { const a = startLogin(); let no; return { ...a, done: new Promise((_, r) => (no = r)), submit: () => no(Object.assign(new Error("no"), { code })) }; } });
+    assert.match(h.posts[2], says, code);
+    assert.match(h.posts[2], /"sign in to Claude" for a fresh link, or "plan" to use your Claude plan\.$/, code);
+  }
+});
+
+// --- a change of the account of an agent that is signed in ---
+const KEPT = /I keep the Claude sign-in I had, and I am back at work with it\./;
+const changing = (h, way = "console", extra = {}) => h.run({ again: true, signedIn: () => false, change: { way, until: T0 + LINK_LIFE_MS }, ...extra });
+
+test("a change: the link for the account asked for, at once, with what it means and that the old sign-in stays; a good code ends it", async () => {
+  const h = harness();
+  const ways = [];
+  const { startLogin } = h;
+  h.say("/login console");
+  h.at(10_000, () => h.say("and the report?"));
+  h.at(20_000, () => h.say(goodCode(1)));
+  assert.equal(await changing(h, "console", { startLogin: (way) => (ways.push(way), startLogin()) }), "signed-in");
+  assert.deepEqual(ways, ["console"]);
+  assert.match(h.posts[0], /^You asked to change.*it costs by use.*connectors.*I keep the sign-in I have until the new one works.*"cancel".*state=ST1$/s);
+  assert.deepEqual(h.posts.slice(1), [CHANGED("console")]);
+  assert.deepEqual(h.consumed.map((m) => m.content), ["/login console", goodCode(1)], "what else the owner wrote is the agent's to read");
+});
+
+test("a change whose owner may make no API key: told so in plain words, once, and the agent goes back to work with the sign-in it had", async () => {
+  const h = harness();
+  const { startLogin } = h;
+  h.at(20_000, () => h.say(goodCode(1)));
+  const end = await changing(h, "console", { startLogin: () => { const a = startLogin(); let no; return { ...a, done: new Promise((_, r) => (no = r)), submit: () => no(Object.assign(new Error("no"), { code: "claude-key-refused" })) }; } });
+  assert.equal(end, "kept");
+  assert.equal(h.posts.length, 2);
+  assert.match(h.posts[1], /your role in that Console account may not make an API key/);
+  assert.match(h.posts[1], KEPT);
+  assert.match(h.posts[1], /write \/login console here/);
+});
+
+test("a change that comes to nothing never holds the agent: a wrong code, no code in time, a cancel, a relay that is down", async () => {
+  const wrong = harness();
+  wrong.at(10_000, () => wrong.say(`WRONGCODE${"7".repeat(20)}#ST1`));
+  assert.equal(await changing(wrong, "plan"), "kept");
+  assert.match(wrong.posts.at(-1), /^The new Claude sign-in did not work: the code may be wrong/);
+  const late = harness();
+  assert.equal(await changing(late), "kept");
+  assert.match(late.posts.at(-1), /^No code came/);
+  assert.ok(late.t - T0 <= LINK_LIFE_MS + POLL_MS);
+  const dead = harness();
+  dead.at(30_000, () => dead.logins[0].end());
+  assert.equal(await changing(dead), "kept");
+  assert.equal(dead.logins.length, 1, "one link, and no other after it");
+  const cancel = harness();
+  cancel.at(10_000, () => cancel.say("Cancel."));
+  assert.equal(await changing(cancel), "kept");
+  assert.match(cancel.posts.at(-1), /^All right, nothing is changed/);
+  for (const h of [wrong, late, dead, cancel]) {
+    assert.match(h.posts.at(-1), KEPT);
+    assert.ok(h.logins[0].cancelled, "its sign-in program is given up");
+  }
+  const down = harness();
+  down.tools.channel = async () => { throw new Error("the relay did not answer"); };
+  assert.equal(await changing(down), "kept");
+  assert.ok(down.t - T0 <= LINK_LIFE_MS + POLL_MS);
+});
+
+test("the last word of a change is sent again when the relay does not take it", async () => {
+  const h = harness();
+  const { post } = h.tools;
+  let lost = 2;
+  h.tools.post = async (c, text) => { if (KEPT.test(text) && lost-- > 0) throw new Error("the relay did not answer"); return post(c, text); };
+  h.at(10_000, () => h.say("cancel"));
+  await changing(h);
+  assert.equal(h.posts.filter((p) => KEPT.test(p)).length, 1);
+});
+
+test("gp claude signin-buzz takes the owner's change from its note, does not end because there is a sign-in, and takes the note away", async () => {
+  writeFileAtomic(L.token, "a-token");
+  writeJson(L.signinChange, { way: "console", at: new Date().toISOString() });
+  const ways = [];
+  const kv = {};
+  const said = [];
+  await signinBuzz(
+    { header() {}, kv: (k, v) => (kv[k] = v), log() {} },
+    {
+      settings: async () => ({ owner: OWNER, relay: "wss://relay.example.com", signer: SIGNER, agent: SIGNER.pubkey, authTag: null }),
+      tools: { channel: async () => DM, post: async (_c, text) => said.push(text), since: async () => (said.length ? [{ id: "d".repeat(64), pubkey: OWNER, kind: 9, content: "cancel", created_at: Math.floor(Date.now() / 1000) }] : []) },
+      startLogin: (way) => (ways.push(way), { url: Promise.resolve("https://claude.ai/oauth/authorize?code=true&state=ST1"), done: new Promise(() => {}), submit() {}, cancel() {} }),
+      timing: { sleep: async () => {} },
+    },
+  );
+  assert.deepEqual(ways, ["console"]);
+  assert.equal(kv.SIGNIN, "kept");
+  assert.equal(existsSync(L.signinChange), false);
+  rmSync(L.token);
+  rmSync(L.signin, { force: true });
+});
+
+test("a link that was given up says so to its sign-in, which then puts nothing in place", () => {
+  let wanted;
+  const a = makeLogin({ login: async (_sink, o) => (wanted = o.wanted) })("console");
+  assert.equal(wanted(), true);
+  a.cancel();
+  assert.equal(wanted(), false);
+});
+
+test("the sign-in asked for with a Console account runs Claude Code's sign-in for one", async () => {
+  const seen = [];
+  const start = makeLogin({ login: async (_sink, o) => seen.push(o.byUse) });
+  start("plan");
+  start("console");
+  assert.deepEqual(seen, [false, true]);
 });

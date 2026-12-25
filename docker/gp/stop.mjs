@@ -12,6 +12,14 @@
 // first prompt (L.restartPrompt, which the entrypoint gives to that one start), ends the agent's tmux session (restartAgent, as a new sign-in does), and reacts 🔄 on the message; the agent, started
 // again, answers in that message's thread with what loaded. An agent that is not running (waiting for its sign-in) is not restarted, and the reaction is 👌; one whose start is under way (its session is not up yet) is waited for, for up to START_WAIT_MS.
 //
+// The owner's sign-out: `!logout` or `/logout`, and nothing else, from the owner alone and only in their direct message with this agent (the same word in a room may be meant for another), signs the agent
+// out of Claude (gp claude logout), so that they can sign in the other way. It works when Claude itself answers nothing (an account with no credit, say). The reaction is 👋, 👌 when the agent waits for a
+// sign-in already, and ⚠️ when it did not work; the wait then sends the sign-in link in the same DM.
+//
+// The owner's change to their other Claude account: `/login console` or `/login plan` (or with `!`), and nothing else, from the owner alone and only in that direct message. The old sign-in stays: this leaves
+// a note of what was asked (L.signinChange) and ends the session, and the entrypoint then asks for the new sign-in in that DM (gp claude signin-buzz) before it starts the agent again, with the new one when it
+// has worked and with the old one when not. The reaction is 🔑, and 👌 when the agent waits for a sign-in already (the wait reads the same words itself).
+//
 // The turn is ended with one Escape typed into the agent's claude (its tmux pane, the one start recorded), which is Claude Code's own interrupt; a second one would open its rewind menu. A turn that
 // is not under way gets none. Claude Code runs no hook for a turn that was interrupted, so the stop itself writes the turn marker idle, as hooks/turn-state does at a normal end; Buzz's dots end with it. A message
 // that came after the /stop and before the Escape may have gone into the turn that was ended: the agent is typed one line with its id (after()). The jobs get SIGTERM, and SIGKILL three seconds later when they are still there. The words are read only from the owner and the allowlist, as the channel reads them, and only in events whose signature checks. The channel does not matter: a stop in any channel the agent reads counts, and the reaction goes into that channel (an extra stop costs a restart; a stop that is missed is what this exists to prevent).
@@ -27,6 +35,7 @@ import { readAllowlist } from "./allow.mjs";
 import { booted, nip98, request } from "./hosted.mjs";
 import { agentSigner, hasAgent } from "./signer.mjs";
 import { agentPhase, restartAgent } from "./agentctl.mjs";
+import { CHANGE_WORDS, LOGOUT_WORDS } from "./signin.mjs";
 import { typeIntoClaude } from "./watch.mjs";
 
 export const POLL_MS = 4000;
@@ -34,6 +43,9 @@ export const STOP_WORDS = /^\s*(?:!cancel|\/stop)\s*$/i;
 export const RESTART_WORDS = /^\s*(?:!restart|\/restart)\s*$/i;
 const RESTARTED = "\u{1F504}";
 const NOT_RUNNING = "\u{1F44C}";
+const SIGNED_OUT = "\u{1F44B}";
+const NOT_DONE = "\u{26A0}\u{FE0F}";
+const CHANGING = "\u{1F511}";
 const KIND_MESSAGE = 9;
 const KIND_REACTION = 7;
 const HANDLED_KEPT = 200;
@@ -189,6 +201,29 @@ export async function restartNow(message, { restart = restartAgent, phase = agen
   return false;
 }
 
+/** The owner's sign-out for a message: the reaction it is answered with, or null when the message is not in the owner's DM with the agent, and is not one. */
+export async function signOut(message, { dm, logout, phase = agentPhase, log = () => {} }) {
+  if (message.tags?.find((t) => t[0] === "h")?.[1] !== (await dm())) return null;
+  if (phase() === "needs-claude") return NOT_RUNNING;
+  try {
+    await logout();
+    return SIGNED_OUT;
+  } catch (err) {
+    log(`the sign-out did not work: ${err?.message ?? err}`);
+    return NOT_DONE;
+  }
+}
+
+/** The owner's change to the account they name: the reaction it is answered with, or null when the message is not in the owner's DM with the agent, and is none. */
+export async function changeAccount(message, { dm, phase = agentPhase, restart = restartNow, now = Date.now }) {
+  if (message.tags?.find((t) => t[0] === "h")?.[1] !== (await dm())) return null;
+  if (phase() !== "running") return NOT_RUNNING;
+  writeJson(L.signinChange, { way: CHANGE_WORDS.exec(message.content)[1].toLowerCase(), at: new Date(now()).toISOString() });
+  if (await restart(null)) return CHANGING;
+  rmSync(L.signinChange, { force: true });
+  return NOT_DONE;
+}
+
 /**
  * Buzz's own Stop button./**
  * Buzz's own Stop button. Buzz shows it for a hosted agent only when the plugin's agent type can interrupt, and the plugin does it through the order service (the owner's session asks, POST
@@ -208,7 +243,7 @@ export async function takeOrderStop({ fetchImpl = fetch } = {}) {
  * of those keys that is only the words is stopped for and reacted to once; `store` keeps the start and what was handled, so that a restart answers nothing twice. `agent` is the agent's own key, and `type`
  * types a line to it (after() says when).
  */
-export async function watch({ tools, who, stop, owner, store, orderStop, restart = restartNow, agent, type = typeIntoClaude, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
+export async function watch({ tools, who, stop, owner, store, orderStop, restart = restartNow, signOut: leave = async () => null, change = async () => null, agent, type = typeIntoClaude, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   const since = Number.isInteger(saved.since) ? saved.since : Math.floor(now() / 1000);
@@ -238,6 +273,17 @@ export async function watch({ tools, who, stop, owner, store, orderStop, restart
           restarted ||= done;
           await tools.react(m, done ? RESTARTED : NOT_RUNNING);
           log(done ? "restarted the agent's session for its owner" : "a restart was asked for, and the agent was not running");
+          continue;
+        }
+        // The owner's sign-out, and their change to the other account: the owner's alone too.
+        const account = m.kind !== KIND_MESSAGE || m.pubkey !== owner ? null : LOGOUT_WORDS.test(m.content ?? "") ? leave : CHANGE_WORDS.test(m.content ?? "") ? change : null;
+        if (!handled.has(m.id) && account) {
+          const answer = await account(m);
+          restarted ||= Boolean(answer);
+          handled.add(m.id);
+          store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
+          if (answer) await tools.react(m, answer);
+          log(answer ? "took the owner's word on the Claude account" : "a word on the Claude account outside the owner's direct message is none");
           continue;
         }
         if (handled.has(m.id) || m.kind !== KIND_MESSAGE || !keys.includes(m.pubkey) || !STOP_WORDS.test(m.content ?? "")) continue;
@@ -324,10 +370,12 @@ export async function stop(argv, out, deps = {}) {
     out.kv("STOP_JOBS", done.jobs);
     return 0;
   }
-  const { settings } = await import("./signin.mjs");
+  const { settings, openDm } = await import("./signin.mjs");
+  const { logout } = await import("./claude.mjs");
   const s = await (deps.settings ?? settings)();
   const { RelayClient } = await import(adapter("src/client.mjs"));
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-stop: ${line}\n`);
+  const dm = () => (deps.openDm ?? openDm)({ owner: s.owner, relay: s.relay, authTag: s.authTag });
   await watch({
     tools: deps.tools ?? stopTools({ url: s.relay, signer: s.signer, authTag: s.authTag, Client: RelayClient }),
     agent: s.agent,
@@ -336,6 +384,8 @@ export async function stop(argv, out, deps = {}) {
     // Only a hosted agent has an order service to ask, and only while it has work: an idle agent has nothing to stop.
     ...((deps.orderStop ?? (booted() ? takeOrderStop : undefined)) ? { orderStop: deps.orderStop ?? takeOrderStop, working: deps.working ?? (() => busyReasons({ env: process.env }).length > 0) } : {}),
     owner: s.owner,
+    signOut: (m) => signOut(m, { dm, logout: () => (deps.logout ?? logout)({ kv() {}, log }), log }),
+    change: (m) => changeAccount(m, { dm }),
     store: { load: () => readJson(L.stop), save: (v) => writeJson(L.stop, v) },
     log,
     ...(deps.timing ?? {}),

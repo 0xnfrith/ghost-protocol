@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -12,7 +12,7 @@ const { L } = await import("../layout.mjs");
 const { writeJson, writeFileAtomic } = await import("../setup.mjs");
 const { signAuthTag } = await import("../nipoa.mjs");
 const { authTag } = await import("../authtag.mjs");
-const { token, login, tokenTrialArgs, stripEscapes, trialVerdict, tryToken, LIMITED_EXIT } = await import("../claude.mjs");
+const { claude, token, login, logout, tokenTrialArgs, stripEscapes, trialVerdict, tryToken, LIMITED_EXIT } = await import("../claude.mjs");
 test.after(() => rmSync(data, { recursive: true, force: true }));
 
 const hex = (b) => Buffer.from(b).toString("hex");
@@ -152,7 +152,7 @@ async function runLogin(code, { early = false } = {}) {
   const c = capture();
   const stdin = new PassThrough();
   if (early) stdin.write(code + "\n");
-  const p = login(c.o, { claude: fake, stdin, active: () => true });
+  const p = login(c.o, { claude: fake, stdin, active: () => true, had: () => false });
   if (!early) setTimeout(() => stdin.write(code + "\n"), 300);
   try {
     return { rc: await p, c };
@@ -177,7 +177,7 @@ test("claude login: a code written before the address still goes through; a wron
   const c2 = capture();
   const stdin = new PassThrough();
   setTimeout(() => stdin.end(), 300);
-  await assert.rejects(login(c2.o, { claude: fake, stdin, active: () => true }), (e) => e.code === "claude-login-failed");
+  await assert.rejects(login(c2.o, { claude: fake, stdin, active: () => true, had: () => false }), (e) => e.code === "claude-login-failed");
 });
 
 test("claude login: an empty line is no code, and fails at once", async () => {
@@ -212,7 +212,7 @@ async function linkLogin(env, code = "good-code") {
   try {
     const c = capture();
     const stdin = new PassThrough();
-    const p = login(c.o, { claude: linkFake, stdin, active: () => true });
+    const p = login(c.o, { claude: linkFake, stdin, active: () => true, had: () => false });
     setTimeout(() => stdin.write(code + "\n"), 100);
     // the code is read when the address is out, so a slow output delays it: give it the time
     return { rc: await p, c };
@@ -334,4 +334,159 @@ test("escapes are stripped from every place a chunk can stop, and what an escape
   assert.deepEqual(stripEscapes("ab\x1b[38;5"), { text: "ab", rest: "\x1b[38;5" });
   assert.deepEqual(stripEscapes("ab\x1b]8;;http"), { text: "ab", rest: "\x1b]8;;http" });
   assert.deepEqual(stripEscapes("ab\x1b]8;;http\x1b"), { text: "ab", rest: "\x1b]8;;http\x1b" });
+});
+
+// A stand-in for Claude Code 2.1.356's sign-in and sign-out with made-up values, as it was seen against a made-up server: it keeps a plan's credentials or a key in ~/.claude.json (in CLAUDE_CONFIG_DIR when that
+// is set), and once Claude has taken the code it drops the sign-in there was before it asks for the key, so that a refused key leaves none.
+const keeps = join(data, "fake-claude-keeps");
+writeFileSync(keeps, `#!/usr/bin/env node
+const fs = require("node:fs");
+const dir = process.env.CLAUDE_CONFIG_DIR;
+const [cred, conf] = dir ? [dir + "/.credentials.json", dir + "/.claude.json"] : ["${L.claudeCredentials}", "${L.claudeJson}"];
+const read = (p) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return {}; } };
+const a = process.argv.slice(2).join(" ");
+fs.appendFileSync("${data}/args", a + "\\n");
+const set = (key, plan) => {
+  const c = read(conf); if (key) Object.assign(c, { primaryApiKey: key, customApiKeyResponses: { approved: ["TAIL"], rejected: [] } }); else delete c.primaryApiKey;
+  if (key || plan) c.oauthAccount = { of: key ? "console" : "plan" }; fs.writeFileSync(conf, JSON.stringify(c));
+  const k = read(cred); if (plan) k.claudeAiOauth = { accessToken: plan }; else delete k.claudeAiOauth; fs.writeFileSync(cred, JSON.stringify(k));
+};
+if (a === "auth status --json") console.log(JSON.stringify({ loggedIn: Boolean(read(conf).primaryApiKey || read(cred).claudeAiOauth) }));
+else if (a === "auth logout") { if (process.env.FAKE_STUCK) process.exit(1); set(); }
+else if (a.startsWith("-p ")) { console.log(process.env.FAKE_ANSWER || JSON.stringify({ type: "result", is_error: false })); process.exit(process.env.FAKE_ANSWER ? 1 : 0); }
+else {
+  console.log("visit:\\nhttps://claude.example/oauth/authorize?code=true&state=abc");
+  process.stdin.once("data", (d) => {
+    if (String(d).trim() === "bad-code") { console.log("Couldn't log in: That code wasn't accepted."); process.exit(1); }
+    set();
+    if (String(d).trim() === "no-role") { console.log("Couldn't log in: Request failed with status code 403"); process.exit(1); }
+    a.endsWith("--console") ? set("MADE-UP-KEY") : set(null, "MADE-UP-TOKEN");
+    process.exit(0);
+  });
+}
+`);
+chmodSync(keeps, 0o755);
+const json = (p) => JSON.parse(readFileSync(p, "utf8"));
+const signIn = async (byUse, code, extra = {}) => {
+  const c = capture();
+  const stdin = new PassThrough();
+  stdin.write(`${code}\n`);
+  const active = () => Boolean(json(L.claudeJson).primaryApiKey || json(L.claudeCredentials).claudeAiOauth);
+  return { c, end: await login(c.o, { stdin, byUse, claude: keeps, active, ...extra }).catch((e) => e) };
+};
+/** An agent with nothing but its own things in Claude Code's two files, and then what `set` puts there. */
+const agentWith = ({ conf = {}, cred = {}, token } = {}) => {
+  mkdirSync(join(data, ".claude"), { recursive: true });
+  writeJson(L.claudeJson, { hasCompletedOnboarding: true, mcpServers: { x: { command: "gp" } }, ...conf });
+  writeJson(L.claudeCredentials, { mcpOAuth: { y: "kept" }, ...cred });
+  rmSync(L.token, { force: true });
+  if (token) writeFileAtomic(L.token, token);
+  return () => [readFileSync(L.claudeJson, "utf8"), readFileSync(L.claudeCredentials, "utf8"), existsSync(L.token)];
+};
+const beside = () => readdirSync(join(data, ".gp")).filter((f) => f.startsWith("signin-beside."));
+const PLAN = { conf: { oauthAccount: { of: "plan" } }, cred: { claudeAiOauth: { accessToken: "THE-OLD-ONE" } } };
+
+test("a change that fails leaves the sign-in there was, byte for byte: a role that may make no key, no credit, a wrong code, Claude not reached, no answer, given up; and says which", async () => {
+  const answer = (o) => ({ FAKE_ANSWER: JSON.stringify({ type: "result", is_error: true, ...o }) });
+  const cases = [
+    ["no-role", {}, {}, "claude-key-refused", /your role in that Console account may not make an API key/],
+    ["bad-code", {}, {}, "claude-login-failed", /the code may be wrong/],
+    ["good-code", answer({ api_error_status: 400, result: "Credit balance is too low" }), {}, "claude-no-credit", /no credit/],
+    ["good-code", answer({ api_error_status: null, result: "Unable to connect" }), {}, "claude-login-unchecked", /could not be reached/],
+    ["good-code", answer({ api_error_status: 401, error: "authentication_failed" }), {}, "claude-login-refused", /did not answer/],
+    ["good-code", {}, { wanted: () => false }, "claude-login-failed", /given up/],
+  ];
+  for (const had of [PLAN, { token: "a-setup-token-of-the-test\n" }]) {
+    for (const [code, env, extra, want, words] of cases) {
+      const look = agentWith(had);
+      const before = look();
+      let restarts = 0;
+      Object.assign(process.env, env);
+      const { c, end } = await signIn(true, code, { ...extra, restart: () => (restarts++, true) }).finally(() => delete process.env.FAKE_ANSWER);
+      assert.equal(end.code, want);
+      assert.match(end.message, words);
+      assert.match(end.message, /the agent keeps the sign-in it had$/);
+      assert.deepEqual(look(), before, `${want}: nothing of the agent's was touched`);
+      assert.equal(restarts, 0, "and it works on");
+      assert.deepEqual(beside(), [], "the folder it was made in is gone, with the key");
+      assert.ok(!/MADE-UP|good-code|no-role/.test(c.out + c.err + end.message), "no key, token or code is said");
+    }
+  }
+});
+
+test("a change that works puts the new sign-in in the old one's place, both ways, and leaves the rest of the two files", async () => {
+  agentWith(PLAN);
+  let restarts = 0;
+  const restart = () => (restarts++, true);
+  assert.equal((await signIn(true, "good-code", { restart })).end, 0);
+  assert.deepEqual(json(L.claudeCredentials), { mcpOAuth: { y: "kept" } });
+  assert.deepEqual(json(L.claudeJson), { hasCompletedOnboarding: true, mcpServers: { x: { command: "gp" } }, oauthAccount: { of: "console" }, primaryApiKey: "MADE-UP-KEY", customApiKeyResponses: { approved: ["TAIL"] } });
+  assert.equal(statSync(L.claudeJson).mode & 0o777, 0o600);
+  assert.equal((await signIn(false, "good-code", { restart })).end, 0);
+  assert.deepEqual(json(L.claudeCredentials), { mcpOAuth: { y: "kept" }, claudeAiOauth: { accessToken: "MADE-UP-TOKEN" } });
+  assert.equal(json(L.claudeJson).primaryApiKey, undefined, "Claude Code would use the key before the plan");
+  assert.deepEqual(json(L.claudeJson).oauthAccount, { of: "plan" });
+  assert.equal(restarts, 2);
+  agentWith({ token: "a-setup-token-of-the-test\n" });
+  process.env.FAKE_ANSWER = JSON.stringify({ type: "result", is_error: true, api_error_status: 429 });
+  const limited = await signIn(false, "good-code").finally(() => delete process.env.FAKE_ANSWER);
+  assert.equal(limited.end, 0, "an account at its limit has signed in");
+  assert.ok(!existsSync(L.token), "a setup token would be used first");
+  assert.deepEqual(beside(), []);
+});
+
+test("a first sign-in: a plan's is Claude Code's own, as ever, and a Console account's is tried before it is used", async () => {
+  agentWith();
+  rmSync(join(data, "args"), { force: true });
+  assert.equal((await signIn(false, "good-code")).end, 0);
+  assert.deepEqual(readFileSync(join(data, "args"), "utf8"), "auth login --claudeai\n");
+  agentWith();
+  const { end } = await signIn(true, "no-role");
+  assert.equal(end.code, "claude-key-refused");
+  assert.ok(!/keeps the sign-in/.test(end.message), "there was none");
+  assert.equal((await signIn(true, "good-code")).end, 0);
+  assert.equal(json(L.claudeJson).primaryApiKey, "MADE-UP-KEY");
+});
+
+test("gp claude status and logout know a Console account", async () => {
+  const was = process.env.GP_CLAUDE;
+  process.env.GP_CLAUDE = keeps;
+  const run = async (...argv) => {
+    const c = capture();
+    await claude(argv, c.o);
+    return c;
+  };
+  try {
+    agentWith({ conf: { primaryApiKey: "MADE-UP-KEY" } });
+    assert.match((await run("status")).out, /GP_CLAUDE=active/);
+    const c = await run("logout");
+    assert.match(c.out, /GP_CLAUDE=not-active/);
+    assert.match(c.err, /stays in your Claude Console account until you delete it there/);
+    assert.ok(!/MADE-UP/.test(c.out + c.err));
+    assert.deepEqual(json(L.claudeJson).mcpServers, { x: { command: "gp" } });
+  } finally {
+    if (was === undefined) delete process.env.GP_CLAUDE;
+    else process.env.GP_CLAUDE = was;
+  }
+});
+
+test("claude logout takes the setup token too, and says so when Claude Code did not sign out or another sign-in is left", () => {
+  const opts = { claude: keeps, restart: () => false };
+  writeFileAtomic(L.token, "a-setup-token-of-the-test\n");
+  process.env.FAKE_STUCK = "1";
+  try {
+    assert.throws(() => logout(capture().o, opts), (e) => e.code === "claude-logout-failed");
+    assert.ok(existsSync(L.token), "nothing else was changed");
+  } finally {
+    delete process.env.FAKE_STUCK;
+  }
+  assert.throws(() => logout(capture().o, { ...opts, active: () => true }), (e) => e.code === "claude-logout-failed" && /another tool's/.test(e.message));
+  let restarts = 0;
+  assert.equal(logout(capture().o, { ...opts, active: () => false, restart: () => (restarts++, true) }), 0);
+  assert.equal(restarts, 1, "the agent's session ends, and the entrypoint waits for the next sign-in");
+  assert.ok(!existsSync(L.token));
+});
+
+test("gp claude login --console is the one option of the sign-in", async () => {
+  for (const argv of [["login", "--claudeai"], ["login", "--console", "x"], ["status", "--console"], ["logout", "x"]]) await assert.rejects(claude(argv, capture().o), (e) => e.code === "usage", argv.join(" "));
 });

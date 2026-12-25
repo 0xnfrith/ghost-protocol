@@ -236,8 +236,12 @@ fi
 step plugins
 
 # A Claude sign-in: a setup token (gp claude token), Claude Code's own
-# sign-in (gp claude login), or a workload identity federation sign-in. Until
-# one is there the agent waits.
+# sign-in (gp claude login) with the owner's plan or their Console account, or
+# a workload identity federation sign-in. Until one is there the agent waits,
+# at its start and again after a sign-out (gp claude logout).
+#
+# A Console sign-in is an API key that Claude Code made and keeps in its own
+# file (primaryApiKey), or a user_oauth profile with a stored credential.
 #
 # A federation sign-in is how Claude Code itself reads one (its authentication
 # page, "Anthropic profiles and federation credentials"): the variables that
@@ -257,10 +261,20 @@ federated() {
     case ${profile:-default} in *[!A-Za-z0-9._-]*) return 1 ;; esac
     [ "$(jq -r '.authentication.type // empty' "$dir/configs/${profile:-default}.json" 2>/dev/null)" = oidc_federation ]
 }
+# The active profile, when it is a sign-in of the owner's own (user_oauth) with a stored credential.
+own_profile() {
+    local dir profile
+    dir=${ANTHROPIC_CONFIG_DIR:-/data/.config/anthropic}
+    profile=${ANTHROPIC_PROFILE:-$(head -n 1 "$dir/active_config" 2>/dev/null | tr -d '[:space:]')}
+    case ${profile:-default} in *[!A-Za-z0-9._-]*) return 1 ;; esac
+    [ "$(jq -r '.authentication.type // empty' "$dir/configs/${profile:-default}.json" 2>/dev/null)" = user_oauth ] \
+        && jq -e '.access_token // "" | . != ""' "$dir/credentials/${profile:-default}.json" >/dev/null 2>&1
+}
 signed_in() {
     [ -s "$GPDIR/claude-token" ] && return 0
     [ -n "$(jq -r '.claudeAiOauth.accessToken // empty' /data/.claude/.credentials.json 2>/dev/null)" ] && return 0
-    federated
+    jq -e '.primaryApiKey // "" | . != ""' /data/.claude.json >/dev/null 2>&1 && return 0
+    federated || own_profile
 }
 # After a sign-in a hosted agent keeps that it had one (signed-in), and what the wait for it handled is done with (signin.json): a wait that comes later is a new one, which says that the sign-in
 # ended and reads the owner's messages from then on (docker/gp/signin.mjs).
@@ -269,7 +283,7 @@ signin_pid=""
 wait_for_sign_in() {
     local rc _
     state needs-claude
-    log "waiting for a Claude sign-in (gp claude login, which loads claude.ai connectors; or gp claude token, which does not; a hosted agent also asks its owner on Buzz)"
+    log "waiting for a Claude sign-in (gp claude login, which loads claude.ai connectors; gp claude login --console, an account that costs by use, or gp claude token, which do not; a hosted agent also asks its owner on Buzz)"
     # A hosted agent's owner is not at a terminal: gp claude signin-buzz posts the sign-in link in their DM and takes the code they paste back (docker/gp/signin.mjs).
     if [ "$hosted" = 1 ]; then
         gp claude signin-buzz >/dev/null 2>>"$GPDIR/signin.log" &
@@ -296,6 +310,7 @@ wait_for_sign_in() {
         signin_pid=""
     fi
 }
+rm -rf "$GPDIR"/signin-beside.* # of a sign-in that a stop cut off
 signed_in || wait_for_sign_in
 note_sign_in() {
     [ "$hosted" = 1 ] || return 0
@@ -303,6 +318,24 @@ note_sign_in() {
     : >"$GPDIR/signed-in"
 }
 note_sign_in
+# The owner asked to change the Claude account of an agent that is signed in (/login console, docker/gp/stop.mjs): gp claude signin-buzz asks for the new sign-in, and ends when that has worked and is in its place, or when it came
+# to nothing (it failed, no code came in 15 minutes, the owner cancelled). The old sign-in stays until then, so either way the agent starts again. Killed, it is started again, as in the wait.
+change_sign_in() {
+    local rc
+    state needs-claude
+    log "the owner changes the Claude account; the sign-in there is stays until the new one has worked"
+    while [ "$stopping" = 0 ]; do
+        gp claude signin-buzz >/dev/null 2>>"$GPDIR/signin.log" &
+        signin_pid=$!
+        rc=0
+        while kill -0 "$signin_pid" 2>/dev/null; do rc=0; wait "$signin_pid" || rc=$?; done
+        signin_pid=""
+        [ "$rc" -ge 128 ] || break
+        sleep 3
+    done
+    # A stop leaves the note: the next start goes on with it, for what is left of the time.
+    [ "$stopping" = 1 ] || rm -f "$GPDIR/signin-change.json"
+}
 # A sign-in can end while the agent runs (revoked, run out): Claude Code then empties it, and every turn fails without a word to the owner. For a hosted agent this ends claude once there is no sign-in at two looks
 # in a row (one look could fall into a file that is being written), and the loop below waits for a new one, as a first start does.
 end_when_signed_out() {
@@ -375,7 +408,16 @@ quick=0
 # alone, so the restarted agent says in the owner's thread what loaded; it is taken here, given to that one start, and gone after it.
 base_start_prompt="${GP_START_PROMPT:-}"
 while [ "$stopping" = 0 ]; do
-    if [ "$hosted" = 1 ] && ! signed_in; then
+    if [ "$hosted" = 1 ] && signed_in && [ -e "$GPDIR/signin-change.json" ]; then
+        change_sign_in
+        [ "$stopping" = 0 ] || break
+        note_sign_in
+        quick=0
+        step sign-in
+    fi
+    # The owner signed out (gp claude logout), or the sign-in ended by itself.
+    if ! signed_in; then
+        rm -f "$GPDIR/signin-change.json"
         wait_for_sign_in
         [ "$stopping" = 0 ] || break
         note_sign_in
