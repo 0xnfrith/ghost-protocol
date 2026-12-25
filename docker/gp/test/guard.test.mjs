@@ -156,7 +156,8 @@ test("a message dated ahead of the clock is not taken, and does not hold back th
   await h.run();
   assert.deepEqual(allowedNow(), ["delete"], "the real word counts");
   assert.ok(h.logs.some((l) => /dated ahead/.test(l)));
-  assert.equal(h.posts.length, 1);
+  assert.equal(h.posts.length, 2);
+  assert.match(h.posts[0][1], /^I did not take that `\/allow`: it is dated 6 minutes ahead of my clock, .*clock.*send it again\.$/, "and the owner is told why");
   // A file the agent wrote, with an event of its own key dated far ahead, holds nothing back either.
   reset();
   writeJson(L.guard, { event: sign("/allow all", { by: "stranger", at: T0 + 10 * 365 * 86_400_000 }) });

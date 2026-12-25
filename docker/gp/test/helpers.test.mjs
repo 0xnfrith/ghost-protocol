@@ -83,6 +83,43 @@ test("each helper of a hosted agent that is killed comes back, and the agent kee
   }
 });
 
+test("a hosted agent whose sign-in ends waits for a new one and goes on with it, and one that is told to stop while it waits stops, with the helper that asks", async () => {
+  const b = box();
+  const signOut = async () => {
+    const [agent, asked] = [b.pids("agent").at(-1), b.pids("claude signin-buzz").length];
+    rmSync(b.p("gp", "claude-token"));
+    // The stand-in for tmux ends nothing: this is what its kill-server does.
+    process.kill(agent, "SIGTERM");
+    await until("the agent asks for a sign-in", () => b.pids("claude signin-buzz").length > asked);
+    return agent;
+  };
+  try {
+    b.signIn();
+    await until("the agent is up", () => b.pids("agent").at(-1), 40_000);
+    assert.ok(existsSync(b.p("gp", "signed-in")), "it is kept that the agent was signed in");
+    const agent = await signOut();
+    assert.match(readFileSync(b.p("gp", "agent-state"), "utf8"), /^needs-claude /);
+    const asks = b.pids("claude signin-buzz").at(-1);
+    // The helper says that it is done, and ends.
+    b.signIn();
+    await wait(300);
+    process.kill(asks, "SIGTERM");
+    await until("the agent is up again", () => b.pids("agent").at(-1) !== agent, 40_000);
+    await signOut();
+    const over = new Promise((r) => b.child.once("exit", (code) => r(code)));
+    b.child.kill("SIGTERM");
+    assert.equal(await Promise.race([over, wait(10_000)]), 0, "it stops in time");
+    await until("the helper is gone", () => !alive(b.pids("claude signin-buzz").at(-1)));
+    assert.match(readFileSync(b.p("gp", "agent-state"), "utf8"), /^stopped /);
+  } finally {
+    if (b.child.exitCode === null) await b.end();
+    else {
+      try { process.kill(-b.child.pid, "SIGKILL"); } catch {} // the stand-ins that a container's end takes with it
+      rmSync(b.p(), { recursive: true, force: true });
+    }
+  }
+});
+
 test("on a volume that has started before, the helpers begin once claude is launched; the pulse and the owner's stop and allow do not wait", async () => {
   const b = box({ before: true });
   const helpers = ["update watch", "brand watch", "profile publish --retry", "hosted gifs"];

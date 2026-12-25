@@ -15,7 +15,10 @@
 //                      GP_ERROR=claude-token-invalid. A token whose account is
 //                      at its usage limit signed in, so it is kept, with
 //                      GP_CLAUDE=limited and GP_ERROR=claude-usage-limit
-//                      (exit 75: try later, the token is good). Never printed.
+//                      (exit 75: try later, the token is good). When Claude is
+//                      down, slow or not reached the token was not checked: it
+//                      is not kept, and GP_ERROR=claude-token-unchecked (exit
+//                      75: try the same token again). Never printed.
 //   gp claude signin-buzz  the owner's sign-in over Buzz, for a hosted agent: it opens the owner's DM, posts the sign-in link there and gives Claude's sign-in the code the owner pastes back
 //                      (signin.mjs). It ends when the agent is signed in, in any way.
 //   gp claude model    the model and effort the agent's claude runs at:
@@ -80,14 +83,15 @@ export const tokenTrialArgs = () => [
   JSON.stringify({ enabledPlugins: { [PLUGIN_ID]: false } }),
 ];
 
-/** The exit code of a token that signed in while its account is at its usage limit: EX_TEMPFAIL, try later. */
+/** The exit code of a token that signed in while its account is at its usage limit, and of one that could not be checked: EX_TEMPFAIL, try later. */
 export const LIMITED_EXIT = 75;
 
 /**
  * What the trial's JSON answer says of the token: "ok" when it was accepted, "limited" when Claude
  * answered that the account is at its usage limit (HTTP 429, or the error rate_limit: the token signed
- * in), and "invalid" for anything else (401, authentication_failed, no answer). is_error is true both
- * for a limit and for a bad token, so it decides only that the answer was not "ok".
+ * in), "unchecked" when nobody judged the token (a server error, HTTP 5xx, or an error with no HTTP
+ * status: Claude was not reached), and "invalid" for anything else (401, authentication_failed, no
+ * answer). is_error is true for all of these, so it decides only that the answer was not "ok".
  */
 export function trialVerdict(stdout) {
   let j;
@@ -99,10 +103,11 @@ export function trialVerdict(stdout) {
   if (j === null || typeof j !== "object" || Array.isArray(j) || j.type !== "result") return "invalid";
   if (j.api_error_status === 429 || j.error === "rate_limit") return "limited";
   if (j.api_error_status === 401 || j.error === "authentication_failed") return "invalid";
-  return j.is_error === true ? "invalid" : "ok";
+  if (j.is_error !== true) return "ok";
+  return (j.api_error_status ?? null) === null || j.api_error_status >= 500 ? "unchecked" : "invalid";
 }
 
-/** One short request with the token; resolves "ok", "limited" or "invalid" (trialVerdict). A claude that exits non-zero still has its answer read: it does so on any API error. */
+/** One short request with the token; resolves "ok", "limited", "unchecked" or "invalid" (trialVerdict); "unchecked" too when the time was up. A claude that exits non-zero still has its answer read: it does so on any API error. */
 export async function tryToken(token, timeoutMs = 120_000) {
   return new Promise((resolve) => {
     execFile(
@@ -110,7 +115,8 @@ export async function tryToken(token, timeoutMs = 120_000) {
       tokenTrialArgs(),
       { env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token }, timeout: timeoutMs, cwd: L.home },
       (err, stdout) => {
-        if (err && (err.killed || typeof stdout !== "string" || stdout === "")) return resolve("invalid");
+        if (err?.killed) return resolve("unchecked");
+        if (err && (typeof stdout !== "string" || stdout === "")) return resolve("invalid");
         resolve(trialVerdict(stdout));
       },
     );
@@ -122,6 +128,7 @@ export async function token(out, { stdin = readStdin, tryIt = tryToken } = {}) {
   if (!TOKEN_SHAPE.test(t)) throw new GpError("claude-token-invalid", "that is not a Claude setup token (make one with: claude setup-token)");
   out.log("trying the token once");
   const verdict = await tryIt(t);
+  if (verdict === "unchecked") throw new GpError("claude-token-unchecked", "Claude could not be reached or did not answer, so the token was not checked and is not kept; try the same token again in a few minutes", LIMITED_EXIT);
   if (verdict !== "ok" && verdict !== "limited") throw new GpError("claude-token-invalid", "Claude did not accept the token; make a new one with: claude setup-token");
   writeFileAtomic(L.token, t + "\n", 0o600);
   if (verdict === "limited") {

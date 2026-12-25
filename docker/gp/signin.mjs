@@ -21,9 +21,14 @@
 //
 // A link lives LINK_LIFE_MS (15 minutes: Claude's side does not keep one valid for ever), and the owner is told so with it. When its program ends before a code (that limit, or a crash), the link is dead, and a
 // new one goes out at once, in words that say the old one expired; after a restart, the new link's words say the agent restarted. Either way the link the agent last sent is the live one, and its code is taken.
+// An owner who is away is not sent links all night: after QUIET_LINKS links in a row that expired with no word of theirs, they are told once that the agent waits, and the next link goes out when they write.
+//
+// An agent that had a sign-in and lost it (L.signedIn, which the entrypoint keeps) waits again, while it runs or at a start: the first words then say that the sign-in ended, and only what
+// the owner sends from that moment on is read, so that no old message is taken for a code. A message is dated by its sender's clock, which may be behind: so it reads LOOK_BACK_S further back, and what the relay
+// already holds from before, at its first look and before its link goes out, is old and is left alone. What comes later is new, however it is dated.
 import { PassThrough } from "node:stream";
 import { verifyEvent } from "nostr-tools/pure";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GpError } from "./out.mjs";
@@ -45,6 +50,10 @@ const WINDOW = `${LINK_LIFE_MS / 60_000} minutes`;
 export const CODE_WAIT_MS = 2 * 60 * 1000;
 /** How many times a link is asked of the sign-in program before the owner is told there is none. */
 export const LINK_TRIES = 3;
+/** How many links in a row may expire with no word from the owner before the agent stops sending them. */
+export const QUIET_LINKS = 3;
+/** How far behind the owner's clock may be (in seconds) for their words to be read in a wait that comes after a sign-in ended. As far as a /stop may be (stop.mjs). */
+export const LOOK_BACK_S = 15 * 60;
 const KIND_MESSAGE = 9;
 const HANDLED_KEPT = 200;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
@@ -73,10 +82,46 @@ export function signedInFast() {
   }
 }
 
-/** The code in a message: its longest unbroken run of code characters, if there is one of 20 or more. */
+// A web address, with its scheme or without: what is in one is never a code.
+const ADDRESS = /(?:https?:\/\/|www\.)\S+|(?:[\w-]+\.)+[a-z]{2,}\/\S*/gi;
+// What may stand around a code that is a whole message: spaces, quotes, brackets, marks of emphasis.
+const AROUND = /^[\s"'`<>()[\]*:,]+|[\s"'`<>()[\]*:,]+$/g;
+
+/**
+ * The code in a message, or null: a run of 20 or more code characters that has a `#` with the code before it (20 characters or more) and its state after it, in a sentence or not, or that is the whole message. Any
+ * other long run (a file name, an address, a room's name) is the owner's words.
+ */
 export function codeIn(text) {
-  const runs = String(text ?? "").match(CODE_RUN) ?? [];
+  const t = String(text ?? "");
+  if (t.length > CODE_TEXT_MAX) return null;
+  const whole = t.replace(AROUND, "");
+  if (/^[A-Za-z0-9_\-.~][A-Za-z0-9_\-#.~]{19,}$/.test(whole)) return whole;
+  const runs = (t.replace(ADDRESS, " ").match(CODE_RUN) ?? []).filter((r) => /^[^#]{20,}#[^#]/.test(r));
   return runs.sort((a, b) => b.length - a.length)[0] ?? null;
+}
+
+/** A longer message is the owner's words, and is not searched for a code. */
+const CODE_TEXT_MAX = 2000;
+
+const LABELLED = /^\W*(?:(?:here|this|that|the|my|your|is|it|its|it's|and|claude|sign-?in)\W+)*code\b[^A-Za-z0-9]*(?:is\b[^A-Za-z0-9]*)?[A-Za-z0-9_\-#.~]{20,}\W*$/i;
+
+/**
+ * Whether a message with no code in it was meant to give one: "address" when it has the address of one of Claude's sign-in pages, "code" when it says "Code: ..." with something that is not a whole code, or has the
+ * end of the link's own code; else null.
+ */
+export function triedCode(text, state = "") {
+  const t = String(text ?? "");
+  if (t.length > CODE_TEXT_MAX) return null;
+  if (LABELLED.test(t) || (state && t.includes(`#${state}`))) return "code";
+  const page = (a) => {
+    try {
+      const u = new URL(a);
+      return HOSTS.has(u.hostname) && u.pathname.includes("/oauth/");
+    } catch {
+      return false;
+    }
+  };
+  return (t.match(ADDRESS) ?? []).some(page) ? "address" : null;
 }
 
 /** A request for a new link, in a short message: "sign in to Claude", "log in to claude", "/login". */
@@ -142,11 +187,15 @@ export const stateOfCode = (code) => (code.includes("#") ? /^[A-Za-z0-9_-]*/.exe
 export const cleanCode = (code) => (code.includes("#") ? code.slice(0, code.lastIndexOf("#") + 1) + stateOfCode(code) : code);
 
 const FIRST = (url) => `Your agent is ready. First it needs your own Claude account, because it runs on your plan. Open this link, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
+const ENDED = (url) =>
+  `Your agent's Claude sign-in has ended, so I can't answer until you sign in again. Open this link, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}. If you have just written to me, please send that again afterwards:\n\n${url}`;
 const FRESH = (url) => `Here is a fresh sign-in link. Open it, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
 const STALE = (url) => `That code is from an older sign-in link. Use this one, then paste its code here:\n\n${url}`;
 const EXPIRED = (url) => `That link expired after ${WINDOW}. Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
 const RESTARTED = (url) => `I restarted, so the sign-in link I sent before no longer works. Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
 const NUDGE = (url) => `I am waiting for your Claude sign-in before I can answer. Open this link, sign in, then paste the code it shows you here (or say "sign in to Claude" for a fresh link):\n\n${url}`;
+const NOT_CODE = (url) => `I could not find the whole code in that. Open this link, sign in, then copy the code the page shows you and paste it here with nothing else:\n\n${url}`;
+const WAITING = 'That link expired too, so I will send no more until I hear from you. When you are ready, write "sign in to Claude" here and I will send a fresh link.';
 const FAILED = 'The Claude sign-in did not work: the code may be wrong, incomplete or expired. Say "sign in to Claude" for a fresh link.';
 const NO_LINK = (reason) =>
   `I could not make a Claude sign-in link, so I cannot sign in yet. Please ask whoever set this agent up for help: the program that makes the link gave me none I can use. I keep trying, and I will send the link here as soon as I have one.${reason ? `\n\nFor whoever helps: ${reason}` : ""}`;
@@ -157,24 +206,37 @@ export const WELCOME = "Signed in, and I'm online. Hello! What would you like to
 /**
  * The wait. `tools` is { channel(owner) -> id, post(channel, text), since(channel, seconds) -> the channel's messages }, `startLogin()` a sign-in { url, submit(code), done, cancel() }, `signedIn()` whether
  * the agent is signed in. Returns "signed-in" when it is. `store` keeps what was handled: { load(), save(state) }; `onDone(messages)` is told the messages that were the sign-in's (codes and
- * requests for a link), once it is done, so that they are not delivered to the agent as its owner's words.
+ * requests for a link), once it is done, so that they are not delivered to the agent as its owner's words. `again` is a wait for a new sign-in after one that ended.
  */
-export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {}, from }) {
+export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {}, from, again = false }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   // Where the owner's words are read from: `from` (in seconds) when the caller says, which is the channel's cursor, or now.
-  const since = Number.isInteger(saved.since) ? saved.since : Number.isInteger(from) ? from : Math.floor(now() / 1000);
+  const start = Number.isInteger(from) ? from : Math.floor(now() / 1000);
+  const since = Number.isInteger(saved.since) ? saved.since : again ? start - LOOK_BACK_S : start;
+  // In a later wait, until its first look: what is there from before it began is still to be told from what is new. Kept, so that a restart after that look takes nothing new for old.
+  let sorting = Number.isInteger(saved.since) ? saved.sorting === true : again;
   // Whether a link was posted before: a wait that starts again after one (a restart) has lost that link's sign-in program, and says so with the new one.
   let linked = saved.linked === true;
-  store.save({ since, handled: [...handled], linked });
-  const keep = () => store.save({ since, handled: [...handled].slice(-HANDLED_KEPT), linked });
+  // How many links in a row expired with no word from the owner. At QUIET_LINKS no link is sent until they write, after a restart too.
+  let quiet = Number.isInteger(saved.quiet) ? saved.quiet : 0;
+  const keep = () => store.save({ since, handled: [...handled].slice(-HANDLED_KEPT), linked, quiet, ...(sorting ? { sorting } : {}) });
+  keep();
   const consumed = [];
   let channel = null;
   let attempt = null; // { url, submit, done, cancel, settled, ok, state }: the current link, and the one sign-in program that can use a code of it
-  let owed = linked ? RESTARTED : FIRST; // the message that a new link is still to be posted with: the first one, then what the owner asked for or a code that had no link; null while the current link is posted
+  let owed = quiet >= QUIET_LINKS ? null : linked ? RESTARTED : again ? ENDED : FIRST; // the message that a new link is still to be posted with: the first one, then what the owner asked for or a code that had no link; null while the current link is posted
   let noLinkTold = false; // the owner was told there is no link, and has not been given one since
   let nudgedAt = 0;
   let lastError = ""; // a relay that is down is said once, not at every round
+  let unsent = null; // { text, of }: a word to the owner that the relay has not taken yet, and the link it is about (null: none)
+
+  // A word to the owner that is no new link. One the relay does not take is sent again at the next round; the owner may then read it twice, when only the relay's answer was lost.
+  const tell = async (text, of = null) => {
+    unsent = { text, of };
+    await tools.post(channel, text);
+    unsent = null;
+  };
 
   // A sign-in link: a new one replaces the one there is. Each link is asked of its own sign-in program, which is ended when it is replaced. One that gives no usable link is asked again (LINK_TRIES times),
   // and the owner is told once when none comes, so that the wait is never silent about it: it goes on trying at every round, and `owed` keeps the link that is still to be posted.
@@ -223,20 +285,39 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     if (signedIn()) break;
     try {
       channel ??= await tools.channel(owner);
+      if (sorting) {
+        for (const m of await tools.since(channel, since)) if (m.created_at < since + LOOK_BACK_S) handled.add(m.id);
+        sorting = false;
+        keep();
+      }
       // The current link's sign-in program ended by itself, with no code given to it (LINK_LIFE_MS, or a crash): its link is dead, so a new one goes out now, and the owner never pastes a code for a link
       // that can no longer take it.
       if (!owed && attempt && attempt.settled && !attempt.ok) {
-        log("the sign-in program of the current link ended by itself: a new link is sent");
-        owed = EXPIRED;
+        quiet++;
+        keep();
+        if (quiet < QUIET_LINKS) {
+          log("the sign-in program of the current link ended by itself: a new link is sent");
+          owed = EXPIRED;
+        } else {
+          log(`${quiet} links in a row expired with no word from the owner: no link is sent until they write`);
+          attempt = null;
+          await tell(WAITING);
+        }
       }
+      // A word about a link that is gone is not sent any more: the new link's own words are.
+      if (unsent?.of && (unsent.of !== attempt || unsent.of.settled)) unsent = null;
+      if (unsent) await tell(unsent.text, unsent.of);
       if (owed) await link(owed);
       const heard = await tools.since(channel, since);
       lastError = "";
       for (const m of heard) {
         if (handled.has(m.id) || m.pubkey !== owner || m.kind !== KIND_MESSAGE) continue;
         handled.add(m.id);
+        quiet = 0;
         keep();
+        const live = attempt && !attempt.settled;
         const code = codeIn(m.content);
+        const tried = code ? null : triedCode(m.content, live ? attempt.state : "");
         if (code) {
           consumed.push(m);
           // A link with no state has none for a code to match: the code goes to its sign-in, which takes it only if it is its own (Claude's own check).
@@ -247,18 +328,21 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
             if (attempt.ok || signedIn()) break;
             log("the code was not taken");
             attempt = null;
-            await tools.post(channel, FAILED);
+            await tell(FAILED);
           } else if (attempt && !attempt.settled) {
             log(`a code of another link: its state is ${stateOfCode(code).length} characters, the link's is ${attempt.state.length}`); // lengths only: never a value
-            await tools.post(channel, STALE(attempt.url));
+            await tell(STALE(attempt.url), attempt);
           } else await link(STALE);
         } else if (asksLogin(m.content)) {
           consumed.push(m);
           await link(FRESH);
-        } else if (now() - nudgedAt >= NUDGE_MS) {
-          if (attempt && !attempt.settled) await tools.post(channel, NUDGE(attempt.url));
-          else await link(NUDGE);
-        }
+        } else if (tried) {
+          // The address of the code page, or a code that is not whole: the link again, at once. Words beside an address are the agent's to read.
+          if (tried === "code" || m.content.replace(ADDRESS, "").trim() === "") consumed.push(m);
+          if (live) await tell(NOT_CODE(attempt.url), attempt);
+          else await link(NOT_CODE);
+        } else if (!live) await link(NUDGE);
+        else if (now() - nudgedAt >= NUDGE_MS) await tell(NUDGE(attempt.url), attempt);
       }
     } catch (err) {
       // The relay or the sign-in program did not answer: look again at the next round.
@@ -429,7 +513,9 @@ export async function signinBuzz(out, deps = {}) {
   // The channel's cursor starts before the box booted, so that what the owner says before the wait (as soon as Buzz shows the agent, while
   // its box is still being made) and during it is read when the agent starts. An agent's key is new with its box, so nothing older is
   // there to replay; a cursor already made is kept.
-  const from = waitFrom(readJson(L.hosted).booted_at, Date.now());
+  // A sign-in that ended, on a box that has been up for long: the owner's words are read from now on, and what came before was the agent's.
+  const again = (deps.again ?? existsSync(L.signedIn)) === true;
+  const from = again ? Math.floor(Date.now() / 1000) : waitFrom(readJson(L.hosted).booted_at, Date.now());
   new State(file, { slack: 120, now: () => from }).load();
   const tools = deps.tools ?? buzzTools({ url: s.relay, signer: s.signer, authTag: s.authTag, owner: s.owner, Client: RelayClient, dm: (who) => openDm({ owner: who, relay: s.relay, authTag: s.authTag }) });
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-signin: ${line}\n`);
@@ -443,6 +529,7 @@ export async function signinBuzz(out, deps = {}) {
     onDone: (messages) => markDelivered(file, messages, { State }),
     log,
     from,
+    again,
     ...(deps.timing ?? {}),
   });
   out.kv("SIGNIN", "signed-in");

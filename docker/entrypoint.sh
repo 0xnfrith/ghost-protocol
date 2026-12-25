@@ -262,33 +262,62 @@ signed_in() {
     [ -n "$(jq -r '.claudeAiOauth.accessToken // empty' /data/.claude/.credentials.json 2>/dev/null)" ] && return 0
     federated
 }
-if ! signed_in; then
+# After a sign-in a hosted agent keeps that it had one (signed-in), and what the wait for it handled is done with (signin.json): a wait that comes later is a new one, which says that the sign-in
+# ended and reads the owner's messages from then on (docker/gp/signin.mjs).
+stopping=0
+signin_pid=""
+wait_for_sign_in() {
+    local rc _
     state needs-claude
     log "waiting for a Claude sign-in (gp claude login, which loads claude.ai connectors; or gp claude token, which does not; a hosted agent also asks its owner on Buzz)"
     # A hosted agent's owner is not at a terminal: gp claude signin-buzz posts the sign-in link in their DM and takes the code they paste back (docker/gp/signin.mjs).
-    signin_pid=""
     if [ "$hosted" = 1 ]; then
         gp claude signin-buzz >/dev/null 2>>"$GPDIR/signin.log" &
         signin_pid=$!
     fi
-    until signed_in; do
+    until signed_in || [ "$stopping" = 1 ]; do
         sleep 3
-        # The one that asks the owner, killed (its exit is a signal's), asks again; one that ended by itself has said all it has to say.
+        # The one that asks the owner, killed (its exit is a signal's), asks again, unless the agent is stopping, which kills it too; one that ended by itself has said all it has to say.
         if [ -n "$signin_pid" ] && ! kill -0 "$signin_pid" 2>/dev/null; then
             rc=0; wait "$signin_pid" || rc=$?
             signin_pid=""
-            if [ "$rc" -ge 128 ]; then
+            if [ "$rc" -ge 128 ] && [ "$stopping" = 0 ]; then
                 gp claude signin-buzz >/dev/null 2>>"$GPDIR/signin.log" &
                 signin_pid=$!
             fi
         fi
     done
     if [ -n "$signin_pid" ]; then
+        # A stop that came just as it was started did not have its pid yet: it is ended here, not waited for.
+        [ "$stopping" = 0 ] || kill "$signin_pid" 2>/dev/null || true
         # It says it is done and marks the code messages as delivered once the sign-in is there: give it a few seconds for that.
         for _ in $(seq 1 20); do kill -0 "$signin_pid" 2>/dev/null || break; sleep 1; done
         kill "$signin_pid" 2>/dev/null || true
+        signin_pid=""
     fi
-fi
+}
+signed_in || wait_for_sign_in
+note_sign_in() {
+    [ "$hosted" = 1 ] || return 0
+    rm -f "$GPDIR/signin.json"
+    : >"$GPDIR/signed-in"
+}
+note_sign_in
+# A sign-in can end while the agent runs (revoked, run out): Claude Code then empties it, and every turn fails without a word to the owner. For a hosted agent this ends claude once there is no sign-in at two looks
+# in a row (one look could fall into a file that is being written), and the loop below waits for a new one, as a first start does.
+end_when_signed_out() {
+    local missed=0
+    while sleep 5; do
+        if signed_in; then missed=0; continue; fi
+        missed=$((missed + 1))
+        [ "$missed" -ge 2 ] || continue
+        # A session that is not up yet is ended at a later look.
+        if tmux -L "$NAME" kill-server 2>/dev/null; then
+            log "the Claude sign-in has ended; the agent stops and asks for a new one"
+            return 0
+        fi
+    done
+}
 
 step sign-in
 
@@ -328,15 +357,15 @@ if [ "$hosted" = 1 ]; then
     brand_pid=$!
 fi
 
-stopping=0
 pid=""
+signed_out_pid=""
 # shellcheck disable=SC2317,SC2329 # run by the trap
 stop() {
     stopping=1
     log "stopping"
     [ "$hosted" = 0 ] || timeout 5 gp hosted report stopping >/dev/null 2>&1 || true
     [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
-    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} ${pulse_pid:+"$pulse_pid"} ${stop_pid:+"$stop_pid"} ${guard_pid:+"$guard_pid"} ${brand_pid:+"$brand_pid"} 2>/dev/null || true
+    kill -TERM "$watch_pid" "$profile_pid" ${sync_pid:+"$sync_pid"} ${pulse_pid:+"$pulse_pid"} ${stop_pid:+"$stop_pid"} ${guard_pid:+"$guard_pid"} ${brand_pid:+"$brand_pid"} ${signin_pid:+"$signin_pid"} ${signed_out_pid:+"$signed_out_pid"} 2>/dev/null || true
     tmux -L "$NAME" kill-server 2>/dev/null || true
 }
 trap stop TERM INT
@@ -346,6 +375,13 @@ quick=0
 # alone, so the restarted agent says in the owner's thread what loaded; it is taken here, given to that one start, and gone after it.
 base_start_prompt="${GP_START_PROMPT:-}"
 while [ "$stopping" = 0 ]; do
+    if [ "$hosted" = 1 ] && ! signed_in; then
+        wait_for_sign_in
+        [ "$stopping" = 0 ] || break
+        note_sign_in
+        quick=0
+        step sign-in
+    fi
     if [ -s "$GPDIR/restart-prompt" ]; then
         mv -f "$GPDIR/restart-prompt" "$GPDIR/start-prompt.once"
         GP_START_PROMPT="$GPDIR/start-prompt.once"; export GP_START_PROMPT
@@ -373,11 +409,17 @@ while [ "$stopping" = 0 ]; do
     step notes
     GP_START_STEPS="$GP_START_STEPS" GP_START_BEGAN="$GP_START_BEGAN" GP_START_MARK="$START_MARK" "$GP_ROOT/install/service/start" --root "$ROOT" --name "$NAME" &
     pid=$!
+    if [ "$hosted" = 1 ]; then
+        end_when_signed_out &
+        signed_out_pid=$!
+    fi
     rc=0
     wait "$pid" || rc=$?
     # A signal ends the first wait early; wait again for start itself.
     while kill -0 "$pid" 2>/dev/null; do wait "$pid" || rc=$?; done
     pid=""
+    [ -z "$signed_out_pid" ] || kill "$signed_out_pid" 2>/dev/null || true
+    signed_out_pid=""
     [ "$stopping" = 0 ] || break
     if [ $(($(date +%s) - began)) -lt 60 ]; then quick=$((quick + 1)); else quick=0; fi
     if [ "$quick" -ge 3 ]; then

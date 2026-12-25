@@ -12,7 +12,7 @@ const data = mkdtempSync(join(tmpdir(), "gp-signinbuzz-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { login } = await import("../claude.mjs");
-const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, LINK_LIFE_MS, NUDGE_MS, POLL_MS, waitFrom, BEFORE_BOOT_S, WELCOME } = await import("../signin.mjs");
+const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, triedCode, QUIET_LINKS, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, signedInFast, LINK_TRIES, LINK_LIFE_MS, LOOK_BACK_S, NUDGE_MS, POLL_MS, waitFrom, BEFORE_BOOT_S, WELCOME } = await import("../signin.mjs");
 const { writeJson, writeFileAtomic } = await import("../files.mjs");
 // Where the checkout is is the image's business (paths.mjs: GP_ROOT, /opt/ghost-protocol), and a test run elsewhere sets GP_ROOT.
 const { adapter } = await import("../paths.mjs");
@@ -225,6 +225,76 @@ test("other words of the owner's are kept for the agent, and answered with the l
   assert.deepEqual(h.consumed.map((m) => m.content), [goodCode(1)], "the owner's other words are not the sign-in's: the agent reads them when it starts");
 });
 
+test("the address of the code page, or a code that is not whole, is answered at once with the same link, and that link's code finishes", async () => {
+  const h = harness();
+  const page = "https://platform.claude.com/oauth/code/callback?code=abc&state=ST1";
+  h.at(10_000, () => h.say(page));
+  h.at(20_000, () => h.say(`Code: NOHASH${"0123456789".repeat(2)}`));
+  h.at(30_000, () => h.say(`${page} is this right?`));
+  h.at(40_000, () => h.say(goodCode(1)));
+  await h.run();
+  assert.equal(h.posts.length, 5);
+  for (const p of h.posts.slice(1, 4)) assert.match(p, /^I could not find the whole code in that\..*state=ST1$/s);
+  assert.deepEqual(h.logins.map((l) => l.submitted), [[goodCode(1)]]);
+  assert.deepEqual(h.consumed.map((m) => m.content).filter((c) => /right/.test(c)), [], "words beside the address are the agent's to read");
+  assert.equal(h.consumed.length, 3);
+});
+
+test("words written after a refused code get a new link at once", async () => {
+  const h = harness();
+  h.at(10_000, () => h.say(`WRONGCODE${"7".repeat(20)}#ST1`));
+  h.at(20_000, () => h.say("what do I do now?"));
+  h.at(30_000, () => h.say(goodCode(2)));
+  await h.run();
+  assert.match(h.posts[2], /^I am waiting for your Claude sign-in.*state=ST2$/s);
+});
+
+/** Ends the program of the newest link, as its time limit does, every `ms` until `n` have ended. */
+const expire = (h, n, ms = 10_000) => Array.from({ length: n }, (_, i) => h.at((i + 1) * ms, () => h.logins.at(-1).end()));
+
+test("after QUIET_LINKS links that expired with no word, the owner is told once that the agent waits, and any word of theirs brings the next link", async () => {
+  for (const [words, reply] of [["good morning", /^I am waiting/], ["sign in to Claude", /^Here is a fresh/], [goodCode(3), /^That code is from an older/]]) {
+    const h = harness();
+    expire(h, QUIET_LINKS);
+    h.at(600_000, () => h.say(words));
+    h.at(620_000, () => h.say(goodCode(QUIET_LINKS + 1)));
+    await h.run();
+    assert.equal(h.posts.length, QUIET_LINKS + 3, words);
+    assert.match(h.posts[QUIET_LINKS], /^That link expired too, so I will send no more until I hear from you\./);
+    assert.match(h.posts[QUIET_LINKS + 1], reply);
+    assert.match(h.posts[QUIET_LINKS + 1], new RegExp(`state=ST${QUIET_LINKS + 1}$`));
+  }
+});
+
+test("a word of the owner's starts the count of quiet links again, and a restart does not", async () => {
+  const h = harness();
+  expire(h, 4);
+  h.at(25_000, () => h.say("one moment"));
+  h.at(100_000, () => h.say(goodCode(5)));
+  await h.run();
+  assert.ok(!h.posts.some((p) => /send no more/.test(p)), "two, a word, and two more");
+
+  const g = harness();
+  g.store.saved = { since: Math.floor(T0 / 1000) - 60, handled: [], linked: true, quiet: QUIET_LINKS };
+  g.at(300_000, () => g.say("hello"));
+  g.at(320_000, () => g.say(goodCode(1)));
+  await g.run();
+  assert.equal(g.posts.length, 2, "nothing is sent at the restart");
+  assert.match(g.posts[0], /^I am waiting for your Claude sign-in.*state=ST1$/s);
+});
+
+test("a wait after a sign-in that ended says so, and says the restart's words when it is restarted", async () => {
+  const h = harness();
+  h.at(10_000, () => h.say(goodCode(1)));
+  await h.run({ again: true });
+  assert.match(h.posts[0], /^Your agent's Claude sign-in has ended, so I can't answer until you sign in again\..*state=ST1$/s);
+  const g = harness();
+  g.store.saved = { since: Math.floor(T0 / 1000), handled: [], linked: true };
+  g.at(10_000, () => g.say(goodCode(1)));
+  await g.run({ again: true });
+  assert.match(g.posts[0], /^I restarted/);
+});
+
 test("a sign-in that comes another way ends the wait", async () => {
   const h = harness();
   h.at(30_000, () => (h.signed = true));
@@ -263,7 +333,20 @@ test("the words of a code and of a request are the ones that count", () => {
   assert.equal(codeIn("here: abcdefghij0123456789xyz#STATE9 thanks"), "abcdefghij0123456789xyz#STATE9");
   assert.equal(codeIn("short#abc"), null);
   assert.equal(codeIn("a sentence of plain words and one https://claude.ai/oauth/authorize?code=true link"), null);
-  assert.equal(codeIn("aaaaaaaaaaaaaaaaaaaa11 and bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2");
+  assert.equal(codeIn("aaaaaaaaaaaaaaaaaaaa11 and bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"), null, "with no # a run is a code only when it is the whole message");
+  for (const alone of ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2", " `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2`\n"]) assert.equal(codeIn(alone), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2");
+  for (const words of ["see docs.example.com/setup-of-the-calendar#connect-your-calendar", "mail a.very.long.first.name.and.last.name@example.com please", "ask in #marketing-and-communications", "#marketing-and-communications", "www.example.com/a-long-page-name-here-too#part-two"]) {
+    assert.equal(codeIn(words), null, words);
+    assert.equal(triedCode(words, "ST1"), null, words);
+  }
+  const bare = `NOHASH${"0123456789".repeat(2)}`;
+  for (const said of [`Code: ${bare}`, `Here is the code: ${bare}.`, `my code is ${bare}`, "7890#ST1"]) assert.deepEqual([codeIn(said), triedCode(said, "ST1")], [null, "code"], said);
+  const began = Date.now();
+  for (const long of [`code${"-".repeat(1990)}`, `code ${"a.".repeat(990)}`, " ".repeat(1990) + "x", `code${"-".repeat(60_000)}`, "a".repeat(60_000)]) codeIn(long), triedCode(long, "ST1");
+  assert.equal(codeIn(`${"words ".repeat(1000)}${goodCode(1)}`), null, "a very long message is words");
+  assert.ok(Date.now() - began < 2000, "no message takes long to read");
+  assert.equal(triedCode("https://platform.claude.com/oauth/code/callback?code=abc&state=ST1"), "address");
+  assert.equal(triedCode("https://claude.ai.example.com/oauth/code/callback?code=abc"), null, "another host's page");
   for (const yes of ["sign in to Claude", "Please log in to claude", "/login", "signin to claude now"]) assert.equal(asksLogin(yes), true, yes);
   for (const no of ["hello", "I signed my claude paper", "log in", "x".repeat(300) + " sign in to claude"]) assert.equal(asksLogin(no), false, no);
   assert.equal(stateOfUrl("https://claude.ai/oauth/authorize?code=true&state=abc_-9"), "abc_-9");
@@ -456,6 +539,32 @@ test("the wait and the channel's cursor start an hour before the box booted, so 
   } finally {
     rmSync(L.hosted, { force: true });
   }
+});
+
+test("on a box that has been signed in before, the wait takes nothing the owner said before it, and looks back only as far as a slow clock needs", async () => {
+  rmSync(L.signin, { force: true });
+  writeFileAtomic(L.signedIn, "");
+  writeJson(L.hosted, { booted_at: new Date(Date.now() - 86_400_000).toISOString() });
+  const began = Math.floor(Date.now() / 1000);
+  const asked = [];
+  const posts = [];
+  const submitted = [];
+  const old = { id: "c".repeat(64), pubkey: OWNER, kind: 9, content: goodCode(1), created_at: began - 180 };
+  await signinBuzz(
+    { header() {}, kv() {}, log() {} },
+    {
+      settings: async () => ({ owner: OWNER, relay: "wss://relay.example.com", signer: SIGNER, agent: SIGNER.pubkey, authTag: null }),
+      tools: { channel: async () => DM, post: async (_c, text) => posts.push(text), since: async (_c, from) => (asked.push(from), [old]) },
+      startLogin: () => ({ url: Promise.resolve("https://claude.ai/oauth/authorize?code=true&state=ST1"), done: new Promise(() => {}), submit: (code) => submitted.push(code), cancel() {} }),
+      signedIn: () => asked.length >= 3 || submitted.length > 0,
+      timing: { sleep: async () => {} },
+    },
+  );
+  rmSync(L.signedIn);
+  rmSync(L.signin, { force: true });
+  assert.deepEqual(submitted, [], "nothing from before the wait can be taken for a code");
+  assert.ok(asked.every((t) => t >= began - LOOK_BACK_S), "and it looks no further back than that");
+  assert.match(posts[0], /^Your agent's Claude sign-in has ended/);
 });
 
 test("a sign-in is seen by the setup token or by Claude Code's own credentials, and by nothing else", () => {
@@ -1003,4 +1112,69 @@ test("the limits are the numbers the change names: 12 lines of the program kept,
   h.at(30_000, () => h.say(goodCode(LINK_TRIES + 1)));
   await h.run();
   assert.equal(h.posts[0].split("\n\nFor whoever helps: ")[1].length, 400, "a reason of more than 400 characters is cut to 400");
+});
+
+// --- a wait after a sign-in that ended, and an owner whose clock is behind ---
+const MIN = 60_000;
+/** The owner says it now, from a computer whose clock is `behind` ms behind. */
+const sayBehind = (h, content, behind) => {
+  const m = h.say(content);
+  m.created_at -= behind / 1000;
+  return m;
+};
+
+test("a sign-in that ended: an owner whose clock is five minutes behind asks for a link and pastes its code, and both are taken", async () => {
+  const h = harness();
+  h.at(20_000, () => sayBehind(h, "sign in to Claude", 5 * MIN));
+  h.at(60_000, () => sayBehind(h, goodCode(2), 5 * MIN));
+  assert.equal(await h.run({ again: true }), "signed-in");
+  assert.match(h.posts[0], /sign-in has ended/);
+  assert.match(h.posts[1], /^Here is a fresh sign-in link/);
+  assert.deepEqual(h.logins.map((l) => l.submitted), [[], [goodCode(2)]]);
+  assert.equal(h.posts.at(-1), WELCOME);
+  assert.equal(h.consumed.length, 2, "both are the sign-in's, and not given to the agent");
+});
+
+test("a sign-in that ended: what the owner said in the minutes before is not taken again, an old code and an old request included, nor after a restart of the wait", async () => {
+  const h = harness();
+  for (const text of [goodCode(1), "sign in to Claude", "and what about the report?"]) sayBehind(h, text, 3 * MIN);
+  const sent = (n) => assert.equal(h.posts.length, n, h.posts.join("\n--\n"));
+  h.at(60_000, () => {
+    sent(1);
+    assert.deepEqual(h.logins[0].submitted, []);
+    throw new Error("killed");
+  });
+  await assert.rejects(h.run({ again: true }), /killed/);
+  // It starts again, with what it kept: the same messages are on the relay still, and one that came meanwhile, dated behind, is new.
+  h.plan.length = 0;
+  sayBehind(h, "sign in to Claude", 5 * MIN);
+  h.at(120_000, () => {
+    sent(3);
+    assert.match(h.posts[1], /^I restarted/);
+    assert.match(h.posts[2], /^Here is a fresh sign-in link/);
+    h.signed = true;
+  });
+  assert.equal(await h.run({ again: true }), "signed-in");
+  assert.deepEqual(h.logins.flatMap((l) => l.submitted), []);
+  assert.equal(h.consumed.length, 1);
+});
+
+test("a sign-in that ended: a relay that is silent at the first look does not make old words new", async () => {
+  const h = harness({ failSince: 2 });
+  sayBehind(h, goodCode(1), 3 * MIN);
+  h.at(60_000, () => (h.signed = true));
+  assert.equal(await h.run({ again: true }), "signed-in");
+  assert.deepEqual(h.logins.map((l) => l.submitted), [[]]);
+  assert.match(h.posts[0], /sign-in has ended/);
+  assert.equal(h.posts.length, 2);
+});
+
+test("a first wait looks no further back than it is told to", async () => {
+  const from = T0 / 1000 - 60;
+  for (const [again, since] of [[false, from], [true, from - LOOK_BACK_S]]) {
+    const h = harness();
+    h.at(10_000, () => (h.signed = true));
+    await h.run({ from, again });
+    assert.deepEqual([...new Set(h.sinceCalls)], [since]);
+  }
 });

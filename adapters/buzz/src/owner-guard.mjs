@@ -89,10 +89,13 @@ export function allowedTools(file, owner) {
   return event ? new Set(parseAllow(event.content).tools) : new Set();
 }
 
+// `gp guard watch` takes the owner's `/allow` at its next look, some seconds after the agent has read it.
+const JUST_ALLOWED = "If your owner sent you `/allow` for it a moment ago, wait ten seconds and try once more. Otherwise don't retry, and don't look for another way to do it.";
+
 /** Said to the agent when a call is refused. Never an argument of the call. */
 export const refusal = (tool, channel = false) =>
   classify(tool, channel) === "destructive"
-    ? `Refused: \`${tool}\` can delete, archive, remove or rewrite something in Buzz, and your owner has not allowed it. Nothing was changed. Don't retry and don't look for another way to do it. ` +
+    ? `Refused: \`${tool}\` can delete, archive, remove or rewrite something in Buzz, and your owner has not allowed it. Nothing was changed. ${JUST_ALLOWED} ` +
       `Tell your owner in the thread what you wanted to do and why. If they agree, they can allow it by sending you \`/allow ${tool}\` in their direct message with you.`
     : `Refused: \`${tool}\` is not one this machine uses, or is new and has not been checked for what it deletes, so it is off. Nothing was changed. Don't retry. Tell your owner in the thread what you wanted to do.`;
 
@@ -100,7 +103,7 @@ export const refusal = (tool, channel = false) =>
 export const serverRefusal = (tool) =>
   tool === "other"
     ? "Refused: this tool can delete or take something away, and your owner has not allowed it. Nothing was changed. Don't retry and don't look for another way to do it. Tell your owner in the thread what you wanted to do and why."
-    : `Refused: \`${tool}\` can delete or take something away, and your owner has not allowed it. Nothing was changed. Don't retry and don't look for another way to do it. ` +
+    : `Refused: \`${tool}\` can delete or take something away, and your owner has not allowed it. Nothing was changed. ${JUST_ALLOWED} ` +
       `Tell your owner in the thread what you wanted to do and why. If they agree, they can allow it by sending you \`/allow ${tool}\` in their direct message with you.`;
 
 /** What the machine answers an `/allow` with: the list as it now stands. */

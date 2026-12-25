@@ -38,7 +38,8 @@
 //   .gp/backup.json        {recipient}: the age public key backups are encrypted to, when the order service names one; none means no backups (hosted.mjs, backup.mjs)
 //   .gp/zernio-key         the key of the machine's own Zernio profile, when the order service gave one (0600; hosted.mjs, never printed)
 //   .gp/stop.json          {since, handled}: what gp stop watch has stopped for, so that a restart answers nothing twice (stop.mjs)
-//   .gp/signin.json        {since, handled}: what the owner's Claude sign-in over Buzz has handled (gp claude signin-buzz, signin.mjs)
+//   .gp/signin.json        {since, handled, linked, quiet, sorting}: what the owner's Claude sign-in over Buzz has handled (gp claude signin-buzz, signin.mjs); gone once the agent is signed in
+//   .gp/signed-in          a hosted agent has had a Claude sign-in: a wait for one is then for a new one (the entrypoint writes it, signin.mjs reads it)
 //   .gp/name-said.json    {ids}: the owner's messages that have changed the agent's name, so that a message changes it once (gp name, name.mjs)
 //   .gp/guard.json        {event}: the owner's newest signed `/allow`, which the hook that guards the Buzz tools checks on every call (gp guard, guard.mjs)
 //   .gp/guard-state.json  {since, handled}: what gp guard watch has handled, so that a restart answers nothing twice (guard.mjs)
@@ -105,6 +106,7 @@ export const L = {
   restoreIdentity: join(GPDIR, "restore-identity"),
   pulse: join(GPDIR, "pulse.json"),
   signin: join(GPDIR, "signin.json"),
+  signedIn: join(GPDIR, "signed-in"),
   stop: join(GPDIR, "stop.json"),
   restartPrompt: join(GPDIR, "restart-prompt"),
   nameSaid: join(GPDIR, "name-said.json"),

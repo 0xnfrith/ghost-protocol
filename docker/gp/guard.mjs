@@ -7,7 +7,7 @@
 // meant for another agent, and an allow that reaches one agent too many is the unsafe way to be wrong (a stop is the other way, and counts anywhere). The newest one that is signed by the owner is kept as it came,
 // in /data/.gp/guard.json, and answered in its thread with the list as it now stands; the hook checks its signature and its author again on every call, so the file is only a place to keep it. Only tool names, `all`
 // alone and `none` alone are taken: any other word changes nothing, and is named in the answer. Only signed events count (a relay's answer is not believed until it checks), an older message never replaces a
-// newer one, and one dated ahead of the clock is not taken, so that it cannot hold back the owner's next word.
+// newer one, and one dated ahead of the clock is not taken, so that it cannot hold back the owner's next word; the answer says so, and that the sender's clock is probably wrong.
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
@@ -38,12 +38,13 @@ export async function watch({ tools, owner, channel, file = L.guard, store, now 
     handled.add(m.id);
     store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
   };
-  // What the message does, and the words to answer it with (null: none).
+  // What the message does, and the words to answer it with.
   const take = (m, asked) => {
     const current = allowedTools(file, owner);
     if (m.created_at > Math.floor(now() / 1000) + AHEAD_S) {
       log("an /allow dated ahead of the clock was not taken");
-      return null;
+      const minutes = Math.round((m.created_at - now() / 1000) / 60);
+      return `I did not take that \`/allow\`: it is dated ${minutes} minutes ahead of my clock, so the clock of the computer or phone you sent it from is probably wrong. Set that clock right, then send it again.`;
     }
     if ("show" in asked) return answer(current);
     const kept = keptEvent(file, owner)?.created_at ?? 0;
@@ -64,7 +65,7 @@ export async function watch({ tools, owner, channel, file = L.guard, store, now 
         if (!asked) continue;
         const say = take(m, asked);
         mark(m);
-        if (say) await tools.post(m, say).catch((err) => log(`the answer was not posted: ${err?.message ?? err}`));
+        await tools.post(m, say).catch((err) => log(`the answer was not posted: ${err?.message ?? err}`));
       }
     } catch (err) {
       const why = `${err?.message ?? err}`;

@@ -10,7 +10,7 @@ import { finalizeEvent, generateSecretKey, getEventHash, getPublicKey } from "no
 const data = mkdtempSync(join(tmpdir(), "gp-stop-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { watch, stopNow, endJobs, interruptClaude, stopTools, signed, stop, takeOrderStop, STOP_WORDS, POLL_MS, RESTART_WORDS, restartNow, restartPrompt } = await import("../stop.mjs");
+const { watch, stopNow, endJobs, interruptClaude, stopTools, signed, stop, takeOrderStop, STOP_WORDS, POLL_MS, RESTART_WORDS, restartNow, restartPrompt, after, afterLine, LOOK_BACK_S } = await import("../stop.mjs");
 const { hosted } = await import("../hosted.mjs");
 const { makeOut } = await import("../out.mjs");
 const { fakeOrder } = await import("./fake-order.mjs");
@@ -150,14 +150,20 @@ test("a restart stops for nothing twice, and a message from before the watch beg
   assert.equal(again.stops, 1, "the one that was handled is not stopped for again, and the one said while it was down is");
 });
 
-test("each look asks for what is new: from a minute before the newest message it has read", async () => {
+test("each look asks for what is new: from LOOK_BACK_S, 15 minutes, before the newest message it has read", async () => {
   const h = harness();
   h.at(10_000, () => h.say("hello"));
-  h.at(300_000, () => h.say("later"));
-  await h.run();
+  h.at(600_000, () => h.say("later"));
+  await h.run({ pollMs: 60_000 });
+  assert.ok(h.sinceCalls.every((c) => c[1] === Math.floor(T0 / 1000)), "never from before the watch began");
+  h.plan = [];
+  h.allRanAt = undefined;
+  h.at(1_800_000, () => h.say("much later"));
+  await h.run({ pollMs: 60_000 });
   const froms = h.sinceCalls.map((c) => c[1]);
   assert.equal(froms[0], Math.floor(T0 / 1000));
-  assert.ok(froms.at(-1) > froms[0], "it moved forward");
+  assert.equal(LOOK_BACK_S, 15 * 60);
+  assert.equal(froms.at(-1), h.inbox.at(-1).created_at - LOOK_BACK_S, "it moved forward");
   assert.ok(froms.every((f, i) => i === 0 || f >= froms[i - 1]), "and never back");
 });
 
@@ -551,3 +557,60 @@ test("gp stop restart restarts at once, with no message and no prompt, and says 
   await assert.rejects(stop(["restart", "now"], makeOut({ write: () => {} }, { write: () => {} })), /usage: gp stop watch \| gp stop now \| gp stop restart/);
 });
 
+const say64 = (n) => String(n).padStart(64, "0");
+const note = (n, content, at, { channel = "dm", tags = [] } = {}) => ({ id: say64(n), pubkey: OWNER, kind: 9, content, created_at: at, tags: [["h", channel], ...tags] });
+
+test("after a stop, the messages that came right after it are the ones named: not older ones, not ones an earlier look had, not another room's unless they name the agent", () => {
+  const stopWord = note(1, "/stop", 100);
+  const order = note(2, "do this instead", 103);
+  assert.deepEqual(after([order, stopWord], new Set()), [order]);
+  assert.deepEqual(after([order], new Set()), [], "no stop in this look");
+  assert.deepEqual(after([note(3, "before", 90), stopWord], new Set()), []);
+  assert.deepEqual(after([order, stopWord], new Set([order.id])), [], "a stop from a slow clock: what was read before it came is older, whatever its date");
+  assert.deepEqual(after([order, stopWord, note(4, "/stop", 105)], new Set()), [], "stopped again after it");
+  assert.deepEqual(after([note(5, "/restart", 104), stopWord], new Set()), []);
+  const elsewhere = note(6, "hello all", 104, { channel: "room" });
+  const named = note(7, "you, please", 104, { channel: "room", tags: [["p", "ab".repeat(32)]] });
+  assert.deepEqual(after([elsewhere, named, stopWord], new Set(), "ab".repeat(32)), [named]);
+  const [first, second] = [note(8, "/stop", 100, { tags: [["ms", "700"]] }), note(9, "earlier in that second", 100, { tags: [["ms", "200"]] })];
+  assert.deepEqual(after([first, second], new Set()), []);
+  assert.deepEqual(after([note(10, "x", 104, { channel: "a b\nc", tags: [] }), note(11, "/stop", 100, { channel: "a b\nc" })], new Set()), [], "a channel that is no id is not typed");
+});
+
+test("the agent is typed one line with those ids and none of the words, only when a turn was ended and no restart came with it, and also when the reaction fails", async () => {
+  const run = async (results, words, { failReact = false } = {}) => {
+    const h = harness({ results });
+    const typed = [];
+    if (failReact) h.tools.react = async () => { throw new Error("the relay did not answer"); };
+    h.at(5_000, () => words.forEach((w) => h.say(w)));
+    await h.run({ type: (line) => (typed.push(line), true), restart: async () => true });
+    return typed;
+  };
+  const [line, ...more] = await run([{ turn: true, jobs: 0 }], ["/stop", "secret words"]);
+  assert.equal(more.length, 0);
+  assert.ok(line.includes(`message ${say64(2)} in channel chan-1`) && !line.includes("secret") && !line.includes("\n"), line);
+  assert.equal((await run([{ turn: true, jobs: 0 }], ["/stop", "do this"], { failReact: true })).length, 1);
+  const h = harness();
+  const told = [];
+  h.tools.since = async () => h.inbox; // a relay that gives a stranger's message too
+  h.at(5_000, () => (h.say("/stop"), h.say("do this", { from: STRANGER })));
+  await h.run({ type: (l) => told.push(l) });
+  assert.deepEqual([h.stops, told], [1, []], "a stranger's message is not named");
+  assert.deepEqual(await run([{ turn: false, jobs: 1 }], ["/stop", "do this"]), [], "no turn was ended: the message is the agent's as ever");
+  assert.deepEqual(await run([{ turn: true, jobs: 0 }], ["/stop"]), []);
+  assert.deepEqual(await run([{ turn: true, jobs: 0 }], ["/stop", "do this", "/restart"]), []);
+});
+
+test("a stop that ended the turn leaves the marker idle for that turn, and one whose Escape was not sent, or a turn that began meanwhile, leaves it as it is", async () => {
+  reset();
+  const marker = () => readFileSync(join(L.startState, "turn"), "utf8");
+  const end = async () => 0;
+  setTurn("busy p1");
+  await stopNow({ env: {}, proc: procOf([]), interrupt: () => true, end });
+  assert.equal(marker(), "idle p1\n");
+  setTurn("busy p2");
+  await stopNow({ env: {}, proc: procOf([]), interrupt: () => false, end });
+  assert.equal(marker(), "busy p2\n");
+  await stopNow({ env: {}, proc: procOf([]), interrupt: () => (setTurn("busy p3"), true), end });
+  assert.equal(marker(), "busy p3\n");
+});

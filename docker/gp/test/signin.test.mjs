@@ -102,7 +102,8 @@ test("the trial's verdict: a 429 or rate_limit is limited, a 401 or authenticati
   assert.equal(trialVerdict(j({ is_error: true, api_error_status: 401 })), "invalid");
   assert.equal(trialVerdict(j({ is_error: true, error: "authentication_failed" })), "invalid");
   assert.equal(trialVerdict(j({ is_error: true, api_error_status: 429, error: "authentication_failed" })), "limited", "the status decides first");
-  assert.equal(trialVerdict(j({ is_error: true })), "invalid", "an error that names neither is a token that did not work");
+  for (const o of [{}, { api_error_status: null }, { api_error_status: 500 }, { api_error_status: 529 }]) assert.equal(trialVerdict(j({ is_error: true, ...o })), "unchecked", "a server's error, or one with no status, judged no token");
+  for (const s of [400, 403]) assert.equal(trialVerdict(j({ is_error: true, api_error_status: s })), "invalid", "another answer of Claude's");
   assert.equal(trialVerdict(j({ is_error: true, api_error_status: "429" })), "invalid", "only the number 429");
   assert.equal(trialVerdict(JSON.stringify({ is_error: false })), "invalid", "only claude's result answer");
   for (const bad of ["", "not json", "null", "[]", "42"]) assert.equal(trialVerdict(bad), "invalid", bad);
@@ -127,6 +128,12 @@ test("tryToken reads the answer of a claude that exits non-zero, as claude -p do
     if (was === undefined) delete process.env.GP_CLAUDE;
     else process.env.GP_CLAUDE = was;
   }
+});
+
+test("claude token: one that could not be checked is not kept, leaves the one there is, and says to try the same token again, with exit 75", async () => {
+  const kept = readFileSync(L.token, "utf8");
+  await assert.rejects(token(capture().o, { stdin: () => "sk-ant-oat01-" + "u".repeat(40), tryIt: async () => "unchecked" }), (e) => e.code === "claude-token-unchecked" && e.exitCode === 75 && /try the same token again in a few minutes/.test(e.message));
+  assert.equal(readFileSync(L.token, "utf8"), kept);
 });
 
 // A stand-in for `claude auth login`: prints the address, reads the code, accepts "good-code".

@@ -13,19 +13,21 @@
 // again, answers in that message's thread with what loaded. An agent that is not running (waiting for its sign-in) is not restarted, and the reaction is 👌; one whose start is under way (its session is not up yet) is waited for, for up to START_WAIT_MS.
 //
 // The turn is ended with one Escape typed into the agent's claude (its tmux pane, the one start recorded), which is Claude Code's own interrupt; a second one would open its rewind menu. A turn that
-// is not under way gets none. The jobs get SIGTERM, and SIGKILL three seconds later when they are still there. The words are read only from the owner and the allowlist, as the channel reads them, and only in events whose signature checks. The channel does not matter: a stop in any channel the agent reads counts, and the reaction goes into that channel (an extra stop costs a restart; a stop that is missed is what this exists to prevent).
+// is not under way gets none. Claude Code runs no hook for a turn that was interrupted, so the stop itself writes the turn marker idle, as hooks/turn-state does at a normal end; Buzz's dots end with it. A message
+// that came after the /stop and before the Escape may have gone into the turn that was ended: the agent is typed one line with its id (after()). The jobs get SIGTERM, and SIGKILL three seconds later when they are still there. The words are read only from the owner and the allowlist, as the channel reads them, and only in events whose signature checks. The channel does not matter: a stop in any channel the agent reads counts, and the reaction goes into that channel (an extra stop costs a restart; a stop that is missed is what this exists to prevent).
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { verifyEvent } from "nostr-tools/pure";
 import { GpError } from "./out.mjs";
 import { L, NAME } from "./layout.mjs";
-import { readJson, writeJson } from "./files.mjs";
+import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
 import { busyReasons, workPids } from "./pulse.mjs";
 import { readAllowlist } from "./allow.mjs";
 import { booted, nip98, request } from "./hosted.mjs";
 import { agentSigner, hasAgent } from "./signer.mjs";
 import { agentPhase, restartAgent } from "./agentctl.mjs";
+import { typeIntoClaude } from "./watch.mjs";
 
 export const POLL_MS = 4000;
 export const STOP_WORDS = /^\s*(?:!cancel|\/stop)\s*$/i;
@@ -39,6 +41,12 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 // A restart asked for while a start is under way (the state says running, claude's session is not up yet) waits this long for the session, looking this often.
 export const START_WAIT_MS = 30000;
 const START_STEP_MS = 500;
+/** How far before the newest message a look goes back, in seconds: a message carries its sender's own clock, and one that is behind must not hide a stop. */
+export const LOOK_BACK_S = 15 * 60;
+/** How long Claude Code has to end its turn after the Escape, before a line is typed to it. */
+const SETTLE_MS = 1000;
+/** The most messages the line after a stop names. */
+const TOLD_MAX = 10;
 
 /** Ends the turn under way with one Escape in the agent's pane; true when it was sent. */
 export function interruptClaude({ exec = execFileSync } = {}) {
@@ -81,13 +89,56 @@ export async function endJobs(pids, { kill = process.kill.bind(process), sleep =
   return sent.length;
 }
 
+/** The turn marker of an interrupted turn, from `busy <prompt id>` to `idle <prompt id>`. `was` is what it held before the Escape: a turn that began since keeps its own. */
+function markIdle(was) {
+  const marker = `${L.startState}/turn`;
+  try {
+    if (/^busy\b/.test(was) && readFileSync(marker, "utf8") === was) writeFileAtomic(marker, was.replace(/^busy/, "idle"), 0o600);
+  } catch {
+    // no marker: nothing says busy
+  }
+}
+
 /** The stop itself. Returns what it ended: { turn, jobs }. */
 export async function stopNow({ env = process.env, proc, interrupt = interruptClaude, end = endJobs } = {}) {
   const reasons = busyReasons({ env, proc });
+  let was = "";
+  try {
+    was = readFileSync(`${L.startState}/turn`, "utf8");
+  } catch {
+    // none
+  }
   const turn = reasons.includes("turn") && interrupt();
+  if (turn) markIdle(was);
   const jobs = await end(workPids(env, proc));
   return { turn: Boolean(turn), jobs };
 }
+
+const channelOf = (m) => m.tags?.find((t) => t[0] === "h")?.[1] ?? "";
+const nameable = (m) => /^[0-9a-f]{64}$/.test(m.id ?? "") && /^[A-Za-z0-9._:-]{1,128}$/.test(channelOf(m));
+/** When a message was written, in milliseconds by its sender's clock: Buzz's `ms` tag has what `created_at` leaves out. */
+const writtenAt = (m) => m.created_at * 1000 + (Number(m.tags?.find((t) => t[0] === "ms")?.[1]) || 0);
+
+/**
+ * The messages that came right after a stop and may have been lost with the turn it ended: those of the same look that no earlier look had (`seen`), not older than the last stop word in it, in a channel a stop
+ * was written in or naming the agent.
+ */
+export function after(messages, seen, agent) {
+  const words = messages.filter((m) => m.kind === KIND_MESSAGE && !seen.has(m.id));
+  const stops = words.filter((m) => STOP_WORDS.test(m.content ?? ""));
+  if (!stops.length) return [];
+  const last = Math.max(...stops.map(writtenAt));
+  const rooms = new Set(stops.map(channelOf));
+  return words
+    .filter((m) => !STOP_WORDS.test(m.content ?? "") && !RESTART_WORDS.test(m.content ?? "") && nameable(m) && writtenAt(m) >= last)
+    .filter((m) => rooms.has(channelOf(m)) || (agent && m.tags.some((t) => t[0] === "p" && t[1] === agent)))
+    .sort((a, b) => writtenAt(a) - writtenAt(b))
+    .slice(-TOLD_MAX);
+}
+
+/** The line typed to the agent for them: ids alone, and nothing anybody wrote. */
+export const afterLine = (messages) =>
+  `[GHOST Protocol] A /stop from Buzz ended your last turn. These messages came after that /stop, and you may have lost them with the turn: ${messages.map((m) => `message ${m.id} in channel ${channelOf(m)}`).join("; ")}. Read each one now, and if it is for you and you have not answered it, act on it as on any new message. Do not go on with the work that was stopped unless one of them asks for it.`;
 
 /** The restarted session's first prompt: where the owner asked, and what to answer there. Ids are a relay's hex and a channel's id, and nothing the owner wrote is in it. */
 export function restartPrompt(message) {
@@ -127,36 +178,46 @@ export async function takeOrderStop({ fetchImpl = fetch } = {}) {
 
 /**
  * The watch. `tools` is { since(authors, seconds) -> messages, react(message, content) }, `who()` the keys whose words count (the owner and the allowlist), `stop()` the stop. Each message
- * of those keys that is only the words is stopped for and reacted to once; `store` keeps the start and what was handled, so that a restart answers nothing twice.
+ * of those keys that is only the words is stopped for and reacted to once; `store` keeps the start and what was handled, so that a restart answers nothing twice. `agent` is the agent's own key, and `type`
+ * types a line to it (after() says when).
  */
-export async function watch({ tools, who, stop, owner, store, orderStop, restart = restartNow, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
+export async function watch({ tools, who, stop, owner, store, orderStop, restart = restartNow, agent, type = typeIntoClaude, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   const since = Number.isInteger(saved.since) ? saved.since : Math.floor(now() / 1000);
   store.save({ since, handled: [...handled] });
-  let from = since; // each look starts a minute before the newest message it has read, so that it asks for what is new and not for everything since the start, and never later than the clock: a message dated ahead (signed, and so believed) must not push the look past the owner's real words
+  let from = since; // each look starts LOOK_BACK_S before the newest message it has read (its sender's clock may be right and the owner's behind), so that it asks for what is new and not for everything since the start, and never later than the clock: a message dated ahead (signed, and so believed) must not push the look past the owner's real words
+  let seen = new Set(); // the ids of the look before
   let lastError = "";
   let lastOrderError = "";
   for (;;) {
+    let newer = []; // what came right after a stop of this look
+    let ended = false; // a stop of this look ended a turn
+    let restarted = false; // the session was restarted in this look: there is no claude to type to yet
     try {
       const keys = who();
       const messages = await tools.since(keys, from);
       lastError = "";
-      for (const m of messages) from = Math.max(from, Math.min(Number.isInteger(m.created_at) ? m.created_at : 0, Math.floor(now() / 1000)) - 60);
+      for (const m of messages) from = Math.max(from, Math.min(Number.isInteger(m.created_at) ? m.created_at : 0, Math.floor(now() / 1000)) - LOOK_BACK_S);
+      // Only the senders whose words count, whatever the relay gave.
+      newer = after(messages.filter((m) => keys.includes(m.pubkey)), seen, agent);
+      seen = new Set(messages.map((m) => m.id));
       for (const m of messages) {
         // The owner's restart: the owner's alone, never an allowed sender's.
         if (!handled.has(m.id) && m.kind === KIND_MESSAGE && m.pubkey === owner && RESTART_WORDS.test(m.content ?? "")) {
           handled.add(m.id);
           store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
-          const restarted = await restart(m);
-          await tools.react(m, restarted ? RESTARTED : NOT_RUNNING);
-          log(restarted ? "restarted the agent's session for its owner" : "a restart was asked for, and the agent was not running");
+          const done = await restart(m);
+          restarted ||= done;
+          await tools.react(m, done ? RESTARTED : NOT_RUNNING);
+          log(done ? "restarted the agent's session for its owner" : "a restart was asked for, and the agent was not running");
           continue;
         }
         if (handled.has(m.id) || m.kind !== KIND_MESSAGE || !keys.includes(m.pubkey) || !STOP_WORDS.test(m.content ?? "")) continue;
         handled.add(m.id);
         store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
         const done = await stop();
+        ended ||= done.turn;
         await tools.react(m, done.turn || done.jobs > 0 ? "\u{1F6D1}" : "\u{1F44C}");
         log(`stopped for a message (turn ${done.turn}, jobs ${done.jobs})`);
       }
@@ -164,6 +225,11 @@ export async function watch({ tools, who, stop, owner, store, orderStop, restart
       const why = `${err?.message ?? err}`;
       if (why !== lastError) log(why);
       lastError = why;
+    }
+    // After the catch, so that a reaction the relay does not take loses no order.
+    if (ended && !restarted && newer.length) {
+      await sleep(SETTLE_MS);
+      log(type(afterLine(newer)) ? `told the agent of ${newer.length} newer messages after the stop` : "could not tell the agent of the messages after the stop");
     }
     // Buzz's Stop button, asked of the order service while there is work to stop: its own try, so that a relay that does not answer never hides a stop, and the other way round.
     if (orderStop && working()) {
@@ -237,6 +303,7 @@ export async function stop(argv, out, deps = {}) {
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-stop: ${line}\n`);
   await watch({
     tools: deps.tools ?? stopTools({ url: s.relay, signer: s.signer, authTag: s.authTag, Client: RelayClient }),
+    agent: s.agent,
     who: () => [s.owner, ...readAllowlist().map((e) => e.pubkey)],
     stop: deps.stopNow ?? stopNow,
     // Only a hosted agent has an order service to ask, and only while it has work: an idle agent has nothing to stop.
