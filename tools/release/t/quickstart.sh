@@ -202,6 +202,8 @@ for f in "$DOC" "$README" "$AGENTS"; do
   check "$n: says where to get the hosted one, on the web and from New agent in Buzz" \
     bash -c 'grep -qF "]($2)" "$1" && grep -qF "New agent" "$1" && grep -qF "**Personal agent, hosted**" "$1"' _ "$f" "$HOSTED_URL"
   check "$n: does not say hosted is coming soon" never_soon "$f"
+  check "$n: says a relay can also be had from $HOST_NAME, with owner attestations already on" \
+    grep -qF "You can also get one from $HOST_NAME, with owner attestations already on." "$f"
   check "$n: the form as the plugin draws it: the Harness and this computer's choice" \
     bash -c 'grep -qE "\*\*$2\*\* as the (\*\*)?Harness" "$1" && grep -qF "**Personal agent, this computer**" "$1" && ! grep -qE "\*\*GHOST Protocol\*\* as the (\*\*)?Harness" "$1"' _ "$f" "$HOST_NAME"
 done
