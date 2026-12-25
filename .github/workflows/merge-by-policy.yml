@@ -8,7 +8,14 @@ name: merge-by-policy
 # A PULL REQUEST QUALIFIES only when every one of these holds, read from the API at the time (the first false one ends the run with its reason in the
 # job summary; an answer the script cannot read fails the job, red):
 #   - it is open, not a draft, targets main, and its head is a branch of this repository (not a fork, not a deleted fork), with no merge conflict;
-#   - its title does not start with `HOLD:` (any case, after leading whitespace; the event's title and the live one) and it has no `hold` label. A held
+#   - it waits for nothing: its description has no line `Merge after: <what>` that names something that is not there yet. merge-after.yml writes how the
+#     lines stand on the head, one commit status each and `linear-refs` for all of them. This job reads the lines of the live description and that status:
+#     a line whose status is missing, open, or from before the description got its last line, and an open status without a line, all wait. So a line holds
+#     from the edit that brings it, before anything has written its check. A head with no such status yet waits when the last head did, so a push loses
+#     no wait. The run that closes the last one starts this job (`workflow_dispatch`), and
+#     the pull request is armed by itself. One that waits has auto-merge switched off, whoever switched it on;
+#   - its title does not start with `HOLD:` (any case, after leading whitespace; the event's title and the live one) and it has no `hold` label. That is
+#     the old way to make a pull request wait, and nothing is held any more: write a `Merge after:` line, or make the change safe to merge alone. A held
 #     pull request has auto-merge switched off, whoever switched it on;
 #   - main's ruleset requires what makes auto-merge safe: a pull_request rule, stale approvals dismissed on a push, a code owner's approval for
 #     CODEOWNERS paths, and the tests summary check `all-tests` required, pinned to GitHub Actions (15368); and the repository allows auto-merge (or
@@ -61,23 +68,25 @@ name: merge-by-policy
 #
 # WHICH EVENTS RUN THE JOB. Each run is a billed minute on GitHub's runner, so the job runs only on an event that can change its answer:
 #   - a push (`synchronize`): it switches off first, see above; marking ready (`ready_for_review`): `Tests` does not run on it;
-#   - an edit of the title (a HOLD: put on or lifted) or of the base (a retarget). An edit of the description alone changes nothing here, and its own
-#     `Tests` run (tests.yml runs on every edit) runs this job when it succeeds;
+#   - an edit of the title (a HOLD: put on or lifted) or of the base (a retarget), or any edit while the description has the words `merge` and `after`
+#     (a `Merge after:` line, however it is written). Another edit of the description changes nothing here, and its own `Tests` run (tests.yml runs on every edit) runs this job when it succeeds;
 #   - a label: only one whose name holds `hold` (any case; a name like `on-hold` runs it too, which costs a minute and is safe). Taking any label
 #     off (`unlabeled`) runs it: a hold label taken off is how a hold is lifted;
 #   - a `Tests` run that succeeded. A failed or cancelled run cannot make a pull request qualify (its `all-tests` is not green, and `all-tests`
 #     needs every other job, so the run's conclusion is all-tests' own); what makes it qualify later is a run that succeeds: a re-run, a push or an
 #     edit. Such a run does not switch off auto-merge this App switched on: GitHub merges nothing past a red required check, and the next event
 #     that runs this job reads the pull request anew;
-#   - a run of merge-by-policy-wake.yml (a review), whatever its conclusion.
+#   - a run of merge-by-policy-wake.yml (a review), whatever its conclusion;
+#   - a dispatch on main with the number of a pull request: merge-after.yml sends one after each write of an open check. It carries no decision: the job
+#     reads the pull request as it is. A dispatch on another branch is skipped, and the environment's main-only rule would refuse it as well.
 #   Not `opened` or `reopened`: tests.yml runs on both, a check made before the pull request was opened never counts, so the job could only say
 #   "not yet"; the `Tests` run they start runs it when it succeeds. .github/merge-by-policy/test_merge_by_policy.py evaluates this `if` for each.
 #
-# WHAT RUNS, AND WITH WHICH TOKEN. pull_request_target and workflow_run run THIS file as it is on the default branch, so the script below is always
-# main's; a branch or a fork cannot change it. Nothing is checked out and no action but GitHub's token action runs. From an event this job takes only
+# WHAT RUNS, AND WITH WHICH TOKEN. pull_request_target, workflow_run and a dispatch on main run THIS file as it is on the default branch, so the script
+# below is always main's; a branch or a fork cannot change it. Nothing is checked out and no action but GitHub's token action runs. From an event this job takes only
 # the pull request's number, and for pull_request_target its head sha and title; every other fact is read from the API. Two tokens:
-#   - the job's own GITHUB_TOKEN, read-only (contents, pull-requests, checks, actions, issues: read), for the pull request, its files, reviews and
-#     timeline, main's CODEOWNERS, the checks and the workflow run behind `all-tests`;
+#   - the job's own GITHUB_TOKEN, read-only (contents, pull-requests, checks, statuses, actions, issues: read), for the pull request, its files, reviews
+#     and timeline, main's CODEOWNERS, the checks, the head's commit statuses and the workflow run behind `all-tests`;
 #   - the merge App's installation token (Contents write and Pull requests write, this repository alone), minted only after the job's `if` passed,
 #     revoked when the job ends, never printed; used for the repository's merge settings (which need Contents write to be shown), main's rules, and
 #     the two writes (`--auto` and `--disable-auto`). A merge made with GITHUB_TOKEN would start no workflow on main; the App's does.
@@ -108,6 +117,16 @@ on:
   workflow_run:
     workflows: [Tests, merge-by-policy-wake]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: the pull request's number
+        required: true
+        type: string
+      head:
+        description: the head it is about; the job judges the live one, whatever this says
+        required: true
+        type: string
 
 permissions: {}
 
@@ -116,9 +135,11 @@ jobs:
     name: merge-by-policy
     if: >-
       vars.MERGE_APP_CLIENT_ID != '' &&
-      ((github.event_name == 'pull_request_target' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request_target' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null) &&
+      (github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null ||
+      contains(github.event.pull_request.body, 'merge') && contains(github.event.pull_request.body, 'after')) &&
       (github.event.action != 'labeled' || contains(github.event.label.name, 'hold')) &&
       ((github.event.pull_request.draft == false && github.event.pull_request.base.ref == 'main') ||
       (github.event.action == 'edited' && github.event.changes.base != null))) ||
@@ -132,7 +153,7 @@ jobs:
     # group and a newer one replaces it whatever cancel-in-progress says; that is safe because every job reads the pull request live and judges its
     # hold first. The group is the JOB's, so only a job that passed its `if` takes the slot.
     concurrency:
-      group: merge-by-policy-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+      group: merge-by-policy-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || inputs.pr }}
       cancel-in-progress: false
     # Always GitHub's runner, never GP_CI_RUNS_ON: the job holds the merge App's key, which no branch can reach (its environment is main
     # only). A self-hosted machine that also runs pull requests' code in other jobs at the same time would put the key beside that code.
@@ -143,6 +164,7 @@ jobs:
       contents: read
       pull-requests: read
       checks: read
+      statuses: read
       actions: read
       issues: read
     steps:
@@ -164,14 +186,14 @@ jobs:
           MAIN_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || inputs.pr }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           REVIEWER_LOGINS: ${{ vars.MERGE_REVIEWER_LOGINS }}
           BASE_CHANGED: ${{ github.event_name == 'pull_request_target' && github.event.action == 'edited' && github.event.changes.base != null }}
         run: |
           python3 -I - <<'PY'
-          import base64, json, os, re, subprocess, sys, urllib.parse
+          import base64, hashlib, json, os, re, subprocess, sys, urllib.parse
 
           # The tests summary check main must require, pinned to its app (15368 is GitHub Actions), and the workflow file that must have made it.
           TESTS_CHECK = ("all-tests", 15368)
@@ -218,7 +240,7 @@ jobs:
               fail("the pull request number is not a number")
           if not re.fullmatch(r"[0-9a-f]{40}", main_sha):
               fail("main's sha is not a full lowercase sha")
-          if event not in ("pull_request_target", "workflow_run"):
+          if event not in ("pull_request_target", "workflow_run", "workflow_dispatch"):
               fail("the event is not one this job runs on")
           if event == "pull_request_target" and not re.fullmatch(r"[0-9a-f]{40}", event_head):
               fail("the head is not a full lowercase sha")
@@ -269,6 +291,94 @@ jobs:
           def has_hold_label(x):
               return any(l["name"].strip().lower() == "hold" for l in x["labels"])
 
+          def waits_of(text):
+              # The lines of a description that say what the pull request still waits for, readable or not: `Merge after:` first on its line, and what looks like it
+              space = "[\t\v\f\r\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
+              looks = (r"(?i)(?:\[x\]|</?[a-z][^<>]*>|&#?[0-9]*[a-z][a-z0-9]*;|[^a-z])*merges?(?:[ _*-]|&nbsp;)*after(?:(?:</?[a-z][^<>]*>|[^a-z0-9,.;()])*(?:[:=|>\uff1a\u2013\u2014\u2192]|$)| +-"
+                       r"|[^a-z].*(?:https?:|github\.com/|#[0-9])|[^a-z0-9]*[0-9]|[^a-z]+(?:the +)?(?:pr|pull +request)s?[^a-z0-9]*[0-9])"
+                       r"|(?:.*[^a-z0-9])?merges?(?: +[a-z]+){0,2} +after(?: +[a-z]+){0,2}[^a-z0-9]*(?:https?://github\.com/|github\.com/|#[0-9]|(?:pr|pull request)s?[^a-z0-9]*[0-9]|[a-z]{2,5}-[0-9])|[^a-z]*merged +after *:")
+              unseen = "[\xad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]"
+              lines = [re.sub(space, " ", l).strip(" ") for l in text.split("\n")]
+              def means_it(l):
+                  # what nobody sees in a line changes nothing, and in a table each cell is read
+                  t = re.sub(unseen, "", l).strip(" ")
+                  return any(re.match(looks, c) for c in (t.split("|") if t.startswith("|") else [t]))
+              return sorted({l for l in lines if means_it(l)})
+
+          def mark(lines):
+              return "[%s]" % hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12]
+
+          def left_open(read):
+              # Whether the newest `linear-refs` status on the earlier heads of this pull request, those that a force push took away included, is an open one.
+              # A head has none in its first seconds, and none for as long as merge-after.yml cannot write it: what the last head waited for holds the new one
+              # until then, also a line that stands in no description. Of two in one second the open one counts. A status that another pull request got on a
+              # commit they share is not this one's: its address says whose it is.
+              fields = 'commits(last: 100, before: $before) { pageInfo { hasPreviousPage startCursor } nodes { %s } }'
+              status = 'status { context(name: "linear-refs") { state targetUrl createdAt } }'
+              of_pr = ("query($owner: String!, $name: String!, $number: Int!, $before: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { " + fields % ("commit { %s }" % status)
+                       + " forced: timelineItems(last: 100, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) { pageInfo { hasPreviousPage } nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } } } } } }")
+              of_lost = ('query($owner: String!, $name: String!, $head: String!, $before: String) { repository(owner: $owner, name: $name) { ref(qualifiedName: "refs/heads/main") { compare(headRef: $head) { '
+                         + fields % status + " } } } }")
+              newest, lost = ("", False), []
+
+              def pages(query, what, commits):
+                  nonlocal newest
+                  before = []
+                  for _ in range(10):
+                      t = read("api", "graphql", "-f", "query=" + query, "-f", "owner=" + repo.split("/")[0], "-f", "name=" + repo.split("/")[1], *what, *before)
+                      page, nodes = commits(t["data"]["repository"])
+                      if type(page["hasPreviousPage"]) is not bool:
+                          raise TypeError
+                      for c in nodes:
+                          # no status: nothing was written there
+                          x = (c["status"] or {}).get("context")
+                          if x and (x["targetUrl"] or "").endswith("/%s/pull/%s" % (repo, pr)):
+                              if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", x["createdAt"]):
+                                  raise TypeError
+                              newest = max(newest, (x["createdAt"], x["state"] != "SUCCESS"))
+                      if not page["hasPreviousPage"]:
+                          return
+                      if not re.fullmatch(r"[A-Za-z0-9+/=_:-]+", page["startCursor"]):
+                          raise TypeError
+                      before = ["-f", "before=" + page["startCursor"]]
+                  raise TypeError
+
+              def commits_of_pr(r):
+                  p = r["pullRequest"]
+                  if not p["commits"]["nodes"] or p["forced"]["pageInfo"]["hasPreviousPage"] is not False:
+                      raise TypeError
+                  lost[:] = [n["beforeCommit"]["oid"] for n in p["forced"]["nodes"]]
+                  return p["commits"]["pageInfo"], [n["commit"] for n in p["commits"]["nodes"]]
+
+              def commits_of_lost(r):
+                  c = r["ref"]["compare"]["commits"]
+                  return c["pageInfo"], c["nodes"]
+
+              try:
+                  pages(of_pr, ["-F", "number=" + pr], commits_of_pr)
+                  for oid in sorted(set(lost)):
+                      # the head that was forced away can be without a status itself, and the one before it is in no list of the pull request any more
+                      if not re.fullmatch(r"[0-9a-f]{40}", oid):
+                          raise TypeError
+                      pages(of_lost, ["-f", "head=" + oid], commits_of_lost)
+              except (KeyError, TypeError, AttributeError):
+                  fail("the statuses of the pull request's earlier heads could not be read whole")
+              return newest[1]
+
+          def waits(p):
+              # Whether something the pull request names is not there yet: merge-after.yml writes the head's commit status `linear-refs`, and a closed one speaks
+              # of the lines it was written for alone. A head that has none yet waits when the last head did (left_open). The description is compared and goes nowhere else.
+              lines = waits_of(p["body"] or "")
+              s = gh(False, "api", "repos/%s/commits/%s/status?per_page=100" % (repo, p["head"]["sha"]))
+              try:
+                  if s["total_count"] != len(s["statuses"]):
+                      raise TypeError
+                  state, about = next(((x["state"], x["description"] or "") for x in s["statuses"] if x["context"] == "linear-refs"), (None, ""))
+                  open_here = state not in ("success", None) or bool(lines) and not about.endswith(mark(lines))
+              except (KeyError, TypeError, AttributeError):
+                  fail("the statuses of the head could not be read")
+              return open_here or state is None and left_open(lambda *a: gh(False, *a))
+
           def read_pr():
               p = gh(False, "api", "repos/%s/pulls/%s" % (repo, pr))
               if not isinstance(p, dict):
@@ -276,6 +386,8 @@ jobs:
               for k, t in (("state", str), ("draft", bool), ("title", str), ("base", dict), ("head", dict), ("labels", list), ("changed_files", int), ("user", dict)):
                   if not isinstance(p.get(k), t) or (t is int and isinstance(p.get(k), bool)):
                       fail("the pull request has no readable %s" % k)
+              if "body" not in p or not (p["body"] is None or isinstance(p["body"], str)):
+                  fail("the pull request has no readable body")
               if "auto_merge" not in p or not (p["auto_merge"] is None or isinstance(p["auto_merge"], dict)):
                   fail("the pull request has no readable auto_merge")
               if not isinstance(p["head"].get("sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", p["head"]["sha"]) or not isinstance(p["base"].get("ref"), str):
@@ -333,6 +445,15 @@ jobs:
                   finish("nothing done: the base changed; the checks computed after the change run this job again")
               change("gh pr merge --disable-auto failed", "pr", "merge", pr, "--disable-auto")
               finish("auto-merge switched off: the base changed; the checks computed after the change run this job again")
+
+          # What it still waits for, enforced as a hold is
+          WAITS = "the description says what the pull request still waits for (its Merge after lines), and not all of it is there; its open check closes by itself and runs this job again. A line that cannot be read holds it as well: write it alone on its line, as `Merge after: <address of the pull request>`, or take it out"
+          seen["waits for what is not there yet"] = "yes" if waits(p) else "no"
+          if seen["waits for what is not there yet"] == "yes":
+              if amr is None:
+                  finish("nothing done: " + WAITS)
+              change("gh pr merge --disable-auto failed", "pr", "merge", pr, "--disable-auto")
+              finish("auto-merge switched off: " + WAITS)
 
           def refuse(reason):
               # does not qualify: no auto-merge, and auto-merge this App switched on is switched off; a person's is left
@@ -666,6 +787,10 @@ jobs:
                   change("gh pr merge --disable-auto failed", "pr", "merge", pr, "--disable-auto")
                   finish("auto-merge switched off: the pull request was held while this job read it")
               finish("nothing done: the pull request was held while this job read it")
+          if waits(q):
+              if q["auto_merge"] is not None:
+                  change("gh pr merge --disable-auto failed", "pr", "merge", pr, "--disable-auto")
+              finish("nothing is armed: the description got a line to wait for while this job read it; its open check closes by itself and runs this job again")
           if q["state"] != "open" or q["draft"] or q["base"]["ref"] != "main":
               finish("nothing done: the pull request changed while this job read it; its event runs this job again")
           if q["auto_merge"] is not None:
@@ -712,15 +837,17 @@ jobs:
           PY
 
       # Fail closed: when the script failed, crashed, was cancelled or timed out, auto-merge that this App switched on is switched off, and so is any
-      # auto-merge on a held pull request (a HOLD: title or the hold label, judged as the script judges them). It reads the pull request once and makes at
-      # most the one write that moves toward not merging; a person's auto-merge on an unheld pull request is left alone. The title is only compared in jq.
+      # auto-merge on a held pull request (a HOLD: title or the hold label, judged as the script judges them) or on one whose description may say that it
+      # waits (the words `merge` and `after` on one line: the statuses are not read again here). It reads the pull request once and makes at
+      # most the one write that moves toward not merging; a person's auto-merge on any other pull request is left alone. The title and the description are
+      # only compared in jq.
       - name: Switch off auto-merge after a failure
         if: (failure() || cancelled()) && steps.token.outcome == 'success'
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           APP_SLUG: ${{ steps.token.outputs.app-slug }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || inputs.pr }}
         run: |
           set -euo pipefail
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::the pull request number is not a number"; exit 1; }
@@ -728,12 +855,13 @@ jobs:
           verdict=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER" | jq -r --arg ours "${APP_SLUG}[bot]" '
             if .auto_merge == null then "off"
             elif ((.title | ascii_downcase | sub("^\\s+"; "") | startswith("hold:"))
-                  or any(.labels[]; (.name | ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "hold")) then "held"
+                  or any(.labels[]; (.name | ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "hold")
+                  or (.body // "" | test("merge[^\n]*after"; "i"))) then "held"
             elif .auto_merge.enabled_by.login == $ours then "ours"
             else "theirs" end')
           case "$verdict" in
             held|ours) gh pr merge "$PR_NUMBER" --disable-auto; echo "auto-merge switched off after the failure ($verdict)" ;;
             off) echo "nothing to switch off: auto-merge is off" ;;
-            theirs) echo "nothing switched off: a person switched auto-merge on and the pull request is not held" ;;
+            theirs) echo "nothing switched off: a person switched auto-merge on and the pull request is not held and waits for nothing" ;;
             *) echo "::error::the pull request could not be read"; exit 1 ;;
           esac

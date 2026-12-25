@@ -1,4 +1,4 @@
-"""The tests of .github/workflows/merge-by-policy.yml and its keyless wake.
+"""The tests of .github/workflows/merge-by-policy.yml, its keyless wake, and merge-after.yml, which writes the open checks it waits for.
 
 The policy step's script is run as GitHub runs it (bash -e -c <the step's text>, the step's env) against a stand-in `gh` that answers from a table and
 logs each call with the NAME of the token it carried (read or app, never a value). A call the table does not hold exits 99, so a call the script was
@@ -22,6 +22,7 @@ def code(text):
 
 RAW = read(os.path.join(WF, "merge-by-policy.yml"))
 WAKE = read(os.path.join(WF, "merge-by-policy-wake.yml"))
+AFTER = read(os.path.join(WF, "merge-after.yml"))
 WAKE_RUNS_ON = "    runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-24.04' }}"
 
 
@@ -40,6 +41,7 @@ def step_run(raw, name):
 
 SCRIPT = step_run(RAW, "Switch auto-merge on or off by the policy")
 FAILSAFE = step_run(RAW, "Switch off auto-merge after a failure")
+ANSWER = step_run(AFTER, "Ask, write the open checks and start the merge job")
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 OTHER = "89abcdef0123456789abcdef0123456789abcdef"
@@ -63,7 +65,9 @@ TIMELINE_Q = "api repos/o/r/issues/7/timeline?per_page=100&page=1"
 HEADPRS_Q = "api repos/o/r/commits/%s/pulls?per_page=100" % HEAD
 SIBS_Q = "api repos/o/r/pulls?state=all&head=o%3Afeature&per_page=100"
 RULES_Q = "api repos/o/r/rules/branches/main?per_page=100"
+STATUS_Q = "api repos/o/r/commits/%s/status?per_page=100" % HEAD
 GRAPHQL = "api graphql"
+EARLIER = "earlier heads"
 ENABLE = "pr merge 7 --auto --squash --match-head-commit " + HEAD
 DISABLE = "pr merge 7 --disable-auto"
 
@@ -75,7 +79,7 @@ def wq(suite):
 def pr(**over):
     d = {"state": "open", "draft": False, "title": "Add a thing", "base": {"ref": "main", "sha": BASE},
          "head": {"sha": HEAD, "ref": "feature", "repo": {"full_name": "o/r"}}, "created_at": OPENED, "user": {"login": "author"},
-         "labels": [], "changed_files": 1, "auto_merge": None, "mergeable_state": "blocked", "merged": False}
+         "labels": [], "body": "What changes.", "changed_files": 1, "auto_merge": None, "mergeable_state": "blocked", "merged": False, "html_url": "https://github.com/o/r/pull/7"}
     d.update(over)
     return d
 
@@ -113,6 +117,31 @@ def rules(approvals=1, dismiss=True, last_push=True, owners=True, checks=(("all-
                                                 "require_last_push_approval": last_push, "require_code_owner_review": owners}},
         {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": c, "integration_id": a} for c, a in checks]}},
     ]
+
+
+def statuses(by_name, url="https://github.com/o/r/pull/7"):
+    """The newest commit status of each name on a head, as GitHub answers it: {name: (state, description)}."""
+    return {"state": "pending", "total_count": len(by_name),
+            "statuses": [{"context": c, "state": st, "description": d, "target_url": url} for c, (st, d) in by_name.items()]}
+
+
+def earlier(*commits, forced=(), before=None):
+    """One page of the pull request's commits, the `linear-refs` status of each or None for none, and the ids of the heads a force push took away."""
+    return {"data": {"repository": {"pullRequest": {"commits": commit_page([{"commit": c} for c in map(commit_with, commits)], before),
+                                                    "forced": {"pageInfo": {"hasPreviousPage": False}, "nodes": [{"beforeCommit": x and {"oid": x}} for x in forced]}}}}}
+
+
+def lost(*commits, before=None):
+    """One page of the commits of such a head that are not on main, itself the last."""
+    return {"data": {"repository": {"ref": {"compare": {"commits": commit_page(list(map(commit_with, commits)), before)}}}}}
+
+
+def commit_with(x):
+    return {"status": None if x is None else {"context": x}}
+
+
+def commit_page(nodes, before):
+    return {"pageInfo": {"hasPreviousPage": before is not None, "startCursor": before}, "nodes": nodes}
 
 
 def files(*names):
@@ -174,7 +203,7 @@ def history_world(answer):
 
 def history_query(r):
     """The text of the history query the step sent, or None."""
-    return next((c for c in r.calls if c.startswith("read api graphql ")), None)
+    return next((c for c in r.calls if c.startswith("read api graphql ") and "HEAD_REF_FORCE_PUSHED_EVENT" not in c and " head=" not in c), None)
 
 
 def ok_world():
@@ -182,6 +211,7 @@ def ok_world():
         PR_Q: {"out": pr()},
         "api repos/o/r": {"out": {"full_name": "o/r", "allow_auto_merge": True}},
         RULES_Q: {"out": rules()},
+        STATUS_Q: {"out": statuses({})},
         FILES_Q: {"out": files("plugins/x/src/plan.ts")},
         CO_Q: {"out": {"type": "file", "encoding": "base64", "content": base64.b64encode(CODEOWNERS.encode()).decode()}},
         TESTS_Q: {"out": runs(run("all-tests", "completed", "success", 40))},
@@ -191,6 +221,7 @@ def ok_world():
         HEADPRS_Q: {"out": [{"number": 7, "state": "open"}]},
         SIBS_Q: {"out": [{"number": 7, "state": "open", "head": {"sha": HEAD}}]},
         GRAPHQL: {"out": history()},
+        EARLIER: {"out": earlier(None)},
         ENABLE: {"out": ""},
         DISABLE: {"out": ""},
     }
@@ -221,7 +252,8 @@ with open(os.path.join(d, "calls"), "a") as f:
     f.write(kind + " " + key + "\n")
 world = json.load(open(os.path.join(d, "world.json")))
 if key.startswith("api graphql ") and key not in world:
-    key = "api graphql"
+    words = [a for a in sys.argv if a.startswith("head=")]
+    key = "earlier heads" if "HEAD_REF_FORCE_PUSHED_EVENT" in key else "lost " + words[0][5:] if words else "api graphql"
 if key not in world and key.startswith("api repos/o/r/git/trees/"):
     sha = key[len("api repos/o/r/git/trees/"):].split("?")[0]
     entries = {}
@@ -822,6 +854,288 @@ class Refusals(Base):
         self.failed_closed(run_script(w))
 
 
+PR50, PR51 = ("https://github.com/o/r/pull/%d" % n for n in (50, 51))
+ASK = "0123456789abcdef" * 2
+# Lines that count and that nobody can read, or that name something the answer does not
+COUNTS = ["Merge after: the release is good", "Merge after:", "- Merge after: " + PR50, "**Merge after:** " + PR50, "Merge after " + PR50,
+          "Merges after: " + PR50, "merge after #50", "MERGE_AFTER: x", "Merge  after: " + PR51,
+          "- [x] Merge after: " + PR50, "Merge after PR: " + PR50, "Merge after - " + PR50, "Merge after [#50](%s)" % PR50, "| 1 | Merge after: %s |" % PR50, "| Merge after | %s |" % PR50,
+          "\u200bMerge after: " + PR50, "Merge\u200b after: " + PR50, "<b>Merge after:</b> " + PR50, "Merge after \u2014 the other half", "## Merge after",
+          "Note: Merge after: " + PR50, "Merged after: " + PR50, "Merge only after " + PR50, "Merge after website PR 12"]
+FAKE_ANSWER_GH = r'''#!/bin/bash
+echo "$*" >>"$FAKE_DIR/calls"
+if [ -s "$FAKE_DIR/refuse" ] && [[ "$*" == *"$(cat "$FAKE_DIR/refuse")"* ]]; then echo "::error::boom" >&2; exit 1; fi
+case "$*" in
+  "api repos/o/r/pulls/7") cat "$FAKE_DIR/pull" ;;
+  "api repos/o/r/commits/$HEAD_SHA/status?per_page=100") cat "$FAKE_DIR/statuses" ;;
+  "api --method POST repos/o/r/statuses/$HEAD_SHA --input -") tr -d '\n' >>"$FAKE_DIR/posts"; echo >>"$FAKE_DIR/posts" ;;
+  "workflow run merge-by-policy.yml --ref main -f pr=7 -f head=$HEAD_SHA") ;;
+  *) echo "unexpected gh call: $*" >&2; exit 99 ;;
+esac
+'''
+FAKE_CURL = r'''#!/bin/bash
+printf '%s\n' "$@" >"$FAKE_DIR/curl"
+cat "$FAKE_DIR/answer"
+printf '\n%s' "$(cat "$FAKE_DIR/code")"
+'''
+WOKEN = "workflow run merge-by-policy.yml --ref main -f pr=7 -f head=" + HEAD
+
+
+def found(n, there=False, **over):
+    d = {"line": "https://github.com/o/r/pull/%d" % n, "check": "waits until: r#%d has merged" % n, "there": there, "off": False,
+         "says": "it has merged" if there else ""}
+    d.update(over)
+    return d
+
+
+def answer(body="", lines=(), have=None, pull=None, url="https://github.com/o/r/pull/7", reply=None, code="200", refuse="", **env):
+    """One run of merge-after.yml: how it ended, its calls, what it wrote in its order, and the head's statuses after it."""
+    d = tempfile.mkdtemp(prefix="ma-")
+    try:
+        os.mkdir(os.path.join(d, "bin"))
+        table = {"pull": json.dumps(dict(pr(body=body), **(pull or {}))), "statuses": json.dumps(statuses(have or {}, url)), "code": code, "refuse": refuse,
+                 "answer": json.dumps({"pr": 7, "head": HEAD, "found": list(lines)}) if reply is None else reply,
+                 "bin/gh": FAKE_ANSWER_GH, "bin/curl": FAKE_CURL, "calls": "", "posts": "", "curl": "", "summary": ""}
+        for name, text in table.items():
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        for name in ("gh", "curl"):
+            os.chmod(os.path.join(d, "bin", name), stat.S_IRWXU)
+        e = {"PATH": os.path.join(d, "bin") + ":" + os.path.dirname(sys.executable) + ":/usr/bin:/bin", "HOME": d, "LC_ALL": "C.UTF-8", "FAKE_DIR": d,
+             "GITHUB_STEP_SUMMARY": os.path.join(d, "summary"), "GH_TOKEN": "not-a-token", "GH_REPO": "o/r", "PR_NUMBER": "7", "HEAD_SHA": HEAD,
+             "ASK": ASK, "ANSWERS": "https://answers.test"}
+        e.update(env)
+        p = subprocess.run(["bash", "-e", "-c", ANSWER], env=e, capture_output=True, text=True)
+        r = Result(p.returncode, read(os.path.join(d, "calls")).splitlines(), read(os.path.join(d, "summary")), p.stdout + p.stderr)
+        r.posts = [json.loads(l) for l in read(os.path.join(d, "posts")).splitlines()]
+        r.curl = read(os.path.join(d, "curl")).splitlines()
+        r.after = dict(have or {})
+        r.after.update({x["context"]: (x["state"], x["description"]) for x in r.posts})
+        return r
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+class WaitsForWhatIsNotThereYet(Base):
+    WAITS = "the description says what the pull request still waits for"
+
+    def arms(self, body, have=None, world=ok_world):
+        """Whether the merge job arms this pull request, which is green and approved; one that is armed already is switched off to match."""
+        def go(auto):
+            w = with_pr(world(), body=body, auto_merge=auto)
+            w[STATUS_Q] = {"out": statuses(have or {})}
+            return run_script(w, EVENT_NAME="workflow_dispatch", EVENT_ACTION="", HEAD_SHA="", PR_TITLE="")
+        off, ours, theirs = go(None), go(OUR_AUTO), go(THEIR_AUTO)
+        self.assertEqual([off.exit, ours.exit, theirs.exit], [0, 0, 0], off.out + ours.out + theirs.out)
+        if off.enabled:
+            self.assertEqual([off.writes, ours.writes, theirs.writes], [["app " + ENABLE], [], []])
+        else:
+            self.assertEqual([off.writes, ours.writes, theirs.writes], [[], ["app " + DISABLE], ["app " + DISABLE]])
+            self.assertIn("nothing done: " + self.WAITS, off.summary)
+            self.assertIn("auto-merge switched off: " + self.WAITS, theirs.summary)
+        return off.enabled
+
+    def test_from_the_edit_that_brings_the_line_to_the_merge_nobody_does_anything(self):
+        body = "What changes.\n\nMerge after: %s\nMerge after: %s" % (PR50, PR51)
+        self.assertFalse(self.arms(body))
+        first = answer(body, [found(50), found(51)])
+        self.assertEqual(first.exit, 0, first.out)
+        self.assertEqual({x["target_url"] for x in first.posts}, {"https://github.com/o/r/pull/7"})
+        self.assertEqual([(x["context"], x["state"]) for x in first.posts],
+                         [("linear-refs", "pending"), ("waits until: r#50 has merged", "pending"), ("waits until: r#51 has merged", "pending")])
+        self.assertEqual(first.calls[-1], WOKEN)
+        self.assertFalse(self.arms(body, first.after))
+        second = answer(body, [found(50, True), found(51)], first.after)
+        self.assertEqual([(x["context"], x["state"], x["description"]) for x in second.posts],
+                         [("linear-refs", "pending", "waits until r#51 has merged"), ("waits until: r#50 has merged", "success", "it has merged")])
+        self.assertFalse(self.arms(body, second.after))
+        # the one that holds the merge closes last, and the run wakes the merge job, which arms the pull request
+        third = answer(body, [found(50, True), found(51, True)], second.after)
+        self.assertEqual([(x["context"], x["state"]) for x in third.posts], [("waits until: r#51 has merged", "success"), ("linear-refs", "success")])
+        self.assertEqual(third.calls[-1], WOKEN)
+        self.assertTrue(self.arms(body, third.after))
+        fourth = answer(body, [found(50, True), found(51, True)], third.after)
+        self.assertEqual([fourth.posts, fourth.calls[-1]], [[], WOKEN])
+        # the same words that another pull request at this commit, or nobody, put its name to are written again
+        for url in ("https://github.com/o/r/pull/17", None):
+            again = answer(body, [found(50, True), found(51, True)], third.after, url=url)
+            self.assertEqual([len(again.posts), {x["target_url"] for x in again.posts}], [3, {"https://github.com/o/r/pull/7"}])
+        # with no required approval in the ruleset, as this repository is set up, it is the same
+        for have, want in ((third.after, True), (second.after, False)):
+            w = with_pr(no_approval_world(), body=body)
+            w[STATUS_Q] = {"out": statuses(have)}
+            self.assertEqual(run_script(w, REVIEWER_LOGINS=REVIEWER).enabled, want)
+
+    def test_a_closed_check_speaks_of_the_lines_it_was_written_for_alone(self):
+        body = "Merge after: " + PR50
+        have = answer(body, [found(50, True)]).after
+        self.assertTrue(self.arms(body, have))
+        self.assertTrue(self.arms("More words.\n\n  %s  \r\nAnd more." % body, have))
+        self.assertFalse(self.arms(body + "\nMerge after: " + PR51, have))
+        self.assertFalse(self.arms("Merge after: " + PR51, have))
+        self.assertFalse(self.arms(body))  # a new head has no status yet
+        self.assertTrue(self.arms("What changes.", have))
+        self.assertTrue(self.arms(None))
+        for state in ("pending", "failure", "error"):
+            self.assertFalse(self.arms("What changes.", {"linear-refs": (state, None)}), state)
+        self.assertFalse(self.arms(body, {"linear-refs": ("success", None)}))
+        self.assertTrue(self.arms("What changes.", {"waits until: x": ("pending", None), "other": ("failure", None)}))
+
+    def test_a_line_nobody_can_read_or_that_the_answer_does_not_name_keeps_it_open(self):
+        for line in COUNTS:
+            with self.subTest(line):
+                r = answer("x\n" + line, [found(50, True)])
+                self.assertEqual(r.after["linear-refs"], ("pending", "a `Merge after:` line is new or cannot be read: write it alone on its line, as `Merge after: <address of the pull request>`, or take it out"))
+                self.assertFalse(self.arms("x\n" + line, r.after))
+        for line in ("We merge after lunch.", "merge after the release: it is safe", "Merge after-hours only.", "merge afterwards: x", "Merged: after 3", "It says Merge after: in a sentence"):
+            with self.subTest(line):
+                r = answer(line)
+                self.assertEqual([r.exit, r.posts, r.calls[-1]], [0, [], WOKEN])
+                self.assertTrue(self.arms(line))
+
+    def test_a_long_text_made_to_be_slow_to_read_ends_at_once(self):
+        reader = re.search(r"( *)def waits_of[\s\S]*?(?= *def mark)", ANSWER)
+        run = "import re, sys\n" + "\n".join(l[len(reader[1]):] for l in reader[0].split("\n")) + "\nwaits_of(sys.stdin.read())\n"
+        for part in ("&#1;", "&1;", "&nbsp;", "<a>", "[x]", "- "):
+            with self.subTest(part):
+                text = part * 8000 + "z\nmerge after" + part * 8000 + "z"
+                subprocess.run([sys.executable, "-c", run], input=text, text=True, check=True, timeout=10)
+
+    def test_a_new_head_waits_for_what_the_last_one_was_left_waiting_for(self):
+        def at(minute, state="PENDING", n=7, repo="o/r"):
+            return {"state": state, "targetUrl": "https://github.com/%s/pull/%d" % (repo, n), "createdAt": "2026-11-10T09:%02d:00Z" % minute}
+        # the line stands in no description, and the head has no status yet
+        for name, pages, want, *gone in (
+                ("nothing was ever written", [earlier(None, None)], True),
+                ("the last head was left waiting", [earlier(at(1), None)], False),
+                ("two pushes in a row", [earlier(at(1), None, None)], False),
+                ("a force push took it away", [earlier(None, forced=[OTHER])], False, {OTHER: [lost(at(1))]}),
+                ("a push with no status, and a force push took both away", [earlier(None, forced=[OTHER])], False, {OTHER: [lost(at(1), None)]}),
+                ("the same, on an older page", [earlier(None, forced=[OTHER])], False, {OTHER: [lost(None, before="MQ=="), lost(at(1))]}),
+                ("two force pushes", [earlier(None, forced=[OTHER, BASE])], False, {OTHER: [lost(at(1))], BASE: [lost(None)]}),
+                ("it closed, and a force push took that away", [earlier(None, forced=[OTHER])], True, {OTHER: [lost(at(1), at(2, "SUCCESS"))]}),
+                ("a head that is on main by now", [earlier(None, forced=[OTHER])], True, {OTHER: [lost()]}),
+                ("on an older page", [earlier(None, before="MQ=="), earlier(at(1))], False),
+                ("everything was there", [earlier(at(1), at(2, "SUCCESS"), None)], True),
+                ("it closed on the older one later", [earlier(at(3, "SUCCESS"), at(2), None)], True),
+                ("open again since", [earlier(at(1, "SUCCESS"), at(2), None)], False),
+                ("both in one second", [earlier(at(1), at(1, "SUCCESS"), None)], False),
+                ("a failure is no `it is there`", [earlier(at(1, "FAILURE"), None)], False),
+                ("another pull request's, on a commit they share", [earlier(at(1, n=17), at(2, n=77), at(3, repo="x/r"), None)], True)):
+            with self.subTest(name):
+                def world():
+                    w = ok_world()
+                    w[EARLIER] = [{"out": x} for x in pages]
+                    for head, those in (gone[0] if gone else {}).items():
+                        w["lost " + head] = [{"out": x} for x in those]
+                    return w
+                self.assertEqual(self.arms("What changes.", world=world), want)
+        # a status on the head itself is newer than any before it
+        def left():
+            w = ok_world()
+            w[EARLIER] = {"out": earlier(at(1), None)}
+            return w
+        self.assertTrue(self.arms("What changes.", answer("", [found(50, True)]).after, left))
+        # what cannot be read whole is never "nothing was open"
+        more = earlier(None)
+        more["data"]["repository"]["pullRequest"]["forced"]["pageInfo"]["hasPreviousPage"] = True
+        for bad in ({}, {"data": {"repository": {"pullRequest": None}}}, earlier(), more, earlier(None, before="x y"), earlier(None, before="MQ=="), earlier({"state": "PENDING"}),
+                    earlier(dict(at(1), createdAt=None)), earlier(None, forced=[None]), earlier(None, forced=["main"])):
+            w = ok_world(); w[EARLIER] = {"out": bad}
+            self.failed_closed(run_script(w))
+        w = ok_world(); w[EARLIER] = {"exit": 1}
+        self.failed_closed(run_script(w))
+        for bad in ({"out": {"data": {"repository": {"ref": {"compare": None}}}}}, {"out": lost(None, before="MQ==")}, {"exit": 1}):
+            w = ok_world(); w[EARLIER] = {"out": earlier(None, forced=[OTHER])}; w["lost " + OTHER] = bad
+            self.failed_closed(run_script(w))
+
+    def test_a_line_that_comes_while_the_job_reads(self):
+        for auto, want in ((None, []), (THEIR_AUTO, ["app " + DISABLE])):
+            w = ok_world()
+            w[PR_Q] = [{"out": pr()}, {"out": pr(body="Merge after: " + PR50, auto_merge=auto)}]
+            r = run_script(w)
+            self.assertEqual([r.exit, r.writes], [0, want], r.out)
+            self.assertIn("nothing is armed", r.summary)
+
+    def test_statuses_that_cannot_be_read_fail_closed(self):
+        for out in ({}, [], {"total_count": 101, "statuses": []}, {"total_count": 1, "statuses": [{"context": "linear-refs"}]}, "x"):
+            w = ok_world(); w[STATUS_Q] = {"out": out}
+            self.failed_closed(run_script(w))
+        w = ok_world(); w[STATUS_Q] = {"exit": 1}
+        self.failed_closed(run_script(w))
+        self.failed_closed(run_script(with_pr(ok_world(), body=3)))
+
+    def test_after_a_failure_what_may_wait_is_switched_off_whoever_switched_it_on(self):
+        run_it = FailSafe.failsafe
+        for body in ("x\nMerge after: " + PR50, "**merge** _after_: x"):
+            self.assertEqual(run_it(self, pr(auto_merge=THEIR_AUTO, body=body)).writes, ["app " + DISABLE])
+        for body in (None, "A merge.\nThe day after."):
+            self.assertEqual(run_it(self, pr(auto_merge=THEIR_AUTO, body=body)).writes, [])
+
+
+class TheRunThatWritesTheOpenChecks(Base):
+    def test_it_asks_with_its_question_alone(self):
+        r = answer()
+        self.assertEqual(r.curl[-3:], ["--data", '{"ask": "%s"}' % ASK, "https://answers.test/ci/merge-after"])
+        self.assertEqual(r.curl[0], "-q")
+        self.assertFalse([a for a in r.curl if a == "--location" or re.match(r"-[A-Za-z]*L", a)])
+
+    def test_a_line_taken_off_is_closed_with_its_reason_and_one_that_left_the_text_stays_open(self):
+        off = answer("", [found(50, off=True, says="taken off: both halves are safe alone")])
+        self.assertEqual(off.after["waits until: r#50 has merged"], ("success", "taken off: both halves are safe alone"))
+        self.assertEqual(off.after["linear-refs"][0], "success")
+        left = answer("", [found(50, says="its line left the text \u2013 " + "and nobody said why " * 20)]).after
+        state, says = left["waits until: r#50 has merged"]
+        self.assertTrue(state == "pending" and len(says) <= 140 and says.endswith("...") and says.isascii(), says)
+        self.assertEqual(left["linear-refs"][0], "pending")
+
+    def test_what_is_no_answer_for_this_head_writes_nothing_and_wakes_nobody(self):
+        good = {"pr": 7, "head": HEAD, "found": [found(50, True)]}
+        one = [found(50, True)]
+        for name, args in (
+                ("not our question", dict(code="404")), ("a redirect", dict(code="302")), ("an error page", dict(reply="<html>")), ("a list", dict(reply="[]")),
+                ("another pull request", dict(reply=json.dumps(dict(good, pr=8)))), ("another head", dict(reply=json.dumps(dict(good, head=OTHER)))),
+                ("no lines", dict(reply=json.dumps({"pr": 7, "head": HEAD}))), ("too many lines", dict(lines=[found(i) for i in range(1, 92)])),
+                ("a name twice", dict(lines=[found(50), found(50, True)])), ("a word for yes", dict(lines=[found(50, "yes")])),
+                ("the check of all", dict(lines=[found(50, True, check="linear-refs")])), ("another check", dict(lines=[found(50, True, check="all-tests")])),
+                ("two lines", dict(lines=[found(50, True, check="waits until: x\n::error::y")])), ("no text", dict(lines=[found(50, says=None)])),
+                ("no pull request", dict(lines=one, refuse="pulls/7")), ("no statuses", dict(lines=one, refuse="/status?")),
+                ("no head", dict(lines=one, pull={"head": None})), ("a bad question", dict(ASK=ASK + '"')), ("a bad number", dict(PR_NUMBER="7; id")),
+                ("a bad address", dict(ANSWERS="https://answers.test/x?y=")), ("no address", dict(ANSWERS=""))):
+            with self.subTest(name):
+                r = answer("Merge after: " + PR50, **args)
+                self.assertEqual([r.exit, r.posts, WOKEN in r.calls], [1, [], False], r.out)
+                self.assertIn("FAILED: ", r.summary)
+                for l in r.out.splitlines():
+                    self.assertTrue(not l.startswith("::") or l.startswith("::error title=merge-after::"), l)
+
+    def test_closed_or_moved_gets_nothing_and_a_write_that_fails_is_red(self):
+        for pull in ({"state": "closed"}, {"head": {"sha": OTHER}}):
+            r = answer("", [found(50, True)], pull=pull)
+            self.assertEqual([r.exit, r.posts, WOKEN in r.calls], [0, [], False], r.out)
+        r = answer("", [found(50, True)], refuse="--method POST")
+        self.assertEqual([r.exit, WOKEN in r.calls], [1, False])
+        self.assertEqual(answer(refuse="workflow run").exit, 1)
+
+    def test_its_shape(self):
+        text = code(AFTER)
+        on = text[text.index("\non:\n"):text.index("\npermissions: {}\n")]
+        self.assertEqual(re.findall(r"(?m)^  ([a-z_]+):$", on), ["workflow_dispatch"])
+        self.assertEqual(re.findall(r"(?m)^      ([a-z]+):$", on), ["pr", "head", "ask"])
+        self.assertIn("\n    if: github.ref == 'refs/heads/main' && vars.MERGE_AFTER_URL != ''\n", text)
+        self.assertEqual(re.findall(r"(?m)^      ([a-z-]+): (read|write)$", text), [("actions", "write"), ("pull-requests", "read"), ("statuses", "write")])
+        self.assertIn("\n    runs-on: ubuntu-24.04\n", text)
+        self.assertIn("cancel-in-progress: false", text)
+        self.assertNotIn("${{", ANSWER)
+        for word in ("secrets", "environment:", " uses:", "schedule", "pull_request", "id-token", "checkout", '"merge"', "disable-auto"):
+            self.assertNotIn(word, text)
+
+    def test_both_files_read_the_same_lines_and_make_the_same_mark(self):
+        a, b = (re.search(r"def waits_of[\s\S]*?hexdigest\(\)\[:12\]\n", x).group(0) for x in (ANSWER, SCRIPT))
+        self.assertIn("def mark(lines):", a)
+        self.assertEqual(a, b)
+
+
 class Retarget(Base):
     def test_the_retarget_event_switches_off_and_reads_nothing_else(self):
         r = run_script(with_pr(ok_world(), auto_merge=THEIR_AUTO), BASE_CHANGED="true")
@@ -1093,6 +1407,10 @@ def pr_event(action, draft=False, base="main", fork=False, **extra):
     return ("pull_request_target", e)
 
 
+def dispatch(ref="refs/heads/main"):
+    return ("workflow_dispatch", {"inputs": {"pr": "7", "head": HEAD}, "ref": ref})
+
+
 def wr_event(path=".github/workflows/tests.yml", event="pull_request", conclusion="success", prs=True, fork=False):
     return ("workflow_run", {"action": "completed", "workflow_run": {
         "event": event, "path": path, "conclusion": conclusion, "head_repository": {"full_name": "x/fork" if fork else REPO},
@@ -1109,7 +1427,7 @@ def job_runs(ev, client_id="123"):
     name, payload = ev
     if name == "pull_request_target" and payload["action"] not in on_types():
         return False
-    return gh_expr(JOB_IF, {"vars": {"MERGE_APP_CLIENT_ID": client_id}, "github": {"event_name": name, "repository": REPO, "event": payload}})
+    return gh_expr(JOB_IF, {"vars": {"MERGE_APP_CLIENT_ID": client_id}, "github": {"event_name": name, "repository": REPO, "ref": payload.get("ref"), "event": payload}})
 
 
 class WhichEventsRunTheJob(unittest.TestCase):
@@ -1154,6 +1472,24 @@ class WhichEventsRunTheJob(unittest.TestCase):
             with self.subTest(ev):
                 self.assertFalse(job_runs(ev))
 
+    def test_an_edit_that_may_bring_a_line_to_wait_for_runs_it(self):
+        def edited(body, **extra):
+            name, e = pr_event("edited", changes={"body": {"from": "old"}}, **extra)
+            e["pull_request"]["body"] = body
+            return (name, e)
+        for line in COUNTS + ["Merge after: " + PR50]:
+            self.assertTrue(job_runs(edited("What changes.\n" + line)), line)
+        for body in ("What changes.", "It is after the release.", "A merge.", "", None):
+            self.assertFalse(job_runs(edited(body)), body)
+        self.assertFalse(job_runs(edited("Merge after: " + PR50, draft=True)))
+        self.assertFalse(job_runs(edited("Merge after: " + PR50, fork=True)))
+
+    def test_a_dispatch_runs_it_on_main_alone(self):
+        self.assertTrue(job_runs(dispatch()))
+        for ref in ("refs/heads/feature", "refs/tags/main", "refs/heads/main/x", ""):
+            self.assertFalse(job_runs(dispatch(ref)), ref)
+        self.assertFalse(job_runs(dispatch(), client_id=""))
+
     def test_unset_client_id_runs_nothing(self):
         for ev in (pr_event("synchronize"), wr_event()):
             self.assertFalse(job_runs(ev, client_id=""))
@@ -1186,7 +1522,9 @@ class Shape(unittest.TestCase):
         self.assertIn("pull_request_target:", on)
         self.assertIn("workflow_run:", on)
         self.assertIn("workflows: [Tests, merge-by-policy-wake]", on)
-        self.assertNotRegex(on, r"\n  pull_request:|\n  pull_request_review:|\n  check_run:|\n  push:|\n  workflow_dispatch:")
+        self.assertNotRegex(on, r"\n  pull_request:|\n  pull_request_review:|\n  check_run:|\n  push:|\n  schedule:")
+        # a dispatch says which pull request, and the job's `if` takes it on main alone
+        self.assertEqual(re.findall(r"(?m)^      ([a-z]+):$", on[on.index("\n  workflow_dispatch:"):]), ["pr", "head"])
 
     def test_the_on_switch_and_the_workflow_run_arm(self):
         cond = RAW[RAW.index("    if: >-"):RAW.index("    concurrency:")]
@@ -1202,7 +1540,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(re.findall(r"permission-([a-z-]+): (\w+)", RAW), [("contents", "write"), ("pull-requests", "write")])
 
     def test_no_checkout_one_pinned_action_no_expression_in_run_one_secret_once(self):
-        self.assertEqual(re.findall(r"uses: (\S+)", RAW), ["actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510"])
+        self.assertEqual(re.findall(r"(?m)^\s*(?:- )?uses: (\S+)", RAW), ["actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510"])
         self.assertEqual(re.findall(r"secrets\.[A-Z_]+", RAW), ["secrets.MERGE_APP_PRIVATE_KEY"])
         self.assertIn("environment: merge-by-policy", RAW)
         for text in (SCRIPT, FAILSAFE):

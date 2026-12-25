@@ -1,0 +1,176 @@
+name: merge-after
+run-name: "merge-after #${{ inputs.pr }} at ${{ inputs.head }}"
+
+# Writes what one pull request still waits for, as open checks on it. A pull request says in a line `Merge after: <what>` of its description what
+# is missing (README.md, "The branch ruleset"). A service of the team that runs this repository reads the line and looks for the thing. When there is
+# something to write it starts this workflow, which asks the service how the lines stand and writes one commit status for each of them, in plain words,
+# and one for all of them, `linear-refs`, which merge-by-policy.yml reads: that one is pending until every line is there. Then it starts the merge job,
+# which switches auto-merge off for a line that has just come and arms the pull request when the last one closes.
+#
+# THE INPUTS ARE THE PULL REQUEST, ITS HEAD AND A QUESTION, never an answer. The service gives every run it starts a random number and answers that
+# number alone: what somebody types into a run closes nothing, and a run that is started again asks again. No key and no timer: the token is the run's own.
+#
+# THE ON-SWITCH is the repository variable MERGE_AFTER_URL, the address of that service (`https://<host>`). Unset, every run is skipped, and a pull
+# request with such a line waits until the line is taken out or a person merges it.
+#
+# A LINE OF THE DESCRIPTION THAT THE ANSWER DOES NOT NAME keeps the check open: one that nobody can read, or one that came after the answer, for which
+# the next run is started. The words in brackets at the end of the closed `linear-refs` are a mark of the lines it speaks of, and the merge job takes it
+# only for the lines the description has at that moment (`mark` and `waits_of`, the same two functions in both files; the tests hold them equal).
+#
+# It checks out nothing. Of the pull request it reads the head, the state and the description, as data. Never write an expression inside `run:`.
+# Tests: .github/merge-by-policy/test_merge_by_policy.py runs the script against a stand-in gh and a stand-in curl.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: the pull request's number
+        required: true
+        type: string
+      head:
+        description: its head commit, in full
+        required: true
+        type: string
+      ask:
+        description: the question this run was given
+        required: true
+        type: string
+
+permissions: {}
+
+# One run of a pull request at a time, never cancelled half-way: the one that waits asks when its turn comes, so it has the newest answer.
+concurrency:
+  group: merge-after-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  answer:
+    name: answer
+    if: github.ref == 'refs/heads/main' && vars.MERGE_AFTER_URL != ''
+    permissions:
+      actions: write
+      pull-requests: read
+      statuses: write
+    # GitHub's runner, as merge-by-policy.yml: the token may write statuses and start a workflow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Ask, write the open checks and start the merge job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head }}
+          ASK: ${{ inputs.ask }}
+          ANSWERS: ${{ vars.MERGE_AFTER_URL }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+
+          repo, pr, head = os.environ["GH_REPO"], os.environ["PR_NUMBER"], os.environ["HEAD_SHA"]
+          ask, answers = os.environ["ASK"], os.environ["ANSWERS"]
+          summary = os.environ["GITHUB_STEP_SUMMARY"]
+          ALL = "linear-refs"
+
+          def end(result, code=0):
+              # every value is a number or a fixed sentence of this script
+              with open(summary, "a") as f:
+                  f.write("### merge-after\n\n%s\n" % result)
+              print(("::error title=merge-after::" if code else "merge-after: ") + result)
+              sys.exit(code)
+
+          def waits_of(text):
+              # The lines of a description that say what the pull request still waits for, readable or not: `Merge after:` first on its line, and what looks like it
+              space = "[\t\v\f\r\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
+              looks = (r"(?i)(?:\[x\]|</?[a-z][^<>]*>|&#?[0-9]*[a-z][a-z0-9]*;|[^a-z])*merges?(?:[ _*-]|&nbsp;)*after(?:(?:</?[a-z][^<>]*>|[^a-z0-9,.;()])*(?:[:=|>\uff1a\u2013\u2014\u2192]|$)| +-"
+                       r"|[^a-z].*(?:https?:|github\.com/|#[0-9])|[^a-z0-9]*[0-9]|[^a-z]+(?:the +)?(?:pr|pull +request)s?[^a-z0-9]*[0-9])"
+                       r"|(?:.*[^a-z0-9])?merges?(?: +[a-z]+){0,2} +after(?: +[a-z]+){0,2}[^a-z0-9]*(?:https?://github\.com/|github\.com/|#[0-9]|(?:pr|pull request)s?[^a-z0-9]*[0-9]|[a-z]{2,5}-[0-9])|[^a-z]*merged +after *:")
+              unseen = "[\xad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]"
+              lines = [re.sub(space, " ", l).strip(" ") for l in text.split("\n")]
+              def means_it(l):
+                  # what nobody sees in a line changes nothing, and in a table each cell is read
+                  t = re.sub(unseen, "", l).strip(" ")
+                  return any(re.match(looks, c) for c in (t.split("|") if t.startswith("|") else [t]))
+              return sorted({l for l in lines if means_it(l)})
+
+          def mark(lines):
+              return "[%s]" % hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12]
+
+          def gh(failed, *args, **kw):
+              # args are words of this script, the repository, the number and shas, all matched below; what the answer and the pull request say goes in as JSON on
+              # stdin alone. gh's error text cannot start a workflow command.
+              p = subprocess.run(["gh", *args], capture_output=True, text=True, **kw)
+              for line in p.stderr.splitlines():
+                  print("gh: " + line.replace("::", ": :"))
+              if p.returncode != 0:
+                  end("FAILED: " + failed, 1)
+              return p.stdout
+
+          def short(text):
+              # as a status shows it: printable ASCII, one line, at most the 140 characters GitHub takes
+              t = re.sub(r"[^ -~]+", " ", text).strip(" ")
+              return t if len(t) <= 140 else t[:137].rstrip(" ") + "..."
+
+          if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+", repo) or repo.split("/")[1] in (".", ".."):
+              end("FAILED: the repository name is not owner/name", 1)
+          if not re.fullmatch(r"[1-9][0-9]{0,8}", pr) or not re.fullmatch(r"[0-9a-f]{40}", head) or not re.fullmatch(r"[0-9a-f]{32}", ask):
+              end("FAILED: the number, the head or the question is not one", 1)
+          if not re.fullmatch(r"https?://[A-Za-z0-9.:-]+", answers):
+              end("FAILED: the address to ask at is not one", 1)
+
+          # 1. How the lines stand. No redirect is followed, and an answer that is not one for this pull request and head writes nothing.
+          p = subprocess.run(["curl", "-q", "--silent", "--show-error", "--max-time", "30", "--max-filesize", "262144", "--write-out", "\n%{http_code}",
+                              "--header", "Content-Type: application/json", "--data", json.dumps({"ask": ask}), answers + "/ci/merge-after"], capture_output=True, text=True)
+          raw, _, code = p.stdout.rpartition("\n")
+          if p.returncode != 0 or code != "200":
+              end("FAILED: this run's question was not answered (HTTP %s), so nothing was written" % (code if re.fullmatch(r"[0-9]{3}", code) else "?"), 1)
+          try:
+              said = json.loads(raw)
+              found = [(f["line"], f["check"], f["there"] or f["off"], f["says"]) for f in said["found"]]
+              if said["pr"] != int(pr) or said["head"] != head or len(found) > 90 or len({c for _, c, _, _ in found}) != len(found):
+                  raise TypeError
+              for line, check, done, says in found:
+                  if not isinstance(line, str) or type(done) is not bool or not isinstance(says, str) or not re.fullmatch(r"waits until: [ -~]{1,240}", check):
+                      raise TypeError
+          except (ValueError, KeyError, TypeError):
+              end("FAILED: the answer is not one for this pull request and head, so nothing was written", 1)
+
+          # 2. The pull request and its head as they are now
+          try:
+              live = json.loads(gh("the pull request could not be read", "api", "repos/%s/pulls/%s" % (repo, pr)))
+              is_open, now, text, url = live["state"] == "open", live["head"]["sha"], live["body"] or "", live["html_url"]
+              s = json.loads(gh("the head's statuses could not be read", "api", "repos/%s/commits/%s/status?per_page=100" % (repo, head)))
+              if s["total_count"] != len(s["statuses"]) or not isinstance(text, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+/%s/pull/%s" % (re.escape(repo), pr), url):
+                  raise TypeError
+              have = {x["context"]: (x["state"], x["description"], x.get("target_url")) for x in s["statuses"]}
+          except (ValueError, KeyError, TypeError):
+              end("FAILED: the pull request or its head's statuses could not be read whole, so nothing was written", 1)
+          if not is_open or now != head:
+              end("nothing written: the pull request is closed, or its head has moved on")
+
+          # 3. What the head should say, and what of it is new. Each status has the pull request's address: a commit can be in two of them, and what one waits
+          # for is nothing to the other.
+          lines, known = waits_of(text), {line.casefold() for line, _, _, _ in found}
+          values = [re.fullmatch(r"(?i)merge +after:(.*)", l) for l in lines]
+          unread = [v for v in values if v is None or v.group(1).strip(" ").casefold() not in known]
+          want = {check: ("success", short(says) or "it is there") if done else ("pending", short(says) or "not there yet; this closes by itself") for _, check, done, says in found}
+          missing = sorted(check[len("waits until: "):] for check, (state, _) in want.items() if state == "pending")
+          if unread:
+              overall = ("pending", "a `Merge after:` line is new or cannot be read: write it alone on its line, as `Merge after: <address of the pull request>`, or take it out")
+          elif missing:
+              overall = ("pending", short("waits until " + missing[0] if len(missing) == 1 else "waits for %d things: %s" % (len(missing), "; ".join(missing))))
+          else:
+              overall = ("success", "everything this change waited for is there " + mark(lines))
+          if want or lines or ALL in have:
+              order = [(ALL, overall)] + sorted(want.items())
+              if overall[0] == "success":
+                  order = order[1:] + order[:1]
+              for context, (state, description) in order:
+                  if have.get(context) != (state, description, url):
+                      gh("a status could not be written, so the open checks may be half new; another run is started", "api", "--method", "POST", "repos/%s/statuses/%s" % (repo, head), "--input", "-",
+                         input=json.dumps({"context": context, "state": state, "description": description, "target_url": url}))
+
+          # 4. The merge job reads everything again
+          gh("the merge job could not be started", "workflow", "run", "merge-by-policy.yml", "--ref", "main", "-f", "pr=" + pr, "-f", "head=" + head)
+          end("the open checks of #%s say how its lines stand (%d still open), and the merge job was started" % (pr, len(missing) + len(unread)))
+          PY

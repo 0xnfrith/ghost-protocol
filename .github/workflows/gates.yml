@@ -149,7 +149,7 @@ jobs:
           bash "$check" check
 
   # The merge-by-policy job's tests (.github/merge-by-policy/test_merge_by_policy.py): its script against a
-  # stand-in gh, and the shape of merge-by-policy.yml and merge-by-policy-wake.yml. Standard-library Python
+  # stand-in gh, merge-after.yml's too, and the shape of both and of merge-by-policy-wake.yml. Standard-library Python
   # and jq only; no key, no network.
   merge-by-policy-tests:
     runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
