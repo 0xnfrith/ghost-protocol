@@ -152,6 +152,129 @@ describe("buzzLinkGuard", () => {
   });
 });
 
+describe("buzzLinkGuard on a link that installs a plugin", () => {
+  const S = "buzz:" + "//";
+  const FILE = "https://plugins.example.com/hello/plugin.js";
+  const enc = encodeURIComponent;
+  // The link with each part as given; null leaves a part out.
+  const install = (over = {}, more = "") => {
+    const parts = { id: "com.example.hello-world", url: FILE, sha256: HEX, ...over };
+    return `${S}plugin-install?` + Object.entries(parts).filter(([, v]) => v !== null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&") + more;
+  };
+  const ok = install();
+  const message = `${S}message?channel=c&id=${HEX}`;
+
+  test("a complete link passes, wherever it stands in the message", () => {
+    const fine = [
+      ok, `Install it here: ${ok}`, `Install it here: ${ok}.`, `(${ok})`, `(see ${ok}).`, `<${ok}>`, `**${ok}**`, `**Install it: ${ok}**`, `_${ok}_`, `${ok}\n\nThen say yes.`, `${ok}。`, `${ok} and ${ok}`, `${message} ${ok} ${message}`,
+      ok.replace("plugin-install?", "plugin-install/?"), install({ sha256: HEX.toUpperCase() }), `${S}plugin-install?sha256=${HEX}&url=${enc(FILE)}&id=a`, `(${S}plugin-install?sha256=${HEX}&id=a&url=${enc(FILE)}).`,
+      install({ url: "https://example.com:8443/a(1)/b.js" }), `${S}plugin-install?sha256=${HEX}&id=a&url=${enc(`https://example.com/${S}plugin-install/b.js`)}`, `(${S}plugin-install?sha256=${HEX}&id=a&url=${enc("https://example.com/b(1)")})`,
+    ];
+    expect(wrong(fine, buzzLinkGuard, true)).toEqual([]);
+  });
+
+  test("a bare link has its address percent-encoded, and between angle brackets any way of writing it passes", () => {
+    const at = (url, id = "a") => [`${S}plugin-install?id=${id}&url=${url}&sha256=${HEX}`, `${S}plugin-install?sha256=${HEX}&id=${id}&url=${url}`];
+    const E = "https%3A%2F%2Fexample.com%2F";
+    const cut = [FILE, "https%3A//example.com/a.js", "https:%2F%2Fexample.com%2Fa", `${E}a@${"b.com"}`, `${E}*a*b`, `${E}~a~b`, `${E}a-_b_-c`, `${E}_a_.js`, `${E}a-www.b.js`, `${E}a:b:c`, `${E}a||b||c`].flatMap((url) => at(url));
+    cut.push(...at(`${E}a`, "www.example"), ...at(`${E}a`, "a-www.example"));
+    for (const link of cut) {
+      for (const t of [link, `Install it: ${link} now`, `**${link}**`, `(${link})`, `\\<${link}>`, `<${link} >`]) expect(reason(buzzLinkGuard(t))).toContain("is written in a way that Buzz won't open");
+      expect(buzzLinkGuard(`Install it: <${link}>.`).ok).toBe(true);
+    }
+    expect(wrong([`${E}a%40b.com`, `${E}my_plugin__v2.js`, `${E}a(1)!'b'.js`, "https%3a%2f%2fwww.example.com%2fa"].flatMap((url) => at(url)), buzzLinkGuard, true)).toEqual([]);
+  });
+
+  test("the id is one that Buzz's plugin manager takes", () => {
+    const ids = ["a", "a1", "hello", "com.example.hello", "a-b.c-d", "a" + "b".repeat(79)];
+    expect(wrong(ids.map((id) => install({ id })), buzzLinkGuard, true)).toEqual([]);
+    for (const id of ["", "1a", ".a", "-a", "a.", "a-", "a..b", "a.-b", "A", "aB", "a_b", "a b", "a/b", "é", "a" + "b".repeat(80), HEX]) expect(reason(buzzLinkGuard(install({ id })))).toContain("has an id that no plugin can have");
+  });
+
+  test("the address is https, plain, at most 2,048 characters, with no login, ? or #, and names a file on a host", () => {
+    const base = "https://example.com/";
+    const longest = base + "%".repeat(2048 - base.length);
+    expect(wrong([install({ url: longest }), install({ url: `${base}a/` }), install({ url: "HTTPS://EXAMPLE.COM/a" }), install({ url: `${base}a@b` })], buzzLinkGuard, true)).toEqual([]);
+    const cases = {
+      "is longer than 2,048 characters": [`${longest}a`],
+      "has a character that is not plain": ["", `${base}a b`, `${base}é`, `${base}a\nb`, `${base}a\u200bb`, `${base}a\u007f`, "https:\\\\example.com\\a"],
+      "is not an https address": ["http://example.com/a", "file:///a", "ftp://example.com/a", "example.com/a", "https:/example.com/a", "javascript:alert(1)", "https:example.com/a"],
+      "can't be read": ["https://exa%zzmple.com/a", "https://example.com:99999/a", "https://"],
+      "has a ? or a # in it": [`${base}a?`, `${base}a?token=x`, `${base}a#`, `${base}a#b`, "https://example.com?a"],
+      "has a login in it": ["https://me@example.com/a", "https://me:pass@example.com/a", "https://@example.com/a", "https://:@example.com/a"],
+      "names no file on a host": ["https://example.com", base, "https://example.com//", "https://example.com/a/..", "https://-x.example.com/a", "https:///example.com/a"],
+    };
+    for (const [what, urls] of Object.entries(cases)) for (const url of urls) expect(reason(buzzLinkGuard(install({ url })))).toContain(`has a url that ${what}`);
+  });
+
+  test("the sha256 is 64 hex digits", () => {
+    for (const sha256 of ["", HEX.slice(1), `${HEX}0`, `g${HEX.slice(1)}`, `${HEX} `, "abc"]) expect(reason(buzzLinkGuard(install({ sha256 })))).toContain("has a sha256 that is cut short or mistyped");
+  });
+
+  test("a part that is missing, doubled or not one of the three is refused, and named", () => {
+    for (const key of ["id", "url", "sha256"]) {
+      expect(reason(buzzLinkGuard(install({ [key]: null })))).toContain(`has no ${key}.`);
+      const twice = `&${key}=${encodeURIComponent({ id: "com.example.hello-world", url: FILE, sha256: HEX }[key])}`;
+      expect(reason(buzzLinkGuard(ok + twice))).toContain(`has more than one ${key}.`);
+      // The same name written another way is the same part.
+      expect(reason(buzzLinkGuard(ok + twice.replace(/&(.)/, (_, c) => `&%${c.charCodeAt(0).toString(16)}`)))).toContain(`has more than one ${key}.`);
+    }
+    expect(reason(buzzLinkGuard(`${S}plugin-install?x=1`))).toContain("has no id.");
+    for (const t of [`${S}plugin-install`, `${S}plugin-install/`, `Say ${S}plugin-install, then stop.`, `What is ${S}plugin-install?`]) expect(reason(buzzLinkGuard(t))).toContain("names no plugin");
+    for (const link of [`${ok}&enable=true`, `${ok}&`.concat("a"), `${ok}#x`, `${ok}&path=a`, `${ok}&ref=main`, `${ok}&commit=${"ab".repeat(20)}`, ok.replace("plugin-install?", "plugin-install/x?"), ok.replace("plugin-install?", "plugin-install/x/../?"), ...[":1?", ":?", ":/?"].map((x) => ok.replace("plugin-install?", `plugin-install${x}`)), ok.replace("plugin-install", "@plugin-install"), ok.replace("plugin-install", ":@plugin-install"), ...[":?", ":/?", ":#", "?a#"].map((x) => `${S}plugin-install${x}repository=example%2Fplugin`), `${S}@plugin-install?repository=example%2Fplugin`]) {
+      expect(reason(buzzLinkGuard(link))).toContain("has something in it beside its id, url and sha256");
+    }
+  });
+
+  test("the form that names a Git repository is refused, also beside the three parts", () => {
+    for (const link of [`${S}plugin-install?repository=example%2Fplugin`, `${S}plugin-install?repository=example%2Fplugin&ref=main&commit=${"ab".repeat(20)}`, `${ok}&repository=example%2Fplugin`]) {
+      expect(reason(buzzLinkGuard(link))).toContain("names a Git repository");
+    }
+  });
+
+  test("text that runs on into the link is part of it, as Buzz reads it", () => {
+    const last = `${S}plugin-install?sha256=${HEX}&id=a&url=${enc(FILE)}`;
+    expect(wrong([`${ok}abc`, `${last})?token=x`, `${ok}'`, `${ok}/`, `${ok}_`, `*x*\n${ok}*`, `<${ok}.>`], buzzLinkGuard, false)).toEqual([]);
+  });
+
+  test("a broken link beside a good one is refused, whichever comes first", () => {
+    const cut = message.slice(0, -1);
+    expect(wrong([`${ok} ${cut}`, `${cut} ${ok}`, `(${ok}) (${cut})`, `${ok} ${install({ sha256: "abc" })}`, `${ok}\n${S}plugin-install?id=a`, `[here](${ok})`, `[here](<${ok}>)`, `see [1]\n\n[1]: ${ok}`], buzzLinkGuard, false)).toEqual([]);
+  });
+
+  test("a good link hides no broken one, whatever stands between them", () => {
+    const broken = [message.slice(0, -1), `${S}plugin-install?repository=example%2Fplugin`, install({ sha256: "abc" }), `${S}plugin-install?id=a`];
+    for (const mark of [" ", "\n", ")", "(", "]", ">", "<", "><", '"', "'", "`", "|", ",", ".", ";", "&", "*", "、", "，", "。", "”", "“", "…", "）", "\u200b", ""]) {
+      for (const bad of broken) expect(wrong([`${ok}${mark}${bad}`, `${ok}${mark}${ok}${mark}${bad}`, `${bad}${mark}${ok}`], buzzLinkGuard, false)).toEqual([]);
+      for (const bad of broken.slice(1)) expect(buzzLinkGuard(`${message}${mark}${bad}`).ok).toBe(false);
+    }
+  });
+
+  test("a link in code passes, and a look-alike is judged as any other link", () => {
+    expect(wrong([`Like \`${S}plugin-install?id=<id>\`.`, FENCE + `\n${S}plugin-install?id=x\n` + FENCE, `${S}plugin-installer?x=1`, `${S}plugin-install.example?x=1`, `${S}plugin-installs?id=${HEX}`, `${S}plugin-installé?x=1`, `${S}plugin-install+x?x=1`, `${S}plugin?x=1`], buzzLinkGuard, true)).toEqual([]);
+    for (const host of ["plugin-installer", "plugin-install.example", "plugin-install-x", "plugin-install_x", "plugin-install+x", "plugin-installé", "plugin-install@example.com", "Plugin-install", "plugin"]) expect(reason(buzzLinkGuard(ok.replace("plugin-install", host)))).toContain("has an id that is cut short or mistyped");
+  });
+
+  test("a message of 100,000 characters has its verdict within a second", () => {
+    const n = 100_000;
+    const many = (s) => s.repeat(Math.ceil(n / s.length));
+    const long = [
+      ...["(", ")", "]", "}", "()", ")(", ".", "*", "&", "&a=1", "%", "%41", "/", "#", "?", "a", "é", "，", "\\"].map((s) => ok + many(s)),
+      ...[`${ok} `, `(${ok})`, `${S}plugin-install`, `${S}plugin-install)`, `${S}plugin-install?id=a `, `${ok}${")".repeat(4000)} `, `${ok}"`, `${ok}、`, `${ok}、${message}、`, `${S}plugin-install.`, `${S}plugin-installer`, S].map(many),
+      install({ url: "https://example.com/" + many("a") }), install({ id: many("a.") }), many(" ") + ok, many(`${message} `) + ok,
+    ];
+    for (const t of long) {
+      const from = performance.now();
+      buzzLinkGuard(t);
+      const took = performance.now() - from;
+      assert.ok(took < 1000, `${Math.round(took)} ms for ${JSON.stringify(t.slice(-40))}`);
+    }
+    expect(reason(buzzLinkGuard(ok + many(")")))).toContain("is longer than any complete one");
+    expect(buzzLinkGuard(ok + ")".repeat(5000)).ok).toBe(true);
+    expect(buzzLinkGuard(many(`${ok} `) + message.slice(0, -1)).ok).toBe(false);
+  });
+});
+
 describe("bareIdGuard", () => {
   const check = (t) => bareIdGuard(t, { prefixes: ["ABC", "OPS"] });
   test("with no prefixes set, everything passes", () => {
@@ -331,6 +454,7 @@ describe("keyPlaceGuard", () => {
 test("every refusal is two short sentences: what is wrong, and what to do", () => {
   const all = [
     secretGuard("sk-" + "ant-" + BODY), environmentGuard("env"), environmentGuard("printenv API_KEY"), buzzLinkGuard("[x]" + "(buzz:" + "//a)"),
+    ...["", "?repository=a", "?id=a", `?id=A&url=a&sha256=${HEX}`, `?id=a&url=a&sha256=${HEX}`, "?id=a&url=https://example.com/a&sha256=a", "#a", "a".repeat(9000)].map((x) => buzzLinkGuard("buzz:" + "//plugin-install/" .slice(0, x.startsWith("a") ? undefined : -1) + x)),
     bareIdGuard("ABC-1", { prefixes: ["ABC"] }), onBehalfGuard({ text: "hi", toSomeoneElse: true }), approvalAskGuard("Approval needed: x\ny"),
     writtenCodeGuard("console.log(process.env)", "a.js"), putOffGuard("Let's call it a day."), keyPlaceGuard("The owner's private key is kept in the safe."),
   ];

@@ -5,7 +5,7 @@
 #   secrets        a message that holds a secret (a key, a token, a private key, a password-manager reference) or a card number
 #   environment    a shell command that prints the environment, or the value of a setting that looks like a secret;
 #                  and code, in a file being written, that prints the whole environment
-#   buzz-links     a Buzz link wrapped in markdown, or whose id is cut short
+#   buzz-links     a Buzz link wrapped in markdown, or whose id is cut short, or a plugin install link that is not complete
 #   bare-ids       an id of the owner's own systems (their prefixes: gp owner add ids <prefix>) with no plain name beside it
 #   on-behalf      a message to someone other than the owner that does not start with the agent's marker
 #   approval-ask   an ask for the owner's approval ("Approval needed: ...") that is out of its short, fixed shape

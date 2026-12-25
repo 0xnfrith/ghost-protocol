@@ -74,6 +74,14 @@ test("every text field is read: send, reply_in_subthread, edit and the file a pa
   allowed("Read", { file_path: "/etc/hostname" });
 });
 
+test("a complete plugin install link passes every guard, and a broken one is refused with the part that is wrong", () => {
+  const link = "buzz" + "://plugin-install?id=com.example.hello&url=https%3A%2F%2Fplugins.example.com%2Fhello.js&sha256=" + "ab".repeat(32);
+  allowed(SEND, say(`Here is the plugin: ${link}`));
+  allowed("mcp__plugin_ghost-protocol_buzz__edit", { id: "e", text: link });
+  assert.match(denied(SEND, say(link.slice(0, -1)), "buzz-links"), /has a sha256 that is cut short/);
+  assert.match(denied("mcp__plugin_ghost-protocol_buzz__reply_in_subthread", { parent: "e1", text: link.replace("https", "http") }, "buzz-links"), /is not an https address/);
+});
+
 test("buzz-links and approval-ask hold every message alike", () => {
   denied(SEND, say("see [the thread](" + "buzz" + "://message?channel=c&id=" + "ab".repeat(32) + ")"), "buzz-links");
   denied(SEND, say("Approval needed: buy a disk\nPlease say yes."), "approval-ask");
