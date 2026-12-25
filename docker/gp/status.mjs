@@ -55,10 +55,10 @@ import { finish, updateState, FAILED_SHOWN_MS } from "./update.mjs";
 import { updateField } from "./releases.mjs";
 import { backupLines, backupStatus } from "./backupstate.mjs";
 
-/** A failed update or way back in the last FAILED_SHOWN_MS: gp status says so, as state error. */
+/** A failed update or way back in the last FAILED_SHOWN_MS: gp status says so, as state error. Not one that the agent took by itself: nobody waits for that, and the agent works. */
 function failedSwap(now) {
   const h = readJson(L.handoff, null);
-  return h && h.result === "failed" && now - Date.parse(h.at) < FAILED_SHOWN_MS ? h : null;
+  return h && h.result === "failed" && !h.auto && now - Date.parse(h.at) < FAILED_SHOWN_MS ? h : null;
 }
 
 const read = (p) => {
@@ -159,8 +159,8 @@ export function claudeActive(env = process.env) {
 async function relayProbe(cfg, now) {
   const cached = readJson(L.relayCheck, null);
   const tagText = read(L.tag);
-  // Kept for a minute for the same relay and the same tag: a new tag is tried at once.
-  if (cached && cached.url === cfg.relay_url && cached.tag === tagText && now - cached.at < 60000) return { relay: cached.relay, refusal: cached.refusal ?? null };
+  // Kept for a minute for the same version, relay and tag: a new tag is tried at once, and a new version has to reach the relay itself.
+  if (cached && cached.url === cfg.relay_url && cached.version === imageVersion() && cached.tag === tagText && now - cached.at < 60000) return { relay: cached.relay, refusal: cached.refusal ?? null };
   const { relaySocketUrl } = await import(adapter("src/config.mjs"));
   const { relayCheck } = await import("./relaycheck.mjs");
   let relay = "unreachable";
@@ -181,7 +181,7 @@ async function relayProbe(cfg, now) {
     relay = "unreachable";
   }
   try {
-    writeJson(L.relayCheck, { url: cfg.relay_url, tag: tagText, at: now, relay, refusal });
+    writeJson(L.relayCheck, { url: cfg.relay_url, version: imageVersion(), tag: tagText, at: now, relay, refusal });
   } catch {
     // a read-only volume still gets an answer
   }

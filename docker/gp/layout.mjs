@@ -10,12 +10,14 @@
 //   .gp/buzz/              the Buzz channel's state and log (BUZZ_STATE_DIR)
 //   .gp/relay-check.json   gp status's own relay login, at most once a minute
 //   .gp/update-available.json  {version}: a newer version is out (gp update offer)
+//   .gp/release-first.json     {<repo>:<version>: digest}: the first image seen of each release (releases.mjs)
 //   .gp/update-request.json    {action, from, to, at}: an update or way back asked for
 //   .gp/update-state.json      {state: updating, action, from, to, at}: under way
 //   .gp/previous-version       the version before the last update (the way back)
 //   .gp/updater-seen           when the update helper last polled (ISO time)
 //   .gp/handoff.json           how the last update or way back went, for the agent
 //   .gp/update-asked.json      the versions the agent was asked about (once each)
+//   .gp/update-auto.json       {last, floor, told, look}: what the agent knows of the updates it takes by itself (autoupdate.mjs)
 //   .gp/profile.json           the agent's profile the relay last took (gp profile)
 //   .gp/claude-defaults.json   the Claude Code settings the image set once (model, effort), and those it found set or the owner picked
 //   .gp/claude-md.json         the sha256 of the CLAUDE.md the image last wrote in the home
@@ -79,11 +81,13 @@ export const L = {
   relayCheck: join(GPDIR, "relay-check.json"),
   updateAvailable: join(GPDIR, "update-available.json"),
   releaseImages: join(GPDIR, "release-images.json"),
+  releaseFirst: join(GPDIR, "release-first.json"),
   updateState: join(GPDIR, "update-state.json"),
   updateRequest: join(GPDIR, "update-request.json"),
   updaterSeen: join(GPDIR, "updater-seen"),
   handoff: join(GPDIR, "handoff.json"),
   updateAsked: join(GPDIR, "update-asked.json"),
+  updateAuto: join(GPDIR, "update-auto.json"),
   noteNudge: join(GPDIR, "note-nudge.json"),
   previousVersion: join(GPDIR, "previous-version"),
   profile: join(GPDIR, "profile.json"),

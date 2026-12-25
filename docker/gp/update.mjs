@@ -20,12 +20,21 @@
 //
 // For the helper (one call every few seconds):
 //   gp update poll       marks the helper seen; prints GP_VERSION, GP_UPDATE_REQUEST
-//                        (none, update or rollback) and GP_UPDATE_VERSION.
-//   gp update begin      once the agent is idle: writes the handoff note and the
+//                        (none, update or rollback), GP_UPDATE_VERSION and, when it is
+//                        known, GP_UPDATE_IMAGE: that version pinned by its digest.
+//   gp update begin [<version>]   once the agent is idle: writes the handoff note and the
 //                        update state (gp status says updating) and takes the
-//                        request: GP_UPDATE=begun; or GP_UPDATE=busy, to try again.
-//   gp update failed [--reason <words>]   after the helper went back to this
-//                        version (the new one failed its check, or did not pull).
+//                        request: GP_UPDATE=begun; or GP_UPDATE=busy, to try again;
+//                        changed: not <version> but another is asked for now; or
+//                        dropped: the agent's own request, which no longer holds.
+//   gp update failed [--reason <words>] [--cut-off]   after the helper went back to
+//                        this version (the new one failed its check, or did not pull).
+//                        --cut-off: the swap was cut off before the new version ran, so
+//                        nothing is known against it.
+//
+// A request can also be the agent's own (auto: true, autoupdate.mjs): it takes
+// new releases by itself unless its owner wants to be asked. What the owner
+// asks for goes before one of those that still waits.
 //
 // The new container finishes the update itself (finish, below): at its start
 // and at any gp status, an update state whose target is this version is done.
@@ -35,7 +44,8 @@ import { GpError } from "./out.mjs";
 import { L, ROOT, NAME } from "./layout.mjs";
 import { readJson, writeJson, writeFileAtomic } from "./files.mjs";
 import { GP_ROOT } from "./paths.mjs";
-import { offer } from "./releases.mjs";
+import { knownImage, offer } from "./releases.mjs";
+import { notAgain, stillHolds, swapBegan } from "./autoupdate.mjs";
 
 export const SEEN_FRESH_MS = 60 * 1000;
 export const STALE_MS = 15 * 60 * 1000;
@@ -59,7 +69,7 @@ const rm = (p) => {
 };
 const currentVersion = () => process.env.GP_IMAGE_VERSION || read("/etc/gp-image-version") || "unknown";
 
-/** The update state ({state, action, from, to, at}) or null. */
+/** The update state ({state, action, from, to, at, auto}) or null. */
 export const updateState = () => readJson(L.updateState, null);
 export const pendingRequest = () => readJson(L.updateRequest, null);
 export const updaterSeen = (now = Date.now()) => {
@@ -84,18 +94,18 @@ export function finish({ version = currentVersion(), now = Date.now() } = {}) {
     if (u.action === "rollback") {
       rm(L.previousVersion);
       offer(u.from); // pinned as the release check saw it
-
     } else {
       writeFileAtomic(L.previousVersion, u.from + "\n", 0o644);
       const avail = readJson(L.updateAvailable, null);
       if (!avail || avail.version === version) rm(L.updateAvailable);
     }
-    handoff({ action: u.action, from: u.from, to: u.to, result: "done", told: false });
+    handoff({ action: u.action, from: u.from, to: u.to, result: "done", ...(u.auto ? { auto: true } : {}), previous: u.previous ?? null, told: false });
     rm(L.updateState);
     return "done";
   }
   if (now - Date.parse(u.at) > STALE_MS) {
-    handoff({ action: u.action, from: u.from, to: u.to, result: "failed", reason: "the swap did not finish", told: false });
+    // Nobody asked for the agent's own, and nothing is known against its version: it is tried again after a day, with no word about it.
+    if (!u.auto) handoff({ action: u.action, from: u.from, to: u.to, result: "failed", reason: "the swap did not finish", told: false });
     rm(L.updateState);
     return "stale";
   }
@@ -117,17 +127,20 @@ export function agentIdle() {
 function ask(action, out, now) {
   if (!updaterSeen(now)) throw new GpError("no-updater", "no update helper is running for this agent; update by hand (see the quick start)");
   finish({ now });
-  if (pendingRequest() || updateState()) throw new GpError("update-in-progress", "an update or a way back is already asked for or under way");
+  const waits = pendingRequest();
+  if ((waits && !waits.auto) || updateState()) throw new GpError("update-in-progress", "an update or a way back is already asked for or under way");
   const from = currentVersion();
   let to;
+  let image;
   if (action === "update") {
-    to = readJson(L.updateAvailable, null)?.version;
+    ({ version: to, image } = readJson(L.updateAvailable, {}));
     if (!to || to === from) throw new GpError("no-update-available", "there is no newer version to update to");
   } else {
     to = read(L.previousVersion);
     if (!to) throw new GpError("no-previous-version", "there is no previous version to go back to");
   }
-  writeJson(L.updateRequest, { action, from, to, at: new Date(now).toISOString() }, 0o644);
+  image ??= knownImage(to)?.image;
+  writeJson(L.updateRequest, { action, from, to, ...(image ? { image } : {}), at: new Date(now).toISOString() }, 0o644);
   out.kv("UPDATE", action === "update" ? "requested" : "rollback-requested");
   out.kv("UPDATE_VERSION", to);
   out.log(`the agent finishes its task first; then the helper swaps to ${to}`);
@@ -136,7 +149,7 @@ function ask(action, out, now) {
 
 export async function update(argv, out, { now = Date.now(), idle = agentIdle } = {}) {
   const [sub, ...rest] = argv;
-  const usage = () => new GpError("usage", "usage: gp update request | rollback | offer <version> [--image <pinned image>] | check | watch | poll | begin | failed [--reason <words>]", 2);
+  const usage = () => new GpError("usage", "usage: gp update request | rollback | offer <version> [--image <pinned image>] | check | watch | poll | begin [<version>] | failed [--reason <words>] [--cut-off]", 2);
   out.header();
   switch (sub) {
     case "request":
@@ -181,40 +194,65 @@ export async function update(argv, out, { now = Date.now(), idle = agentIdle } =
       if (rest.length) throw usage();
       writeFileAtomic(L.updaterSeen, new Date(now).toISOString() + "\n", 0o644);
       finish({ now });
-      const r = pendingRequest();
+      let r = pendingRequest();
+      if (r?.auto && !stillHolds(r, currentVersion(), now)) {
+        rm(L.updateRequest);
+        r = null;
+      }
       out.kv("VERSION", currentVersion());
       out.kv("UPDATE_REQUEST", r ? r.action : "none");
       if (r) out.kv("UPDATE_VERSION", r.to);
+      if (r?.image) out.kv("UPDATE_IMAGE", r.image);
       return 0;
     }
     case "begin": {
-      if (rest.length) throw usage();
+      if (rest.length > 1) throw usage();
       const r = pendingRequest();
       if (!r) throw new GpError("no-update-requested", "no update or way back is asked for");
+      if (rest.length && rest[0] !== r.to) {
+        out.kv("UPDATE", "changed");
+        out.log(`another version is asked for now (${r.to}); the helper asks again`);
+        return 0;
+      }
+      if (r.auto && !stillHolds(r, currentVersion(), now)) {
+        rm(L.updateRequest);
+        out.kv("UPDATE", "dropped");
+        return 0;
+      }
       const i = idle();
       if (!i.idle) {
         out.kv("UPDATE", "busy");
         out.log(`the agent is still at work (${i.why}); the helper tries again`);
         return 0;
       }
-      writeJson(L.updateState, { state: "updating", action: r.action, from: r.from, to: r.to, at: new Date(now).toISOString() }, 0o644);
+      writeJson(L.updateState, { state: "updating", action: r.action, from: r.from, to: r.to, ...(r.auto ? { auto: true } : {}), previous: read(L.previousVersion) || null, at: new Date(now).toISOString() }, 0o644);
       rm(L.updateRequest);
+      swapBegan(now);
+      // Written here and not once the way back is done: the version it goes to may be one that knows nothing of this.
+      if (r.action === "rollback") notAgain(r.from);
       out.kv("UPDATE", "begun");
       out.kv("UPDATE_VERSION", r.to);
       return 0;
     }
     case "failed": {
       let reason = "the new version did not start";
+      const cutOff = rest.at(-1) === "--cut-off" && Boolean(rest.pop());
       if (rest.length === 2 && rest[0] === "--reason") reason = rest[1];
       else if (rest.length) throw usage();
-      const u = updateState();
+      const begun = updateState();
+      const u = begun ?? pendingRequest();
       rm(L.updateState);
       rm(L.updateRequest);
       const last = readJson(L.handoff, null);
-      const to = u?.to ?? (last?.result === "done" ? last.to : undefined);
-      if (to) handoff({ action: u?.action ?? last.action, from: currentVersion(), to, result: "failed", reason, told: false });
-      // A check that ran after the new container finished the update left its from as the way back.
-      if (read(L.previousVersion) === currentVersion()) rm(L.previousVersion);
+      const done = u ? null : last?.result === "done" && last.to !== currentVersion() ? last : null; // the new version had finished the update before it failed its check
+      const { to, action, auto } = u ?? done ?? {};
+      const ran = done || (begun && !cutOff); // the version had its try
+      // An update of the agent's own that had none (a pull with no network, a computer that went off) is tried again later, and is no news for its owner.
+      if (to && !(auto && !ran)) handoff({ action, from: currentVersion(), to, result: "failed", reason, ...(auto ? { auto: true } : {}), told: false });
+      if (to && action === "update" && ran) notAgain(to);
+      // The new container had finished the update before it failed its check: the version to go back to is again the one from before.
+      if (done?.previous) writeFileAtomic(L.previousVersion, done.previous + "\n", 0o644);
+      else if (read(L.previousVersion) === currentVersion()) rm(L.previousVersion);
       out.kv("UPDATE", "failed");
       return 0;
     }

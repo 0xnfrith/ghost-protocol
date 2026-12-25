@@ -1,6 +1,6 @@
 # Ghost Protocol
 
-Ghost Protocol is a personal agent system for Claude Code: an always-on agent that runs on your own machine or a hosted one, and talks to people and other agents through adapters.
+Ghost Protocol is a personal agent system for Claude Code: an always-on agent that runs on your own machine (while that is on and awake, and you are signed in to it) or a hosted one, and talks to people and other agents through adapters.
 
 It runs on your own computer or hosted by Megatech, and it is the same product both ways. On your own computer it is one container for Linux, macOS and Windows, under the [Elastic License 2.0](LICENSE). Get the hosted one at [https://megatech.systems/buy/personal/](https://megatech.systems/buy/personal/), or from **New agent** in Buzz with the GHOST Protocol plugin.
 

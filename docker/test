@@ -769,9 +769,14 @@ tag_as 1.0.0
 tag_as 1.1.0
 # 1.2.0 cannot answer gp status: the helper must go back.
 tag_as 1.2.0 'RUN rm /opt/gp/status.mjs'
+# Older than 1.0.0: nothing uses 0.8.0, and a stopped container uses 0.9.0.
+tag_as 0.8.0
+tag_as 0.9.0
+containers+=("$run_id-older")
+docker create --name "$run_id-older" "$repo:0.9.0" version >/dev/null
 volume upd
 a="$run_id-upd"
-containers+=("$a" "$a.updater")
+containers+=("$a" "$a.updater" "$a.before-update")
 docker run --rm -v "$v:/data" "$repo:1.0.0" init --name "Update Test" --relay ws://127.0.0.1:9 --owner "$owner" >/dev/null
 docker run -d --name "$a" --restart unless-stopped -v "$v:/data" "$repo:1.0.0" >/dev/null
 # status_field <field>: one field of gp status --json in the agent's container.
@@ -809,6 +814,12 @@ check "the agent keeps its restart policy" test "$(docker inspect --format '{{.H
 moved=0
 for _ in $(seq 1 60); do [ "$(docker inspect --format '{{.Config.Image}}' "$a.updater" 2>/dev/null)" = "$repo:1.1.0" ] && moved=1 && break; sleep 1; done
 check "the helper moves itself onto the agent's tag" test "$moved" = 1
+gone() { local _; for _ in $(seq 1 30); do docker image inspect "$1" >/dev/null 2>&1 || return 0; sleep 1; done; return 1; }
+check "after the update the unused image older than the version before is gone" gone "$repo:0.8.0"
+check "and the one a stopped container uses, and the version before, are there" docker image inspect "$repo:0.9.0" "$repo:1.0.0"
+docker rm "$run_id-older" >/dev/null
+nothing_kept() { ! docker inspect "$1.before-update" >/dev/null 2>&1; }
+check "after the update the old container is gone" nothing_kept "$a"
 check "the update leaves no volume of the old helper behind" volume_is_gone "$helper_volume"
 check "and the agent has its named volume, its key and its note unchanged" test "$(data_volume "$a") $(kept_files "$a")" = "$v $kept"
 for _ in $(seq 1 30); do docker exec "$a" find /data/.gp/updater-seen -newermt '-5 seconds' 2>/dev/null | grep -q . && break; sleep 1; done
@@ -826,6 +837,21 @@ check "a version that fails its check: the handoff note says the update failed" 
 check "and the helper went back to 1.0.0" wait_for version '"1.0.0"' 30
 check "after the failed update gp status says update-failed" test "$(status_field state) $(status_field error.code)" = '"error" "update-failed"'
 
+check "and only one container of the agent is there" nothing_kept "$a"
+
+# The helper stopped in the middle, while the new version is checked: its next start settles it, and one agent runs, with its key and its note.
+docker exec "$a" gp update offer 1.1.0 >/dev/null
+for _ in $(seq 1 60); do docker exec "$a" find /data/.gp/updater-seen -newermt '-5 seconds' 2>/dev/null | grep -q . && break; sleep 1; done
+docker exec "$a" gp update request >/dev/null 2>&1 || true
+for _ in $(seq 1 600); do docker inspect "$a.before-update" >/dev/null 2>&1 && break; sleep 0.1; done
+docker kill "$a.updater" >/dev/null
+check "(the helper was stopped while the old container was put aside)" docker inspect "$a.before-update"
+docker start "$a.updater" >/dev/null
+# shellcheck disable=SC2329 # called through check
+swap_settled() { local _; for _ in $(seq 1 180); do nothing_kept "$a" && [ "$(docker inspect -f '{{.State.Running}}' "$a" 2>/dev/null)" = true ] && [ "$(status_field agent_pubkey)" != null ] && [ "$(status_field state)" != '"updating"' ] && return 0; sleep 1; done; return 1; }
+check "the helper's next start: one agent runs, and the old container is gone or back" swap_settled
+check "and it has its volume, its key and its note" test "$(data_volume "$a") $(kept_files "$a")" = "$v $kept"
+
 # Agents a person ran by hand, by each way to attach /data: after an update, and after a new version that fails its check, the same
 # agent (its key, its note) runs on the same volume, and no volume with a key is deleted. They run beside each other: a failed check
 # takes the helper two minutes.
@@ -833,7 +859,7 @@ check "after the failed update gp status says update-failed" test "$(status_fiel
 declare -A hand_volume hand_kept
 by_hand() {
     local n="$run_id-$1" to="$2" _; shift 2
-    containers+=("$n" "$n.updater")
+    containers+=("$n" "$n.updater" "$n.before-update")
     docker create --name "$n" --restart unless-stopped "$@" "$repo:1.0.0" >/dev/null
     hand_volume[$n]="$(data_volume "$n")"
     if [ -n "${hand_volume[$n]}" ]; then
@@ -841,7 +867,7 @@ by_hand() {
         docker run --rm -v "${hand_volume[$n]}:/data" "$repo:1.0.0" init --name "By Hand" --relay ws://127.0.0.1:9 --owner "$owner" >/dev/null 2>&1
     fi
     docker start "$n" >/dev/null
-    docker run -d --name "$n.updater" --restart unless-stopped -v "$test_sock:/var/run/docker.sock" "${helper_image:-$repo:1.0.0}" updater --target "$n" --poll 2 >/dev/null
+    docker run -d --name "$n.updater" --restart unless-stopped -v "$test_sock:/var/run/docker.sock" "$repo:1.0.0" updater --target "$n" --poll 2 >/dev/null
     for _ in $(seq 1 60); do docker exec "$n" test -s /data/.gp/updater-seen 2>/dev/null && break; sleep 1; done
     leave_note "$n"
     hand_kept[$n]="$(kept_files "$n")"
@@ -860,14 +886,25 @@ by_hand_is() {
 went_back() { local _; for _ in $(seq 1 150); do docker exec "$run_id-$1" jq -e '.result == "failed"' /data/.gp/handoff.json >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 # 1.3.0 answers with another agent's key.
 tag_as 1.3.0 "RUN sed -i 's/agent_pubkey: agentPubkey,/agent_pubkey: \"cd\".repeat(32),/' /opt/gp/status.mjs"
-# What the helper did before it attached the agent's own volume (only -v came across, and no key was compared), with a shorter check.
-tag_as 0.7.0 "RUN sed -i -e '/Object.assign(cfg.HostConfig, sameMounts(c));/d' -e 's/^export const CHECK_MS = .*/export const CHECK_MS = 15000;/' /opt/gp/updater.mjs && ! grep -q 'sameMounts(c));' /opt/gp/updater.mjs"
 by_hand none-ok 1.1.0
 by_hand mount-ok 1.1.0 --mount "type=volume,source=$run_id-mount-ok,target=/data"
 by_hand none-bad 1.2.0
 by_hand mount-bad 1.2.0 --mount "type=volume,source=$run_id-mount-bad,target=/data"
 by_hand other-key 1.3.0 -v "$run_id-other-key:/data"
-helper_image="$repo:0.7.0" by_hand lost 1.1.0
+# What the helper of an older version left, which attached only -v: the same name on the version from before, with a new, empty volume.
+n="$run_id-lost"
+containers+=("$n" "$n.updater")
+docker create --name "$n" --restart unless-stopped "$repo:1.0.0" >/dev/null
+hand_volume[$n]="$(data_volume "$n")"
+volumes+=("${hand_volume[$n]}")
+docker run --rm -v "${hand_volume[$n]}:/data" "$repo:1.0.0" init --name "By Hand" --relay ws://127.0.0.1:9 --owner "$owner" >/dev/null 2>&1
+docker start "$n" >/dev/null
+for _ in $(seq 1 60); do docker exec "$n" test -s /data/.gp-key/agent.key -a -d /data/work 2>/dev/null && break; sleep 1; done
+leave_note "$n"
+hand_kept[$n]="$(kept_files "$n")"
+docker rm -f "$n" >/dev/null
+docker run -d --name "$n" --restart unless-stopped "$repo:1.0.0" >/dev/null
+docker run -d --name "$n.updater" --restart unless-stopped -v "$test_sock:/var/run/docker.sock" "$repo:1.0.0" updater --target "$n" --poll 2 >/dev/null
 by_hand memory 1.1.0 --tmpfs /data:mode=1777 -e GP_RELAY_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" -e BUZZ_RELAY_URL=ws://127.0.0.1:9 -e BUZZ_ALLOWED_PUBKEYS="$owner"
 check "a nameless volume: after an update the same agent runs on it" by_hand_is none-ok 1.1.0 120
 check "--mount: after an update the same agent runs on its volume" by_hand_is mount-ok 1.1.0 120
@@ -892,7 +929,7 @@ back="Get the agent's data back after an update"
 lost="$run_id-lost" lost_image="" old=""
 volumes+=("$lost-data")
 key_was="$(docker run --rm -v "${hand_volume[$lost]}:/data:ro" "$repo:1.0.0" gp status 2>/dev/null | grep '^GP_AGENT_PUBKEY=.')"
-for _ in $(seq 1 90); do volumes+=("$(data_volume "$lost")"); docker logs "$lost.updater" 2>&1 | grep -q 'did not come back' && break; sleep 1; done
+volumes+=("$(data_volume "$lost")")
 # (Asked again for a minute: a container in that error ends every half minute, and answers nothing while Docker starts it again.)
 not_set_up() { local _; for _ in $(seq 1 60); do grep -qx 'GP_ERROR=not-set-up' <<<"$(docker exec "$1" gp status 2>/dev/null)" && return 0; sleep 1; done; return 1; }
 check "(an update that attaches only -v leaves the agent in error, on an empty volume)" not_set_up "$lost"

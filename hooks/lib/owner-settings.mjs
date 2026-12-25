@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 
 export const SCHEMA = 1;
 export const COLOURS = ["red-green", "blue-yellow", "all"];
+export const UPDATES = ["auto", "ask"];
 export const LIMITS = { keeps: 20, keep: 200, ids: 20, marker: 60, kinds: 10, kind: 40, shapes: 20, what: 80, pattern: 200 };
 const ONE_LINE = /^[^\u0000-\u001f\u007f\u2028\u2029]+$/u;
 const ID_PREFIX = /^[A-Za-z][A-Za-z0-9]{0,9}$/;
@@ -39,6 +40,7 @@ export const ENTRIES = {
   },
   "reading.phone": (v) => (typeof v === "boolean" ? "" : "must be true or false"),
   "reading.colours": (v) => (COLOURS.includes(v) ? "" : `must be one of ${COLOURS.join(", ")}`),
+  updates: (v) => (UPDATES.includes(v) ? "" : `must be one of ${UPDATES.join(", ")}`),
   ids: (v) => {
     if (!Array.isArray(v) || v.length > LIMITS.ids) return `must be a list of at most ${LIMITS.ids}`;
     if (!v.every((x) => typeof x === "string" && ID_PREFIX.test(x))) return "must hold prefixes of 1 to 10 letters and digits, starting with a letter (ABC for ABC-12)";

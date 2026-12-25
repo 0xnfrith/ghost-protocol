@@ -148,8 +148,8 @@ function fakeDocker({ newWorks = true, pullFails = false, busyTimes = 0, image =
     st,
     async inspect(n) {
       if (n === "me") return { Id: "me1", Config: { Image: "r/ghost-protocol:1.0.0", Cmd: ["updater", "--target", "gp-a"] }, HostConfig: { Binds: ["/var/run/docker.sock:/var/run/docker.sock"] } };
-      if (!st.running) return null;
-      return { Name: "/gp-a", Image: "sha:old", State: { Running: true }, Config: { Image: st.image, Env: [], Cmd: ["agent"] }, Mounts: st.Mounts, HostConfig: { ...st.HostConfig, RestartPolicy: { Name: "unless-stopped" } } };
+      if (n === "gp-a.before-update" || !st.running) return n === "gp-a.before-update" && st.kept ? { Id: "a1", Name: `/${n}`, Config: { Image: st.kept.image }, State: { Running: false } } : null;
+      return { Id: st.kept ? "a2" : "a1", Name: "/gp-a", Image: "sha:old", State: { Running: true }, Config: { Image: st.image, Env: [], Cmd: ["agent"], Labels: st.labels }, Mounts: st.Mounts, HostConfig: { ...st.HostConfig, RestartPolicy: { Name: "unless-stopped" } } };
     },
     async imageInspect(ref) {
       return ref === "r/ghost-protocol:1.1.0" || ref === "sha:old" ? { Config: { Env: [], Cmd: ["agent"] } } : null;
@@ -158,20 +158,28 @@ function fakeDocker({ newWorks = true, pullFails = false, busyTimes = 0, image =
       st.calls.push(`pull ${repo}:${tag}`);
       if (pullFails) throw new Error("no such host");
     },
+    async rename(n, to) {
+      st.calls.push(`rename ${n} ${to}`);
+      if (to === "gp-a") Object.assign(st, st.kept, { kept: null, running: true, version: st.kept.image.split(":")[1].split("@")[0] });
+      else Object.assign(st, { kept: { image: st.image, data: st.data, labels: st.labels }, running: false });
+    },
+    async containers() { return []; },
+    async images() { return []; },
     async stop(n) { st.calls.push(`stop ${n}`); },
-    async remove(n, o) { st.calls.push(`rm ${n}${o?.volumes ? " and its nameless volumes" : ""}`); st.running = false; },
+    async remove(n, o) { st.calls.push(`rm ${n}${o?.volumes ? " and its nameless volumes" : ""}`); if (n === "gp-a.before-update") st.kept = null; else st.running = false; },
     async create(n, cfg) { st.calls.push(`create ${n || "-"} ${cfg.Image}`); if (createFails && cfg.Image.endsWith(createFails)) throw new Error("invalid mount config");
       if (n === "gp-a") {
         st.image = cfg.Image;
+        st.labels = cfg.Labels;
         const m = cfg.HostConfig.Mounts?.find((x) => x.Target === "/data");
         st.data = cfg.HostConfig.Binds.find((b) => b.endsWith(":/data"))?.split(":")[0] ?? m?.Source ?? `empty-${st.calls.length}`;
       }
       return "id-" + st.calls.length; },
-    async start(n) { st.calls.push(`start ${n}`); if (n === "gp-a") { st.running = true; st.version = st.image.split(":").pop(); } },
+    async start(n) { if (n === "gp-a.before-update") return void st.calls.push(`start ${n}`); st.calls.push(`start ${n}`); if (n === "gp-a") { st.running = true; st.version = st.image.split(":")[1].split("@")[0]; } },
     async exec(n, cmd) {
       const a = cmd.slice(1).join(" ");
       if (a === "update poll") return { code: 0, stdout: `GP_INTERFACE=1\nGP_VERSION=${st.version}\nGP_UPDATE_REQUEST=${st.request}\n${st.request === "none" ? "" : `GP_UPDATE_VERSION=${st.to}\n`}` };
-      if (a === "update begin") {
+      if (a === "update begin 1.1.0") {
         if (st.busy-- > 0) return { code: 0, stdout: "GP_UPDATE=busy\n" };
         st.request = "none";
         return { code: 0, stdout: "GP_UPDATE=begun\n" };
@@ -230,7 +238,7 @@ test("the helper and the agent's key: a version that hides it needs nothing; an 
   assert.equal(refused.st.failed, "update failed --reason only its owner can");
   assert.deepEqual([refused.st.version, refused.st.calls.filter((c) => !c.startsWith("pull"))], ["1.0.0", []], "the agent's container is not touched");
 });
-const helper = (d) => new Helper({ target: "gp-a", d, log: () => {}, sleep: async () => {}, checkMs: 50, self: "me" });
+const helper = (d) => new Helper({ target: "gp-a", d, log: () => {}, sleep: async () => {}, checkMs: 50, runningMs: 80, steadyMs: 0, self: "me" });
 
 test("the helper: pulls while the agent works, swaps once idle, and moves itself onto the new tag", async () => {
   const d = fakeDocker({ busyTimes: 1 });
@@ -239,12 +247,13 @@ test("the helper: pulls while the agent works, swaps once idle, and moves itself
   assert.equal(await h.step(), "updated");
   assert.deepEqual(d.st.calls, [
     "pull r/ghost-protocol:1.1.0",
-    "stop gp-a",
-    "rm gp-a",
+    "rename a1 gp-a.before-update",
+    "stop a1",
     "create gp-a r/ghost-protocol:1.1.0",
     "start gp-a",
+    "rm gp-a.before-update",
     "create - r/ghost-protocol:1.1.0",
-    "start id-6",
+    "start id-7",
   ]);
   assert.equal(await h.step(), "idle");
 });
@@ -252,14 +261,14 @@ test("the helper: pulls while the agent works, swaps once idle, and moves itself
 test("the helper: an agent run pinned by digest (as get.sh runs it) is updated onto the new tag", async () => {
   const d = fakeDocker({ image: `r/ghost-protocol:1.0.0@sha256:${"e".repeat(64)}` });
   assert.equal(await helper(d).step(), "updated");
-  assert.deepEqual(d.st.calls.slice(0, 4), ["pull r/ghost-protocol:1.1.0", "stop gp-a", "rm gp-a", "create gp-a r/ghost-protocol:1.1.0"]);
+  assert.deepEqual(d.st.calls.slice(0, 4), ["pull r/ghost-protocol:1.1.0", "rename a1 gp-a.before-update", "stop a1", "create gp-a r/ghost-protocol:1.1.0"]);
 });
 
 test("the helper: a new version that fails its check is the way back; a pull that fails changes nothing", async () => {
   const d = fakeDocker({ newWorks: false });
   assert.equal(await helper(d).step(), "reverted");
   assert.equal(d.st.image, "r/ghost-protocol:1.0.0");
-  assert.match(d.st.failed, /^update failed --reason 1\.1\.0 did not start$/);
+  assert.match(d.st.failed, /^update failed --reason 1\.1\.0 did not pass its check$/);
   const d2 = fakeDocker({ pullFails: true });
   d2.imageInspect = async () => null;
   assert.equal(await helper(d2).step(), "failed");
@@ -346,15 +355,29 @@ test("the helper's replacement removes the old helper with its nameless volume, 
     async inspect(n) { return n === "old1" ? old : { Id: "me1", Config: { Image: "r/ghost-protocol:1.1.0" } }; },
     async imageInspect() { return { Config: { Env: [], Cmd: ["agent"] } }; },
     async remove(n, o) { calls.push(["rm", n, o]); },
-    async create(n, cfg) { calls.push(["create", n, cfg.Image, cfg.Cmd, cfg.HostConfig.Binds]); return "new1"; },
+    async rename(n, to) { calls.push(["rename", n, to]); },
+    async create(n, cfg) { if (createFails) throw new Error("no space left"); calls.push(["create", n, cfg.Image, cfg.Cmd, cfg.HostConfig.Binds]); return "new1"; },
     async start(n) { calls.push(["start", n]); },
   };
+  let createFails = false;
   assert.equal(await replaceHelper("old1", { d, self: "me", log: () => {} }), 0);
   assert.deepEqual(calls, [
-    ["rm", "old1", { volumes: true }],
+    ["rename", "old1", "gp-a.updater.before-update"],
     ["create", "gp-a.updater", "r/ghost-protocol:1.1.0", ["updater", "--target", "gp-a"], [bind]],
     ["start", "gp-a.updater"],
+    ["rm", "old1", { volumes: true }],
   ]);
+  // Docker does not make the new one: the old one stays the helper.
+  calls.length = 0;
+  createFails = true;
+  await assert.rejects(replaceHelper("old1", { d, self: "me", log: () => {} }), /no space left/);
+  assert.deepEqual(calls, [["rename", "old1", "gp-a.updater.before-update"], ["rm", "gp-a.updater", { volumes: true }], ["rename", "old1", "gp-a.updater"]]);
+  // Cut off between: the old one, under its other name, moves once more.
+  calls.length = 0;
+  createFails = false;
+  old.Name = "/gp-a.updater.before-update";
+  await replaceHelper("old1", { d, self: "me", log: () => {} });
+  assert.deepEqual(calls.map((c) => c.slice(0, 2).join(" ")), ["rm gp-a.updater", "create gp-a.updater", "start gp-a.updater", "rm old1"]);
 });
 
 test("the Docker API client removes a container's nameless volumes only when asked", async () => {

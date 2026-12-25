@@ -2,13 +2,14 @@
 //   keeps            the decisions the owner keeps for themselves: the agent asks first, and waits for their word
 //   reading.phone    the owner reads on a phone (true or false)
 //   reading.colours  colours the owner cannot tell apart: red-green, blue-yellow or all (none: unset)
+//   updates          auto (the default): the agent takes a new release by itself, where its update helper runs; ask: it asks its owner first (autoupdate.mjs)
 //   ids              the id prefixes of the owner's own systems (ABC for ABC-12), which the bare-ids guard (hooks/guards) holds to their plain names
 //   guards.*         what the guards take from the owner: the markers of a message for someone else (agent_marker, owner_marker), the approval
 //                    ask's title marker and the kinds of decision it names (approval_marker, approval_kinds), and secret shapes of their own
 //                    (secret_shapes, [{what, pattern}])
 //
 //   gp owner show                          the settings, one GP_OWNER line of JSON
-//   gp owner set <key> <value>             a single value (reading.phone, reading.colours, guards.*)
+//   gp owner set <key> <value>             a single value (reading.phone, reading.colours, updates, guards.*)
 //   gp owner add keeps <decision>          one decision kept; gp owner remove keeps <decision>
 //   gp owner add ids <prefix>              one id prefix; gp owner remove ids <prefix>
 //   gp owner add guards.approval_kinds <kind>, gp owner add guards.secret_shapes <what> <pattern>, and remove for each
@@ -217,6 +218,7 @@ const WORDS = {
   reading: ["how they read", "nothing is known of it"],
   "reading.phone": ["whether they read on a phone", "it is not known"],
   "reading.colours": ["the colours they cannot tell apart", "none are known"],
+  updates: ["whether you update yourself or ask them first", "that you update yourself"],
   ids: ["the id prefixes of their own systems", "none"],
   guards: ["how messages are marked, and their own secret shapes", "GHOST Protocol's own markers, and no secret shape of theirs"],
   "guards.agent_marker": ["the marker of your message to someone else", 'GHOST Protocol\'s own, "[agent]"'],
@@ -290,7 +292,7 @@ export function ownerRules(o) {
   return ["# What your owner decided", "", "GHOST Protocol writes this file from your owner's settings (`gp owner`); an edit here is replaced at the next change or start.", "", ...lines].join("\n");
 }
 
-const KEYS = ["reading.phone", "reading.colours", "guards.agent_marker", "guards.owner_marker", "guards.approval_marker"];
+const KEYS = ["reading.phone", "reading.colours", "updates", "guards.agent_marker", "guards.owner_marker", "guards.approval_marker"];
 const LISTS = ["keeps", "ids", "guards.approval_kinds", "guards.secret_shapes"];
 const parseValue = (key, raw) => (key === "reading.phone" ? ({ true: true, yes: true, on: true, false: false, no: false, off: false })[String(raw).toLowerCase()] ?? raw : raw);
 
@@ -314,7 +316,8 @@ export function change(o, [verb, key, ...rest]) {
       if (sub === undefined && GROUPS[top] && isObject(v[top])) for (const k of GROUPS[top]) delete v[top][k]; // what this version does not know stays
       else if (sub === undefined) delete v[top];
       else if (isObject(v[top])) delete v[top][sub];
-    } else {
+    } else if (sub === undefined) v[top] = rest[0];
+    else {
       if (!isObject(v[top])) v[top] = {};
       v[top][sub] = parseValue(key, rest[0]);
     }

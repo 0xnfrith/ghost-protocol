@@ -26,6 +26,7 @@ function fresh({ handoff = null, offer = null, helper = true, runningFor = 10 * 
   readdirSync(data).forEach((f) => rmSync(join(data, f), { recursive: true, force: true }));
   mkdirSync(GPDIR, { recursive: true });
   writeJson(L.config, { name: "Ada", owner: OWNER });
+  writeJson(L.owner, { schema: 1, updates: "ask" }); // this owner wants to be asked before an update (autoupdate.test.mjs has the default)
   writeJson(L.handoff, handoff);
   writeJson(L.updateAsked, { versions: [] });
   writeJson(L.updateAvailable, offer);

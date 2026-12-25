@@ -13,6 +13,7 @@ const { cmp, newest, registryOf, listTags, manifestDigest, check, nextNote, nudg
 const { writeFileSync } = await import("node:fs");
 const { createHash } = await import("node:crypto");
 mkdirSync(join(data, ".gp"), { recursive: true });
+writeJson(L.owner, { schema: 1, updates: "ask" }); // this owner wants to be asked before an update (autoupdate.test.mjs has the default)
 test.after(() => rmSync(data, { recursive: true, force: true }));
 
 test("versions: plain x.y.z only, the newest newer one", () => {

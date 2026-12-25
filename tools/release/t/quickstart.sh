@@ -85,6 +85,15 @@ cmds=$(sed -n '/^const COMMANDS = {/,/^};/p' "$ROOT/docker/gp/gp.mjs" | sed -n '
 for c in $(grep -oE '(docker exec( -i)? gp-[a-z-]+ gp|docker run --rm [^ ]+ gp) [a-z-]+' "$DOC" | awk '{print $NF}' | sort -u); do
   check "gp has the command '$c'" grep -qx "$c" <<<"$cmds"
 done
+# The updates an agent takes by itself: what the quick start says of them is what the code does.
+UPD=$(sed -n '/^## Update$/,/^## The way back$/p' "$DOC")
+check "quick start: a release is taken a day after it came out, at most once in 24 hours, as the code has it" \
+  bash -c 'grep -qF "a day after it came out" <<<"$1" && grep -qF "at most once in 24 hours" <<<"$1" && grep -qF "export const DAY_MS = 24 * 60 * 60 * 1000;" "$2" && grep -qF "r.at <= now" "$2" && grep -qF "abs(now - last) >= DAY_MS" "$2"' _ "$UPD" "$ROOT/docker/gp/autoupdate.mjs"
+check "quick start: both sides of the switch are values the settings take" \
+  bash -c 'grep -qx " *docker exec gp-my-agent gp owner set updates ask" <<<"$1" && grep -qF "gp owner set updates auto" <<<"$1" && grep -qF "UPDATES = [\"auto\", \"ask\"]" "$2"' _ "$UPD" "$ROOT/hooks/lib/owner-settings.mjs"
+check "quick start: after a restart of the computer the agent waits for the owner's sign-in" grep -qF 'the agent comes back once you have signed in and Docker Desktop has started' <<<"$UPD"
+check "both installers ask with what a yes means: by itself, a day later, between two tasks, a way back, a switch" \
+  bash -c 'for f in "$@"; do for w in "by itself" "a day after it came out" "between two tasks" "goes back when one does not work" "ask you first"; do grep "Let GHOST Protocol update itself?" "$f" | grep -qF "$w" || exit 1; done; done' _ "$ROOT/docker/get.sh" "$ROOT/docker/get.ps1"
 for w in request rollback; do check "gp update $w exists" grep -q "$w" "$ROOT/docker/gp/update.mjs"; done
 for w in login token status; do check "gp claude $w exists" grep -q "$w" "$ROOT/docker/gp/claude.mjs"; done
 check "gp auth-tag set exists" grep -q "set" "$ROOT/docker/gp/authtag.mjs"

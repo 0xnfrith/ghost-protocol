@@ -338,7 +338,7 @@ if (-not $Updater) {
     docker inspect "gp-$slug.updater" *> $null
     if ($LASTEXITCODE -eq 0) { $Updater = 'yes' }
     elseif (Test-GpInteractive) {
-        $answer = Read-Host 'Let GHOST Protocol update itself? It needs control of Docker to swap in new versions. You can say no and update by hand. [y/N]'
+        $answer = Read-Host 'Let GHOST Protocol update itself? Yes: it takes each new release by itself, a day after it came out and between two tasks, and goes back when one does not work. A helper with control of Docker does it. You can have the agent ask you first at any time. No: you update by hand. [y/N]'
         $Updater = if ($answer -match '^[Yy]') { 'yes' } else { 'no' }
     }
     else { $Updater = 'no' }

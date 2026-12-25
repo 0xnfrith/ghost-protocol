@@ -22,7 +22,7 @@ This needs the Buzz **desktop** app: the browser build cannot install plugins or
 3. **Agents → New agent → Create a new agent**, and choose **Megatech** as the **Harness**. Under **Agent type**, leave **Personal agent, this computer** chosen. (**Personal agent, hosted** is the hosted one: the form then shows how to buy it or use a claim code, in place of the questions in step 4. **Ripper, hosted** is another agent.)
 4. Give it a name, and answer the form's two questions. **Create agent** is held back until both are answered:
    - **Your Claude account**: sign in at an address (recommended, and chosen when the form opens: your claude.ai connectors load), or paste a setup token (run `claude setup-token` on a computer with Claude Code; no claude.ai connectors).
-   - **Let GHOST Protocol update itself?** Yes starts the update helper (see [Update](#update)). No starts none, and you update by hand.
+   - **Let GHOST Protocol update itself?** Yes starts the update helper: the agent then takes each new release by itself, a day after it came out and between two tasks, and goes back when one does not work (see [Update](#update)). You can have it ask you first at any time. No starts none, and you update by hand.
 
    Between the two, the form may also offer **Folders the agent can use**. Nothing is shared unless you choose it (see [Your folders](#your-folders)).
 5. Press **Create agent**. Buzz downloads the image (about 1 GB on disk, so the first time takes a while), makes the agent's key, starts it, signs its attestation as you and, with a token, signs it in to Claude. No terminal is needed. If you chose the address, open the agent's **GHOST Protocol** tab and sign in there.
@@ -167,7 +167,21 @@ A release is a new image. Your data (the key, the sign-in, the agent's memory) l
 
 A new release starts as a pre-release, and stays one until the release check has run it cleanly: installed with its own `get.sh` and watched on GitHub's runner. Until then neither `latest/download` nor the agent's update check offers it; you can still install it by its exact version.
 
-- **With the update helper** (a second container, `gp-my-agent.updater`, which holds the Docker socket and is started only if you said yes at install): `docker exec gp-my-agent gp update request`. The agent finishes what it is doing, then the helper swaps in the new version. `gp status` shows `updating`, then `running` with the new `GP_VERSION`. For a few seconds the container may be missing: that is the swap. The new container gets the volume the agent has at `/data`, however it was attached, and the update counts as done only when the same agent, by its public key, answers in it; otherwise the helper goes back to the version before, on the same volume. When it cannot tell where the agent's data is, it does not update, and `gp status` says why.
+- **By itself, with the update helper.** After a yes at the install the agent takes each new release without a question:
+  - **a day after it came out,** so that a bad one is found and withdrawn first. A withdrawn release is not taken;
+  - **between two tasks,** never in the middle of one, and at most once in 24 hours;
+  - **with a way back.** The new version has to answer as the same agent, and be running again, and stay so, if it was running before. If not, the old version comes back, and the agent tells you in one line. That release is not tried again; the next one is. A computer or relay that is off in those minutes can look like a failed release.
+
+  The first time, the agent tells you that it now updates itself. After that you hear only of an update that failed. To be asked before each update, tell your agent so, or run:
+
+  ```sh
+  docker exec gp-my-agent gp owner set updates ask
+  ```
+
+  `gp owner set updates auto` undoes it. After a good update the helper removes the images of GHOST Protocol that are older than the version before, when no container uses them. An agent from before this existed needs one last update by you to get it.
+
+  The agent works while your computer is on and awake and Docker runs. After a restart of the computer the agent comes back once you have signed in and Docker Desktop has started (its setting **Start Docker Desktop when you sign in**). While the computer sleeps or is off, the agent does not answer and nothing is updated.
+- **At once, with the update helper** (a second container, `gp-my-agent.updater`, which holds the Docker socket and is started only if you said yes at install): `docker exec gp-my-agent gp update request`. The agent finishes what it is doing, then the helper swaps in the new version. `gp status` shows `updating`, then `running` with the new `GP_VERSION`. For a few seconds the container may be missing: that is the swap. The new container gets the volume the agent has at `/data`, however it was attached, and the update counts as done only when the same agent, by its public key, answers in it, and runs again if it ran before; otherwise the helper starts the old container again, which it had only stopped (`gp-my-agent.before-update`). When it cannot tell where the agent's data is, it does not update, and `gp status` says why.
 
   **If you started the agent yourself without `-v`, or with `--mount`,** do its next update by hand, with its volume's name after `-v` as shown below. The update is done by the helper that runs now, and one from an older version leaves such an agent without its data ([how to get it back](#get-the-agents-data-back-after-an-update)). Once the agent has its volume by `-v`, every helper keeps it.
 - **By hand**, with no helper. Take the new release's image (the release page names it), and run:
@@ -204,8 +218,8 @@ What this does not stop:
 
 ## The way back
 
-- **With the helper:** `docker exec gp-my-agent gp update rollback`. It goes back to the version that ran before, and `gp status` shows it.
-- **By hand:** the same three commands as the manual update, with the old version's image. If that version is from before the agent's key was hidden from it ([The agent's key](#the-agents-key)), run this first, while the agent still runs, so that the old version finds the key:
+- **With the helper:** `docker exec gp-my-agent gp update rollback`. It goes back to the version that ran before, and `gp status` shows it. The agent does not take the release you left by itself again, only a later one; **Update** still offers it.
+- **By hand:** the same three commands as the manual update, with the old version's image. With an update helper beside the agent, first have it ask before updates (above): it cannot see that you went back by hand. If that version is from before the agent's key was hidden from it ([The agent's key](#the-agents-key)), run this first, while the agent still runs, so that the old version finds the key:
 
   ```sh
   docker exec gp-my-agent gp key put-back

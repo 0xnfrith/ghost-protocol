@@ -9,14 +9,17 @@
 // NUDGE_AGAIN_MS, at most NUDGES times for the same notes, and the hook carries
 // the note with that prompt. The notes:
 //
-//   - a newer release (U1): once per version, a note asks the agent to ask
+//   - a newer release (U1), when the owner wants to be asked or there is no update
+//     helper (else the agent takes it by itself, autoupdate.mjs): once per version, a note asks the agent to ask
 //     its operator on Buzz (named by their key, the owner in config.json, so
 //     that a note that is the first prompt of a session still says who that
 //     is) whether to update, and on a yes to run
 //     `gp update request`. With no update helper, the note asks it to tell
 //     the operator instead, who updates by hand.
 //   - after an update, a way back or a failed one (U5): a note asks the agent
-//     to confirm it to its operator, in the thread where they said yes.
+//     to confirm it to its operator, in the thread where they said yes. Of an
+//     update the agent took by itself the operator hears the first time, and
+//     when one failed.
 //   - the owner's onboarding, and a brand to join (onboarding.mjs, brand.mjs).
 //   - an entry of the owner's settings that is not in force (owner.mjs, ownerNote).
 // Each note starts with "[GHOST Protocol]".
@@ -41,6 +44,10 @@ import { DIGEST_RE, pinned, offer, isReleaseRepo, RELEASE_REPOS } from "./releas
 import { onboardingNote } from "./onboarding.mjs";
 import { brandNote } from "./brand.mjs";
 import { ownerNote } from "./owner.mjs";
+import { autoRequest, autoState, toldOwner, updatesMode } from "./autoupdate.mjs";
+import { STABLE, cmp } from "./versions.mjs";
+
+export { cmp };
 
 export const CHECK_EVERY_MS = 60 * 60 * 1000;
 export const NOTE_EVERY_MS = 15 * 1000;
@@ -51,19 +58,8 @@ export const NUDGE_TEXT = "[GHOST Protocol] A note for you is with this message.
 const WATCH_STARTED = Date.now();
 // The first stretch of a start, in which an update helper that is there has not yet had its first poll: the note about an update waits it out, so that it says whether there is one.
 export const HELPER_GRACE_MS = 30 * 1000;
-const STABLE = /^(\d+)\.(\d+)\.(\d+)$/;
-const PRE = /^(\d+)\.(\d+)\.(\d+)-/;
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const currentVersion = () => process.env.GP_IMAGE_VERSION || (() => { try { return readFileSync("/etc/gp-image-version", "utf8").trim(); } catch { return "unknown"; } })();
-
-/** Compares x.y.z versions; a pre-release (x.y.z-…) sorts just before its x.y.z. */
-export function cmp(a, b) {
-  const pa = a.match(STABLE) || a.match(PRE);
-  const pb = b.match(STABLE) || b.match(PRE);
-  if (!pa || !pb) return pa ? 1 : pb ? -1 : 0;
-  for (let i = 1; i <= 3; i++) if (+pa[i] !== +pb[i]) return +pa[i] - +pb[i];
-  return (STABLE.test(a) ? 1 : 0) - (STABLE.test(b) ? 1 : 0);
-}
 
 /** The newest plain x.y.z tag newer than current, or null. */
 export function newest(tags, current) {
@@ -152,13 +148,22 @@ export async function check({ repo = process.env.GP_IMAGE_REPO || "", current = 
  */
 export function dueNotes({ current = currentVersion(), helper = updaterSeen(), holdAsk = false } = {}) {
   const due = [];
+  // Who the operator is, by key: at a first prompt (a start with a release already out) nothing else in the conversation says.
+  const owner = readJson(L.config, {})?.owner;
+  const who = /^[0-9a-f]{64}$/i.test(owner ?? "") ? `your operator (their Buzz key is ${owner.toLowerCase()}; open the DM with that key if there is none yet)` : "your operator";
   const h = readJson(L.handoff, null);
-  if (h && h.told === false) {
+  const heard = h?.auto && h.result === "done" && autoState().told === true;
+  if (h && h.told === false && !heard) {
     let text;
-    if (h.result === "done" && h.action === "rollback") text = `[GHOST Protocol] You were moved back from version ${h.from} to ${h.to}, as asked. Tell your operator on Buzz, in the thread where they asked for it, that you now run ${h.to}.`;
+    if (h.auto && h.result === "done") text = `[GHOST Protocol] You updated yourself from version ${h.from} to ${h.to}. Tell ${who} once, in your DM with them on Buzz, in one short message: you now update yourself, a day after a release came out and between two tasks; you run ${h.to}; and if they would rather be asked first, they only have to say so. When they say so, run \`gp owner set updates ask\`. You will not be asked to tell them of later updates.`;
+    else if (h.auto) text = `[GHOST Protocol] You tried to update yourself to version ${h.to}, and it did not work (${h.reason || "see the helper's docker logs"}); you run ${current} as before. Tell ${who} once, in your DM with them on Buzz, in one line. They need to do nothing: you take the next release by yourself.`;
+    else if (h.result === "done" && h.action === "rollback") text = `[GHOST Protocol] You were moved back from version ${h.from} to ${h.to}, as asked. Tell your operator on Buzz, in the thread where they asked for it, that you now run ${h.to}.`;
     else if (h.result === "done") text = `[GHOST Protocol] You were updated from version ${h.from} to ${h.to}, as your operator asked. Confirm it to them on Buzz, in the thread where they said yes: you now run ${h.to}.`;
     else text = `[GHOST Protocol] The ${h.action === "rollback" ? "way back" : "update"} to version ${h.to} did not work (${h.reason || "see the helper's docker logs"}); you still run ${current}. Tell your operator on Buzz, in the thread where they asked for it.`;
-    due.push({ key: `handoff ${h.action} ${h.from} ${h.to} ${h.result}`, text, mark: () => writeJson(L.handoff, { ...h, told: true }, 0o644) });
+    due.push({ key: `handoff ${h.action} ${h.from} ${h.to} ${h.result}`, text, mark: () => {
+      writeJson(L.handoff, { ...h, told: true }, 0o644);
+      if (h.auto && h.result === "done") toldOwner();
+    } });
   }
   // The owner's onboarding comes before an offer of an update: it is the first thing the agent does, and once at each of its starts until it is done.
   const since = (() => {
@@ -173,15 +178,12 @@ export function dueNotes({ current = currentVersion(), helper = updaterSeen(), h
   // A machine that waits to join a brand, and was added to a channel with a repository, is told once.
   const brand = brandNote();
   if (brand) due.push(brand);
-  // Who the operator is, by key: at a first prompt (a start with a release already out) nothing else in the conversation says.
-  const owner = readJson(L.config, {})?.owner;
-  const who = /^[0-9a-f]{64}$/i.test(owner ?? "") ? `your operator (their Buzz key is ${owner.toLowerCase()}; open the DM with that key if there is none yet)` : "your operator";
   // What the owner decided and is not in force (a broken entry of their settings, or one this version does not know) is said to them once.
   const settings = ownerNote({ who });
   if (settings) due.push(settings);
   const avail = readJson(L.updateAvailable, null)?.version;
   const asked = readJson(L.updateAsked, { versions: [] });
-  if (!holdAsk && avail && avail !== current && !asked.versions.includes(avail)) {
+  if (!holdAsk && !(helper && updatesMode() === "auto") && avail && avail !== current && !asked.versions.includes(avail)) {
     const text = helper
       ? `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. Ask ${who} once, in your DM with them on Buzz, whether to update now. If they say yes, run \`gp update request\`: the update waits until your turn has ended, then you come back on ${avail} with this conversation and your memory. If they say no, do nothing; you will not be asked about ${avail} again.`
       : `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. Tell ${who} once, in your DM with them on Buzz. This install has no update helper, so they update by hand, as the quick start says; your key, memory and sign-ins are kept.`;
@@ -252,20 +254,37 @@ export function nudge({
   return "typed";
 }
 
-export async function watch({ log = (l) => process.stderr.write(`${new Date().toISOString()} gp-update-watch: ${l}\n`), sleep = sleepMs, nudgeNow = nudge } = {}) {
+export async function watch({ log = (l) => process.stderr.write(`${new Date().toISOString()} gp-update-watch: ${l}\n`), sleep = sleepMs, nudgeNow = nudge, checkNow = check, auto = autoRequest } = {}) {
   let lastCheck = 0;
+  let started = WATCH_STARTED;
+  let round = Date.now();
+  let look = null; // what the last check found, until the update helper is there to take it: at a start it has not been seen yet, and a computer may not be on for an hour
   for (;;) {
+    // The computer slept: the helper gets its first stretch again to be seen, before the agent says that there is none.
+    if (Date.now() - round > 4 * NOTE_EVERY_MS) started = Date.now();
+    round = Date.now();
     if (Date.now() - lastCheck >= CHECK_EVERY_MS) {
       lastCheck = Date.now();
       try {
-        const v = await check();
+        const v = await checkNow();
         if (v) log(`version ${v.version} is out (${v.image})`);
+        look = { newest: v?.version };
       } catch (e) {
         log(`the release check did not work: ${e.message}`);
       }
     }
+    if (look && updaterSeen()) {
+      const { newest } = look;
+      look = null;
+      try {
+        const to = await auto({ repo: process.env.GP_IMAGE_REPO || "", current: currentVersion(), newest, helper: true, digestOf: manifestDigest });
+        if (to) log(`version ${to} is due: the update helper swaps to it between two tasks`);
+      } catch (e) {
+        log(`the look for a release that is due did not work: ${e.message}`);
+      }
+    }
     try {
-      nudgeNow({ log });
+      nudgeNow({ log, started });
     } catch (e) {
       log(`could not nudge the agent: ${e.message}`);
     }

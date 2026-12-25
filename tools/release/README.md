@@ -119,7 +119,7 @@ The steps, in order, all in the release workflow's run, right after the release 
 
 To run the check by hand, on a machine with Docker and compose: set the four `GP_CHECK_*_IMAGE` variables to the workflow's, `GP_RELEASE_TAG`, and `GP_CHECK_GET_SH` to a downloaded `get.sh` (or `GH_TOKEN` and `GITHUB_REPOSITORY` to read the release's own), then run `tools/release/ci/check`. `GP_CHECK_MINUTES` shortens the watch, and `GP_CHECK_OUT` says where the record goes. It uses the compose project `gp-release-check` and the container its install makes, and removes both when it ends.
 
-What this does not do: once promoted, `<version>` stays in the registry. A release withdrawn after that (below) is no longer the latest on GitHub, but an install's update check still offers it while it is the highest `x.y.z` tag; the fix there is the next release.
+What this does not do: once promoted, `<version>` stays in the registry. A release withdrawn after that (below) is no longer the latest on GitHub, but an install's update check still offers it while it is the highest `x.y.z` tag; the fix there is the next release. An agent that updates itself (`docker/gp/autoupdate.mjs`) does not take it: it takes only full releases on GitHub's list, a day after they were published. So a bad release that is withdrawn within a day reaches only those who press **Update**.
 
 ## mark
 

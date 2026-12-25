@@ -8,6 +8,9 @@
 //                           ({version} alone only for a test's offer)
 //   release-images.json     {<version>: {image, digest}}: the last 20 seen, so
 //                           that a way back can offer the version it left, pinned
+//   release-first.json      {<repo>:<version>: digest}: the first image seen of each,
+//                           never replaced and never dropped, so that a tag that is
+//                           pushed again is not taken by itself (autoupdate.mjs)
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
 
@@ -43,12 +46,28 @@ export function offer(version, { image = null } = {}) {
   if (image && !isPinned(image, version)) throw new Error(`${image} is not ${version} pinned by digest`);
   const pin = image ? { image, digest: image.slice(image.lastIndexOf("@") + 1) } : knownImage(version);
   writeJson(L.updateAvailable, pin ? { version, ...pin } : { version }, 0o644);
-  if (image) {
-    const known = readJson(L.releaseImages, {}) || {};
-    delete known[version];
-    known[version] = pin;
-    writeJson(L.releaseImages, Object.fromEntries(Object.entries(known).slice(-KEEP)), 0o644);
-  }
+  if (image) remember(version, image);
+}
+
+/** The digest first seen for repo:version, or null. */
+export function firstDigest(repo, version) {
+  const first = readJson(L.releaseFirst, {})?.[`${repo}:${version}`];
+  if (first) return first;
+  const known = knownImage(version); // noted by a version of the agent that kept no first one
+  return known?.image.startsWith(`${repo}:`) ? known.digest : null;
+}
+
+/** Remembers the pinned image of a version, for knownImage, and the first one for firstDigest. */
+export function remember(version, image) {
+  if (!isPinned(image, version)) throw new Error(`${image} is not ${version} pinned by digest`);
+  const digest = image.slice(image.lastIndexOf("@") + 1);
+  const repo = image.slice(0, image.lastIndexOf(`:${version}@`));
+  const first = readJson(L.releaseFirst, {}) || {};
+  if (!first[`${repo}:${version}`]) writeJson(L.releaseFirst, { ...first, [`${repo}:${version}`]: firstDigest(repo, version) ?? digest }, 0o644);
+  const known = readJson(L.releaseImages, {}) || {};
+  delete known[version];
+  known[version] = { image, digest };
+  writeJson(L.releaseImages, Object.fromEntries(Object.entries(known).slice(-KEEP)), 0o644);
 }
 
 /** The update object of gp status --json for the version on offer (not the running one). */

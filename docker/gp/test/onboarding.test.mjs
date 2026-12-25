@@ -165,6 +165,7 @@ test("the watch gives the onboarding note first, then the update's, and the agen
   writeJson(L.config, { owner: "ab".repeat(32) });
   writeFileSync(L.agentState, "running 2026-12-02T05:00:00Z\n");
   writeJson(L.updateAvailable, { version: "9.9.9" }, 0o644);
+  writeJson(L.owner, { schema: 1, updates: "ask" }); // this owner wants to be asked before an update (autoupdate.test.mjs has the default)
   assert.match(nextNote({ current: "1.0.0", helper: true }).text, /Version 9\.9\.9 of GHOST Protocol is out/, "no questions: the update's note");
   keep();
   const n = nextNote({ current: "1.0.0", helper: true });

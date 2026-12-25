@@ -14,7 +14,8 @@
 # --updater yes also starts the update helper, gp-<slug>.updater: a second
 # container from the same image that holds the Docker socket (DOCKER_HOST's, for
 # a rootless Docker, else /var/run/docker.sock) and swaps in new
-# versions when the agent's owner says yes. Without --updater it asks, when
+# versions, without a question unless the agent's owner wants one (quick start,
+# Update). Without --updater it asks, when
 # there is a terminal to ask on; with none it keeps what an earlier install
 # chose (a helper there is moved onto this image), else starts none.
 #
@@ -314,7 +315,7 @@ if [ -z "$updater" ]; then
     if docker inspect "gp-$slug.updater" >/dev/null 2>&1; then
         updater=yes
     elif gp_tty; then
-        printf '%s' "Let GHOST Protocol update itself? It needs control of Docker to swap in new versions. You can say no and update by hand. [y/N] " >/dev/tty
+        printf '%s' "Let GHOST Protocol update itself? Yes: it takes each new release by itself, a day after it came out and between two tasks, and goes back when one does not work. A helper with control of Docker does it. You can have the agent ask you first at any time. No: you update by hand. [y/N] " >/dev/tty
         read -r answer </dev/tty || answer=""
         case "$answer" in [Yy]*) updater=yes ;; *) updater=no ;; esac
     else

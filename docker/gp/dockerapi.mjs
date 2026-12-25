@@ -63,7 +63,7 @@ export const docker = (socket = SOCKET) => ({
     if (r.status !== 200) throw new DockerError(r.status, `image ${ref}: ${message(r)}`);
     return json(r);
   },
-  /** Pulls repo:tag; the API streams progress lines and reports an error as one of them. */
+  /** Pulls repo:tag, or by a digest given as the tag; the API streams progress lines and reports an error as one of them. */
   async pull(repo, tag) {
     const r = await call("POST", `/images/create?fromImage=${enc(repo)}&tag=${enc(tag)}`, { socket, timeoutMs: 30 * 60 * 1000 });
     for (const line of r.body.toString("utf8").split("\n")) {
@@ -91,6 +91,20 @@ export const docker = (socket = SOCKET) => ({
   },
   async create(name, config) {
     return json(await call("POST", `/containers/create${name ? `?name=${enc(name)}` : ""}`, { socket, body: config })).Id;
+  },
+  async rename(name, to) {
+    await call("POST", `/containers/${enc(name)}/rename?name=${enc(to)}`, { socket });
+  },
+  /** Every container of this Docker, stopped ones too. */
+  async containers() {
+    return json(await call("GET", "/containers/json?all=true", { socket }));
+  },
+  async images() {
+    return json(await call("GET", "/images/json", { socket }));
+  },
+  /** Removes an image, never by force: Docker keeps one that a container uses. */
+  async removeImage(id) {
+    await call("DELETE", `/images/${enc(id)}`, { socket }, [200, 404]);
   },
   async start(name) {
     await call("POST", `/containers/${enc(name)}/start`, { socket }, [204, 304]);
