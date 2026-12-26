@@ -25,6 +25,7 @@ export async function fakeOrder({ pack = null } = {}) {
     pack: pack && { name: "test-pack-v1.tar.gz", bytes: pack, sha256: sha256(pack), headerSha256: undefined, query: "n=test-pack-v1.tar.gz&s=signature-of-the-test" },
     calls: [],
     statuses: [],
+    told: [],
     posted: [],
     stopAsks: [],
     stopQueue: [],
@@ -46,6 +47,8 @@ export async function fakeOrder({ pack = null } = {}) {
     ...(s.zernioKey === undefined ? {} : { zernioKey: s.zernioKey }),
     ...(s.trendtrack === undefined ? {} : { trendtrack: s.trendtrack }),
     ...(s.storage === undefined ? {} : { storage: s.storage }),
+    ...(s.instructions === undefined ? {} : { instructions: s.instructions }),
+    ...(s.picture === undefined ? {} : { picture: s.picture }),
     ...(s.toolsUrl === undefined ? {} : { toolsUrl: s.toolsUrl }),
     ...(s.backup === undefined ? {} : { backup: s.backup }),
     ...(s.restoreUrl ? { restore: { run: s.restore.run, url: s.restoreUrl } } : {}),
@@ -98,7 +101,8 @@ export async function fakeOrder({ pack = null } = {}) {
     if (req.method === "POST" && req.url === "/v1/machine/status") {
       if (!agentEvent(req, body)) return refused();
       if (s.statusRefused) return send(503, { ok: false, error: "unavailable" });
-      s.statuses.push(JSON.parse(body.toString("utf8")).status);
+      s.told.push(JSON.parse(body.toString("utf8")));
+      s.statuses.push(s.told.at(-1).status);
       return send(200, { ok: true });
     }
     // The agent's media and usage routes: what a test posts is kept in `posted`, and `postAnswer` and `postStatus` say what comes back.

@@ -28,6 +28,8 @@ import { keepQuestions, onboardingFrom } from "./onboarding.mjs";
 import { setZernioTools } from "./zernio.mjs";
 import { parseRecipient } from "./age.mjs";
 import { stepTimes } from "./steps.mjs";
+import { instructionsRecord, keepNewest, takeInstructions } from "./instructions.mjs";
+import { INSTRUCTIONS_FILE, PREFIX, syncRules } from "./rules.mjs";
 import { retireTrendTrackerTools, setTrendTrackerTools, setChromeTools } from "./mcpentry.mjs";
 
 // The adapter's own check, not by way of nipoa.mjs: that one also signs, with a package that only the image has beside gp/, and the adapter's tests load this file from a checkout.
@@ -96,6 +98,17 @@ export function toolsAddress(raw) {
   }
 }
 
+/** The address of the picture the order service keeps for the agent, or null: https (http on the machine itself), with no credentials. An address of another shape is none, and never stops the agent. */
+export function pictureAddress(raw) {
+  try {
+    const u = new URL(raw);
+    const ok = typeof raw === "string" && raw.length <= 2000 && u.href === raw && (u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK.test(u.hostname))) && !u.username && !u.password;
+    return ok ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The config's own checks. `owner` is the owner the first boot set, or null at the first boot. Returns the config as it is used. */
 export function checkConfig(c, { owner = null } = {}) {
   if (!c || typeof c !== "object") throw bad("it is not an object");
@@ -117,10 +130,10 @@ export function checkConfig(c, { owner = null } = {}) {
   if (c.trendtrack !== undefined && c.trendtrack !== null && typeof c.trendtrack !== "boolean") throw bad("trendtrack is not true, false or null");
   if (c.storage !== undefined && c.storage !== null && typeof c.storage !== "boolean") throw bad("storage is not true, false or null");
   // Questions that are not of the shape are none: they never stop the agent from starting.
-  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, backup, trendtrack: c.trendtrack !== false, storage: c.storage === true, toolsUrl: toolsAddress(c.toolsUrl), name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
+  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, backup, trendtrack: c.trendtrack !== false, storage: c.storage === true, toolsUrl: toolsAddress(c.toolsUrl), picture: pictureAddress(c.picture), instructions: c.instructions ?? null, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
 }
 
-// What a checked config puts in the volume. The relay is checked first, and a refused one is not written. Nothing here writes the agent's own key.
+// What a checked config puts in the volume. The relay is checked first, and a refused one is not written. Nothing here writes the agent's own key. Returns what became of the owner's instructions.
 async function apply(cfg, { lookup }) {
   const { relaySocketUrl } = await import(adapter("src/config.mjs"));
   let socket;
@@ -136,7 +149,7 @@ async function apply(cfg, { lookup }) {
   await refusePrivateRelay(cfg.relayUrl, { lookup });
   const had = readJson(L.config);
   const name = cfg.name ?? had.name ?? "GHOST";
-  writeJson(L.config, { ...had, name, slug: slugOf(name), relay_url: cfg.relayUrl, owner: cfg.ownerPubkey });
+  writeJson(L.config, { ...had, name, slug: slugOf(name), relay_url: cfg.relayUrl, owner: cfg.ownerPubkey, picture: cfg.picture ?? undefined });
   writeFileAtomic(L.tag, JSON.stringify(cfg.attestation) + "\n", 0o644);
   if (cfg.claudeToken) writeFileAtomic(L.token, cfg.claudeToken + "\n");
   ensureAllowlist();
@@ -162,6 +175,13 @@ async function apply(cfg, { lookup }) {
   if (Object.keys(h).length > 0 && (h.storage !== cfg.storage || (h.tools_url ?? null) !== cfg.toolsUrl)) writeJson(L.hosted, { ...h, storage: cfg.storage, tools_url: cfg.toolsUrl });
   // The browser tools, when the image has them (GP_CHROME_MCP_JS names the server's script): the agent's claude drives the machine's one shared Chrome (gp chrome).
   setChromeTools(existsSync(process.env.GP_CHROME_MCP_JS ?? ""));
+  // What the owner wants of the agent, in their own signed word (instructions.mjs), as a rules file. A running session has read its rules already, so a change owes it a restart (settleRestart).
+  const told = await takeInstructions(cfg.instructions, { owner: cfg.ownerPubkey, agent: cfg.agentPubkey });
+  // On every pull, so that a file that was lost or changed is made again.
+  const rules = syncRules();
+  if (rules.state === "refused" && told.state !== "refused") return { state: "refused", why: rules.why };
+  if ([...rules.wrote, ...rules.removed].includes(PREFIX + INSTRUCTIONS_FILE) && agentRuns()) writeFileAtomic(L.restartOwed, "1\n", 0o644);
+  return told;
 }
 
 export function booted() {
@@ -210,8 +230,20 @@ export async function refreshBaseline({ env = process.env, restart = null, busy 
   if (busy(env).length > 0) return `${got}, restart owed (busy)`;
   const go = restart ?? (await import("./agentctl.mjs")).restartAgent;
   rmSync(owed, { force: true });
+  rmSync(L.restartOwed, { force: true }); // one restart is enough for both
   go();
   return `${got}, restarted`;
+}
+
+/** The restart that new instructions owe the running session: made when the agent is quiet, by the same path, and until then owed. Returns what it did, for the log, or null when none is owed. */
+export async function settleRestart({ env = process.env, restart = null, busy = (e) => busyReasons({ env: e }) } = {}) {
+  if (!existsSync(L.restartOwed)) return null;
+  if (!agentRuns()) return "restart owed";
+  if (busy(env).length > 0) return "restart owed (busy)";
+  const go = restart ?? (await import("./agentctl.mjs")).restartAgent;
+  rmSync(L.restartOwed, { force: true });
+  go();
+  return "restarted";
 }
 
 /** One pull of the config, applied. */
@@ -225,11 +257,11 @@ export async function sync({ fetchImpl = fetch, lookup, steps = null } = {}) {
   const cfg = checkConfig(res.body.config, { owner: readJson(L.config).owner ?? null });
   if (cfg.agentPubkey !== h.agent_pubkey) throw bad("the agent's key is not this agent's");
   steps?.mark("pull");
-  await apply(cfg, { lookup });
+  const instructions = await apply(cfg, { lookup });
   steps?.mark("apply");
   const pack = cfg.pack ? await installPack(cfg.pack, h.order_url, { fetchImpl }) : "none";
   steps?.mark("pack");
-  return { pack };
+  return { pack, instructions };
 }
 
 /**
@@ -242,7 +274,9 @@ export async function reportStatus(status, { fetchImpl = fetch, env = process.en
   const h = booted();
   if (!h || !hasAgent()) throw new GpError("not-booted", "this volume was not booted from an order service");
   const sent = (status === "online" || status === "error") && busyReasons({ env, now, proc }).length > 0 ? "busy" : status;
-  const body = JSON.stringify({ status: sent });
+  // Whether somebody has to sign its Claude in, once the entrypoint knows it.
+  const signIn = /^needs-claude\b/.test(existsSync(L.agentState) ? readFileSync(L.agentState, "utf8") : "") ? true : agentRuns() ? false : undefined;
+  const body = JSON.stringify({ status: sent, signIn });
   const res = await request(h.order_url, "POST", "/v1/machine/status", { body, authorization: await nip98(await agentSigner(), h.order_url, "POST", "/v1/machine/status", body), fetchImpl });
   if (res.status !== 200) throw new GpError("report-failed", `the order service did not take the status (it answered ${res.status})`);
   writeJson(L.pulse, { status: sent, at: now });
@@ -294,7 +328,12 @@ export async function pulse({ env = process.env, fetchImpl = fetch, now = Date.n
   return { sent: send ?? "quiet", reasons, ...(backup ? { backup } : {}) };
 }
 
-export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, lookup } = {}) {
+const sayInstructions = (out, told) => {
+  if (told.why) out.log(`the owner's instructions are refused: ${told.why}; the agent keeps what it had`);
+  out.kv("INSTRUCTIONS", told.state);
+};
+
+export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, lookup, publish, restart, busy } = {}) {
   const [sub, arg, ...rest] = argv;
   if (!["start", "sync", "heartbeat", "pulse", "report", "gifs"].includes(sub) || rest.length || (sub === "report") !== (arg !== undefined)) throw new GpError("usage", `usage: gp hosted start | gp hosted sync | gp hosted heartbeat | gp hosted pulse | gp hosted gifs | gp hosted report <${STATUSES.join("|")}>`, 2);
   out.header();
@@ -324,12 +363,13 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
   if (sub === "sync") {
     const r = await sync({ fetchImpl, lookup });
     out.kv("PACK", r.pack);
+    sayInstructions(out, r.instructions);
     return 0;
   }
   if (sub === "heartbeat") {
     // What the entrypoint repeats: a pull, then the agent's state as the status. A failed pull is `error`; a good one after it is `online` again, once the agent runs.
     try {
-      await sync({ fetchImpl, lookup });
+      sayInstructions(out, (await sync({ fetchImpl, lookup })).instructions);
     } catch (err) {
       await reportStatus("error", { fetchImpl, env }).catch(() => {});
       throw err;
@@ -341,6 +381,16 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     } catch (err) {
       out.log(`managed baseline: ${err?.message ?? err}`);
     }
+    const settled = await settleRestart({ env, restart, busy });
+    if (settled) out.log(`new instructions: ${settled}`);
+    // A name or a picture that the pull brought goes to the agent's profile. The first profile is the entrypoint's to send (gp profile publish --retry); a try that fails is made again at the next beat.
+    if (existsSync(L.profile)) {
+      try {
+        out.kv("PROFILE", await (publish ?? (await import("./profile.mjs")).publishOnce)());
+      } catch (err) {
+        out.log(`profile: ${err?.message ?? err}`);
+      }
+    }
     const running = agentRuns();
     out.kv("REPORTED", running ? await reportStatus("online", { fetchImpl, env }) : "none");
     return 0;
@@ -348,6 +398,7 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
   // How long each part took: a line for the entrypoint's own (docker/entrypoint.sh).
   const steps = stepTimes();
   steps.mark("load");
+  rmSync(L.restartOwed, { force: true }); // this start reads the instructions anew
   const before = booted();
   // The boot file (GP_BOOT_FILE) gives the two values where the environment does not, and only to a volume with nothing yet: a value in the environment is the explicit one, and
   // a volume that has a key, its own or the one a boot made, is not read. On a volume that was booted the file is a leftover, and goes.
@@ -382,6 +433,7 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
   try {
     const r = await sync({ fetchImpl, lookup, steps });
     out.kv("PACK", r.pack);
+    sayInstructions(out, r.instructions);
   } catch (err) {
     steps.mark("pull-failed");
     // A volume that was booted has its config, senders and pack: an order service that does not answer must not stop it from starting. Nor must a new pack that is refused, when an earlier one
@@ -398,7 +450,8 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
   if (existsSync(L.restoreRun) || existsSync(L.restoreFailed)) {
     try {
       const { runRestore } = await import("./restore.mjs");
-      const r = await runRestore({ fetchImpl });
+      const told = instructionsRecord();
+      const r = await runRestore({ fetchImpl }).finally(() => keepNewest(told));
       if (r.state === "over") out.log("the restore of this box is over, so it is not the agent's box and makes no backup");
       out.kv("RESTORE", r.state);
     } catch (err) {

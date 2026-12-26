@@ -199,7 +199,8 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
       throw err;
     }
     if (!reply?.accepted && !String(reply?.message ?? "").startsWith("duplicate")) throw new GpError("profile-failed", `the relay refused the profile${reply?.message ? `: ${reply.message}` : ""}${uploaded}`);
-    writeJson(L.profile, { ...last, pubkey: id.pubkey, name: id.cfg.name, relay_url: id.cfg.relay_url, proof: id.tag ? id.tag[3] : null, event_id: event.id, created_at, content, at: new Date(now).toISOString() });
+    // The agent's own picture is the later one: an order service's that has not gone out yet does not replace it.
+    writeJson(L.profile, { ...last, pubkey: id.pubkey, name: id.cfg.name, relay_url: id.cfg.relay_url, proof: id.tag ? id.tag[3] : null, event_id: event.id, created_at, content, at: new Date(now).toISOString(), ...(picture && id.cfg.picture ? { order_picture: id.cfg.picture } : {}) });
     return content;
   } finally {
     id.signer.close();

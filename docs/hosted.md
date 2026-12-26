@@ -20,7 +20,7 @@ docker run -d --name gp-agent -v gp-agent-data:/data \
 | --- | --- |
 | Boot, once | `POST /v1/machine/boot` with the token. The service answers the agent's secret key and config to this one request. The key is written to `/data/.gp/agent.key` (mode 0600; in the image, root takes it from there at once and hides it from the agent: [The agent's key](quick-start.md#the-agents-key)) **before** anything else is checked, because a lost answer has no second one. |
 | Every start | `GET /v1/machine/config`, a NIP-98 event signed by the agent's own key, then the checks below, then the same setup as any agent. A volume that was booted starts even when the order service does not answer or answers 5xx (`GP_PACK=unchecked`), with what it has, and when a new skills pack is refused (`GP_PACK=refused`), with the pack it has; an agent that never had a pack does not start on a refused one. Any other failure, a 401 included, stops it, so an ended order stops the agent. |
-| While it runs | The same pull every few minutes, so a new sender or pack arrives without a restart. The entrypoint reports `online` at the agent's start, then after each good pull once the agent runs, `error` after a failed one, and `stopping` when it is stopped (`gp hosted heartbeat`, `POST /v1/machine/status`). It also reports `busy` and `idle` (below). |
+| While it runs | The same pull every few minutes, so a new sender, pack, name, picture or text of the owner's instructions arrives with nobody restarting it. The entrypoint reports `online` at the agent's start, then after each good pull once the agent runs, `error` after a failed one, and `stopping` when it is stopped (`gp hosted heartbeat`, `POST /v1/machine/status`). It also reports `busy` and `idle` (below). |
 
 The token is read from the environment, sent once and never written. The key is in the agent's volume and nowhere else: not in an env file, a log, the image or a command's output. A boot that fails after the token was spent has no second answer: its order must be ended and made again.
 
@@ -72,6 +72,8 @@ The agent tells its order service when it has work, so that an order service tha
 - making a backup (`backup`, below): while `gp backup run` packs, sends or reports one, as its lock `.gp/backup-running.json` says, and its process lives, for at most two hours;
 - running a job a turn left behind: a process whose name matches the pattern in `GP_BUSY_PROGRAMS`, or whose first three words match `GP_BUSY_SCRIPTS`. The image's maker sets both patterns (a render, a transcription, a browser); with neither set no job counts.
 
+Each report also says `signIn`, once the agent knows it: `true` while it waits for its owner's Claude sign-in, `false` while it runs.
+
 A `busy` report is repeated every minute while it holds, and one `idle` follows it when it ends. While the agent has work, `online` and `error` are sent as `busy` too, whoever asks (the heartbeat, the report at the agent's start, `gp hosted report`): the service keeps one value, and stops a quiet machine by it, so a beat that came in the middle of a job must not hide the job. `stopping` and `idle` are sent as they are. A report the service did not take is sent again at the next look. `GP_PULSE=busy|idle|quiet` and `GP_BUSY=<why>` say what a look did, and `GP_BACKUP=started|held` what it did about a backup, when it did something.
 
 ## What it refuses
@@ -120,6 +122,22 @@ The config's `pack` is `{ name, sha256, url, expiresAt }`, or `null`. The pack i
 A pack is plain files and folders. A link, a device, an extended header, a path that is absolute or climbs, a header whose checksum is wrong, or more than 64 MiB downloaded, 128 MiB unpacked, 2,000 files, 16 MiB in a file or 8 folders deep refuses the whole pack. Make one with `tar -czf pack.tar.gz <skill folders>`: GNU tar's own format and `--format=ustar` are read (GNU's header has no prefix field, and a ustar prefix is joined to the name and checked with it), and `--format=pax` is refused for its extended headers.
 
 Each folder is put at `/data/.claude/skills/<name>` as real files. A skill that is already there, a link included, and is not from the pack's earlier version is the owner's own: the pack is refused rather than replace it. The skills of the earlier version that the new one lacks are removed. `/data/.gp/pack.json` records what is installed, so the same pack is not fetched again.
+
+## The owner's instructions
+
+The config's `instructions` is `{ text, signedAt, signature }`: what the owner wants of their agent, at most 8,000 characters, in their own signed word. Whoever wrote the text, an app or the order service, it counts only when the owner's key signed it, and the agent checks that itself on every pull.
+
+- **What is signed.** A Nostr event of kind 30078 by the owner, with the one tag `["d", "agent-instructions:<the agent's public key>"]`, the text as its content and `signedAt` as its `created_at` (seconds). `signature` is its `sig`. The agent makes the event again from the config, so a text signed for one agent is good for no other.
+- **Where it goes.** In `~/.claude/rules/ghost-protocol-instructions.md`, which Claude Code loads into every session, letter for letter, after a few words that say that GHOST Protocol's own rules come first. It replaces none of them, and it changes nothing of who the owner is or who may speak to the agent.
+- **A change** comes with the next pull. The running session has read its rules already, so it is restarted by the path the owner's `/restart` uses, only when the agent is quiet: until then the restart is owed (`/data/.gp/restart-owed`).
+- **The newest counts.** An empty signed text takes the instructions away, and so does a config with none. A text that was signed before the newest one taken is refused, also after that one is gone.
+- **One that is refused changes nothing:** not the owner's signature, another agent's, too long, a control character, or signed ahead of the clock. The reason is in the log (`GP_INSTRUCTIONS=refused`), never the text, and the agent goes on with what it had. The other answers are `none`, `current` and `changed`.
+
+## Its name and picture
+
+The config's `name` is what the agent is called, and `picture` the address of its picture: `https://`, with no user or password. Both go to the agent's Buzz profile, at its first start and after a pull that changed one. A `picture` that is missing, `null` or of another shape is none, and the agent has the picture it had without one.
+
+The agent may set a picture itself (`profile_update`), and the later of the two counts: the order's goes on the profile once, when it changes, and does not replace one that the agent set after it. When the order names none any more, its own picture goes and the agent's stays.
 
 ## The owner's Claude sign-in
 

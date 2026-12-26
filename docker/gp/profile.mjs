@@ -5,7 +5,8 @@
 //   gp profile publish [--retry]
 //       Publishes the profile when the name, the relay or the key differ from
 //       the last one the relay accepted (.gp/profile.json), so a new name from
-//       a second init goes out, and an unchanged one is not sent again. It
+//       a second init goes out, and an unchanged one is not sent again. The
+//       picture an order service gave (config.json's `picture`) counts too. It
 //       logs in as the channel does (with the owner's tag when there is one).
 //       Prints GP_PROFILE=published or GP_PROFILE=unchanged. A failure is
 //       GP_ERROR=profile-failed. With --retry it tries again until the relay
@@ -15,7 +16,9 @@
 //
 // The profile's content is {"name", "display_name"}, both the agent's name,
 // with the about and picture the agent set itself (profile_update,
-// profiletool.mjs, kept in .gp/profile.json's content) left as they are. Its one tag is the owner's NIP-OA `auth` tag
+// profiletool.mjs, kept in .gp/profile.json's content) left as they are. The
+// order service's picture is put there once, when it changes (.gp/profile.json
+// `order_picture` is the last one put), so one the agent set after it stays. Its one tag is the owner's NIP-OA `auth` tag
 // when the agent has it (.gp/tag): the owner's signed proof that this agent is
 // theirs, which Buzz's app reads off the profile to know whose agent it is (and
 // so to show it online, with the owner's attestation, and to show its activity).
@@ -66,9 +69,14 @@ export async function publishOnce({ now = Date.now(), check } = {}) {
     const last = readJson(L.profile, {});
     const tag = ownerTag(read(L.tag));
     const proof = tag ? tag[3] : null; // the signature stands for the whole tag: a new attestation is a new one
-    if (last.pubkey === pubkey && last.name === cfg.name && last.relay_url === cfg.relay_url && (last.proof ?? null) === proof) return "unchanged";
+    const picture = cfg.picture ?? null;
+    const before = last.pubkey === pubkey ? (last.order_picture ?? null) : null;
+    const sameOrder = before === picture;
+    if (last.pubkey === pubkey && last.name === cfg.name && last.relay_url === cfg.relay_url && (last.proof ?? null) === proof && sameOrder) return "unchanged";
     // What the agent set itself (profile_update: about, picture) stays; the name is init's or the owner's (gp name).
-    const kept = last.pubkey === pubkey && last.content && typeof last.content === "object" ? last.content : {};
+    const kept = last.pubkey === pubkey && last.content && typeof last.content === "object" ? { ...last.content } : {};
+    if (!sameOrder && picture !== null) kept.picture = picture;
+    else if (!sameOrder && kept.picture === before) delete kept.picture; // an order with no picture any more takes its own away, and no other
     // A kind-0 replaces the older one by created_at: never go back in time.
     const created_at = Math.max(Math.floor(now / 1000), (last.created_at ?? 0) + 1);
     const event = await signer.sign({ kind: KIND_PROFILE, created_at, tags: tag ? [tag] : [], content: JSON.stringify({ ...kept, ...JSON.parse(profileContent(cfg.name)) }) });
@@ -76,7 +84,7 @@ export async function publishOnce({ now = Date.now(), check } = {}) {
     const r = await run({ url: relaySocketUrl(cfg.relay_url), signer, tag: tag ?? undefined, event, timeoutMs: 15000 });
     if (r.relay !== "connected") throw new GpError("profile-failed", `the relay did not take the login: ${r.relay}${r.detail ? ` (${r.detail})` : ""}`);
     if (!r.sent) throw new GpError("profile-failed", `the relay refused the profile${r.detail ? `: ${r.detail}` : ""}`);
-    writeJson(L.profile, { pubkey, name: cfg.name, relay_url: cfg.relay_url, proof, event_id: event.id, created_at, content: JSON.parse(event.content), at: new Date(now).toISOString() });
+    writeJson(L.profile, { pubkey, name: cfg.name, relay_url: cfg.relay_url, proof, event_id: event.id, created_at, content: JSON.parse(event.content), at: new Date(now).toISOString(), ...(picture === null ? {} : { order_picture: picture }) });
     return "published";
   } finally {
     signer.close();

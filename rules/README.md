@@ -5,6 +5,7 @@ The general rules every GHOST Protocol agent carries, one topic to a file, on bo
 - **Where they go.** At each start the agent's setup copies every `*.md` file of this folder but this one (a name of lower-case letters, digits, `.`, `_` or `-`) to `~/.claude/rules/`, named `ghost-protocol-<its name>`. Claude Code loads every rules file there into every session, so these never count against the system prompt's cap.
 - **Those files are GHOST Protocol's.** An update writes each one again when its text changed, and takes out one it no longer ships. A file of such a name that GHOST Protocol never wrote stays as it is. The owner's own rules go in `~/.claude/rules/` under any other name, or in their core memory: nothing here touches them.
 - **`ghost-protocol-owner.md` is made, not shipped.** It holds what the owner decided about their agent (`gp owner`: the decisions they keep, how they read, the ids of their own systems), and is there only while they decided something.
+- **`ghost-protocol-instructions.md` is made, not shipped.** It holds what the owner of a hosted agent signed for it ([The owner's instructions](../docs/hosted.md#the-owners-instructions)), and is there only while there is such a text.
 - **What goes in a rule.** Plain sentences that hold for any owner. Nothing of one owner's people, systems or places.
 
 Auto-mode rules are in [`../settings/automode.json`](../settings/automode.json), and the agent's own skills in [`../skills/`](../skills/).
