@@ -49,7 +49,7 @@ import { acquireLock } from "./lock.mjs";
 import { AnswerMarks, marksFileFor } from "./marks.mjs";
 import { createLog } from "./log.mjs";
 import { channelInfo, directPartners, KIND_GROUP_METADATA } from "./rooms.mjs";
-import { ACTIONS, ADDING_ON, applyChange, keyArg, listText as sendersListText, notice, readDoc, REFUSALS, saidRefusal, writeDoc } from "./senders.mjs";
+import { ACTIONS, ADDING_ON, applyChange, KIND_MESSAGE, keyArg, listText as sendersListText, notice, readDoc, REFUSALS, saidRefusal, writeDoc } from "./senders.mjs";
 import { RelayListener } from "./relay.mjs";
 import { join } from "node:path";
 import { parseAdvice, parseTurnEnd, watchTurnEnds } from "./session.mjs";
@@ -379,7 +379,8 @@ async function sendersTool(args) {
   try {
     await client.open();
     // Only from the agent's own relay: a message given in the call is never believed, it is read here by its id.
-    const found = (await client.query([{ ids: [a.said], limit: 1 }])).find((e) => e?.id === a.said);
+    // With its kind: a relay can search for seconds for an id asked for alone.
+    const found = (await client.query([{ ids: [a.said], kinds: [KIND_MESSAGE], limit: 1 }])).find((e) => e?.id === a.said);
     const channel = Array.isArray(found?.tags) ? found.tags.find((t) => Array.isArray(t) && t[0] === "h" && typeof t[1] === "string")?.[1] : undefined;
     const mentioned = Array.isArray(found?.tags) && found.tags.some((t) => Array.isArray(t) && t[0] === "p" && t[1] === config.ownPubkey);
     const addressed = Boolean(found) && (mentioned || (channel !== undefined && (await ownerDm(client, channel)) !== null));

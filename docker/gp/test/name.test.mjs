@@ -124,7 +124,7 @@ test("the owner's message with the name changes it: the order service keeps it, 
   assert.deepEqual(usedIds(), [m.id]);
   assert.equal(t.published.length, 1, "the profile was published");
   // The relay was asked for that one message, as the agent, and the connection was closed.
-  assert.deepEqual(t.relay.queries, [[{ ids: [m.id], limit: 1 }]]);
+  assert.deepEqual(t.relay.queries, [[{ ids: [m.id], kinds: [9], limit: 1 }]]);
   assert.deepEqual([t.relay.opened, t.relay.closed], [1, 1]);
   assert.equal(t.relay.options[0].url, "wss://relay.test");
   // A restart under the order service starts under the new name, and the old one does not come back.

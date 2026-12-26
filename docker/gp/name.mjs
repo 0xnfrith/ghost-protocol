@@ -69,7 +69,8 @@ function parse(argv) {
 async function messageOf({ id, owner, url, signer, authTag, Client }) {
   const client = await new Client({ url, signer, authTag, timeoutMs: 30_000 }).open();
   try {
-    const found = await client.query([{ ids: [id], limit: 1 }]);
+    // With its kind: a relay can search for seconds for an id asked for alone.
+    const found = await client.query([{ ids: [id], kinds: [KIND_MESSAGE], limit: 1 }]);
     const m = found.find((e) => e?.id === id);
     const channel = Array.isArray(m?.tags) && m.tags.some((t) => Array.isArray(t) && t[0] === "h" && typeof t[1] === "string" && t[1] !== "");
     return m && signed(m) && m.kind === KIND_MESSAGE && m.pubkey === owner && channel && typeof m.content === "string" && Number.isInteger(m.created_at) ? m : null;
