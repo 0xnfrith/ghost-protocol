@@ -16,6 +16,7 @@
 //   gp hosted start|sync|pulse|report  an agent made by an order service: its boot, config, skills pack, busy or idle and status (hosted.mjs)
 //   gp stop watch|now|restart      the owner's `!cancel` or `/stop` from Buzz ends the turn under way and its jobs, and the owner's `!restart` or `/restart` restarts the session (stop.mjs)
 //   gp guard watch|show            the owner's `/allow` from Buzz decides which Buzz tools that delete something a hosted agent may use (guard.mjs)
+//   gp apps [on|off]              whether the agent has the apps its owner connected at claude.ai; a hosted agent's owner sends `/apps on` or `/apps off` (apps.mjs)
 //   gp notes take|pending|start-prompt  the notes for the agent, given as Claude Code's own additional context at each prompt (notes.mjs)
 //   gp onboarding status|next|answer  what a hosted agent asks its owner first, and the answers (onboarding.mjs)
 //   gp ads sign|trendtrack         the paid tools for ads through the order service, which holds the keys: a signed call's URL, and Trend Tracker's tools for claude (ads.mjs)
@@ -53,6 +54,7 @@ const COMMANDS = {
   brand: async (argv, out) => (await import("./brand.mjs")).brand(argv, out),
   stop: async (argv, out) => (await import("./stop.mjs")).stop(argv, out),
   guard: async (argv, out) => (await import("./guard.mjs")).guard(argv, out),
+  apps: async (argv, out) => (await import("./apps.mjs")).apps(argv, out),
   onboarding: async (argv, out) => (await import("./onboarding.mjs")).onboarding(argv, out),
   notes: async (argv, out) => (await import("./notes.mjs")).notes(argv, out),
   managed: async (argv, out) => (await import("./managed.mjs")).managed(argv, out),

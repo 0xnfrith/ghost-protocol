@@ -48,7 +48,7 @@
 //   .gp/signin-beside.*    a folder in which a new sign-in is made and tried while the old one stays (gp claude login, claude.mjs); gone when that ends
 //   .gp/name-said.json    {ids}: the owner's messages that have changed the agent's name, so that a message changes it once (gp name, name.mjs)
 //   .gp/guard.json        {event}: the owner's newest signed `/allow`, which the hook that guards the Buzz tools checks on every call (gp guard, guard.mjs)
-//   .gp/guard-state.json  {since, handled}: what gp guard watch has handled, so that a restart answers nothing twice (guard.mjs)
+//   .gp/guard-state.json  {since, read, handled, apps_at}: how far gp guard watch has read, what it has handled, and when the last `/apps` it took was written, so that a restart answers nothing twice (guard.mjs)
 //   .gp/managed/          the managed baseline the agent asks for (10-gp-baseline.json), on a box that has one (gp managed, managed.mjs), and the owner's model and effort (90-client.json)
 //   .gp/rules.json        {files: {name: sha256}}: the rules files GHOST Protocol last wrote in ~/.claude/rules, each named ghost-protocol-*.md (rules.mjs)
 //   .gp/owner.json        what the owner decided about their agent: the decisions they keep, how they read, id patterns (gp owner, owner.mjs)

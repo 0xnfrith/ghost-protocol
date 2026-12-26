@@ -97,10 +97,10 @@ test("rules: the image's own rules/ folder holds only rules files a session can 
   for (const [n, text] of Object.entries(shipped)) assert.ok(!/\{\{|\}\}/.test(text), `${n} has a placeholder, which nothing fills`);
 });
 
-test("rules: the README's table has all 34 rules, each in a place that holds it, and no rule, auto-mode rule or skill is shipped outside it", async () => {
+test("rules: the README's table has all 35 rules, each in a place that holds it, and no rule, auto-mode rule or skill is shipped outside it", async () => {
   const dir = R.shippedDir();
   const table = readFileSync(join(dir, "README.md"), "utf8").split("\n").filter((l) => /^\| \d+ \|/.test(l)).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
-  assert.deepEqual(table.map(([n]) => Number(n)), Array.from({ length: 34 }, (_, i) => i + 1));
+  assert.deepEqual(table.map(([n]) => Number(n)), Array.from({ length: 35 }, (_, i) => i + 1));
   const { NAMES } = await import(join(GP_ROOT, "hooks", "guards.mjs"));
   const auto = JSON.parse(readFileSync(M.automodePath(), "utf8"));
   const autoNames = [...auto.hard_deny, ...auto.soft_deny].map((r) => r.match(/^([^:[]+?)(?: \[[^\]]+\])?:/)[1]);

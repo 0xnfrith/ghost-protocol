@@ -111,6 +111,18 @@ test("a second start keeps what the first wrote and what Claude Code added", () 
   assert.equal(readJson(L.config).name, "Ada Lovelace");
 });
 
+test("a start, also of a new release, keeps the owner's choice on their connected apps: off stays off, none stays none, and a value Claude Code cannot read ends as off", () => {
+  const KEY = "disableClaudeAiConnectors";
+  const before = readJson(L.claudeSettings);
+  assert.ok(!(KEY in before), "setup itself never sets it");
+  for (const [was, is] of [[true, true], ["yes", true], [undefined, undefined]]) {
+    writeJson(L.claudeSettings, { ...before, [KEY]: was });
+    assert.equal(setup({}), "ok");
+    assert.equal(setup({}), "ok");
+    assert.deepEqual(readJson(L.claudeSettings), { ...before, ...(is ? { [KEY]: is } : {}) }, String(was));
+  }
+});
+
 // --- a persona the box was given (GP_PERSONA_TEMPLATE): the system prompt, and the core memory in the home's CLAUDE.md ---
 
 const given = join(data, "given-persona.md");

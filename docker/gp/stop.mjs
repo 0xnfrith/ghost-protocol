@@ -156,7 +156,7 @@ export async function stopNow({ env = process.env, proc, interrupt = interruptCl
 const channelOf = (m) => m.tags?.find((t) => t[0] === "h")?.[1] ?? "";
 const nameable = (m) => /^[0-9a-f]{64}$/.test(m.id ?? "") && /^[A-Za-z0-9._:-]{1,128}$/.test(channelOf(m));
 /** When a message was written, in milliseconds by its sender's clock: Buzz's `ms` tag has what `created_at` leaves out. */
-const writtenAt = (m) => m.created_at * 1000 + (Number(m.tags?.find((t) => t[0] === "ms")?.[1]) || 0);
+export const writtenAt = (m) => m.created_at * 1000 + (Number(m.tags?.find((t) => t[0] === "ms")?.[1]) || 0);
 
 /**
  * The messages that came right after a stop and may have been lost with the turn it ended: those of the same look that no earlier look had (`seen`), not older than the last stop word in it, in a channel a stop

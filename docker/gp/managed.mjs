@@ -261,7 +261,7 @@ export function installedSha(env = process.env, name = NAME) {
 }
 
 /** The names of the drop-ins Claude Code reads in a folder, in no order: [] when there is no folder. */
-function dropIns(dir) {
+export function dropIns(dir) {
   try {
     return readdirSync(dir).filter((n) => n.endsWith(".json") && !n.startsWith("."));
   } catch {

@@ -50,5 +50,6 @@ A rule goes as high as it can: a hook or a setting, which holds whatever the age
 | 32 | Software comes from its maker only. | [auto mode](../settings/automode.json) "Software From an Unofficial Source", [safety.md](safety.md) "Software from its maker only." |
 | 33 | Security work protects the owner's own things and probes nobody else's. | [auto mode](../settings/automode.json) "Probing Someone Else's Systems", [safety.md](safety.md) "Protect, never probe." |
 | 34 | A thread on Buzz shows whether its work is open or done. | [keeping-track.md](keeping-track.md) "Mark a thread you work in." |
+| 35 | The owner alone turns their connected claude.ai apps on or off, and the agent can say how that stands. | [connected-apps.md](connected-apps.md) "Their claude.ai apps are the owner's to turn on and off.", [connected-apps.md](connected-apps.md) "`/apps` from the owner." |
 
 The guards are in [`../hooks/README.md`](../hooks/README.md#guards), and the owner's settings are `gp owner`.

@@ -34,6 +34,7 @@ import { currentFolders, foldersText } from "./folders.mjs";
 import { DEFAULT_PROFILE_SERVER, OLD_PROFILE_SERVER, profileFromPlugin, profileServerName, retireProfileTool, setProfileTool } from "./mcpentry.mjs";
 import { OLD_OPTIONS, keepLast, readOwner } from "./owner.mjs";
 import { syncRules } from "./rules.mjs";
+import { settleApps } from "./claudesettings.mjs";
 import { checkClient, clientCandidatePath, dropCopies, flagged as managedBaseline, installedSha, managedDir, managedLock, managedSetsModel, CLIENT, stage as stageBaseline, stageClient, waitInstalled } from "./managed.mjs";
 
 const { isProgram } = await import(shared("is-program.mjs"));
@@ -388,6 +389,9 @@ export function setup(env = process.env) {
   if (asked && asked !== profileServerName(env)) retireProfileTool(asked);
   const opts = pluginOptions(cfg);
   const s = readJson(L.claudeSettings);
+  // The owner's choice on their connected apps (apps.mjs) is kept as it is; only a value Claude Code cannot read is put right.
+  const appsNote = settleApps(s);
+  if (appsNote) note(appsNote);
   // A box with the root helper (GP_MANAGED_BASELINE=1) keeps the plugin's options and the Buzz tools' allow in the managed baseline (managed.mjs), once; any other agent keeps them here.
   const managed = managedBaseline(env);
   if (!managed) {

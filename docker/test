@@ -714,6 +714,18 @@ docker exec "$d" gp stop restart >/dev/null 2>&1 || true
 check "the next start with a note due gives claude one first prompt that says so" sh -c "for _ in \$(seq 1 60); do docker exec '$d' sh -c 'test \"\$(grep -c . /data/.gp/start-prompt.once)\" = 1 && grep -q \"a note for you is with this message\" /data/.gp/start-prompt.once && pgrep -f \"a note for you is with this message\" >/dev/null' && exit 0; sleep 1; done; exit 1"
 docker rm -f "$d" >/dev/null
 
+# The owner's connected apps (gp apps, docker/gp/apps.mjs): what claude itself does with the choice. With a made-up sign-in to a plan it asks claude.ai for the owner's apps from the start, never once they are
+# off, and again once they are on. Its own debug log says which.
+volume apps
+# shellcheck disable=SC2016 # expands in the container
+asked_for_apps='
+made_up() { printf "%s" "{\"claudeAiOauth\":{\"accessToken\":\"made-up\",\"refreshToken\":\"made-up\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\",\"user:profile\",\"user:mcp_servers\"],\"subscriptionType\":\"max\"}}" >~/.claude/.credentials.json; }
+look() { made_up; rm -f /tmp/log; timeout 60 claude -p hello --max-turns 1 --debug-file /tmp/log >/dev/null 2>&1; grep -m1 -oE "claudeai-mcp\] (Fetching|Disabled via disableClaudeAiConnectors)" /tmp/log; }
+mkdir -p ~/.claude; echo "{\"hasCompletedOnboarding\":true}" >~/.claude.json
+look; gp apps off >/dev/null; look; gp apps on >/dev/null; look'
+got="$(docker run --rm -v "$v:/data" --user node --entrypoint bash "$IMAGE" -c "$asked_for_apps" 2>&1)" || true
+check "claude asks for the owner's connected apps from the start, not once they are off, and again once they are on" test "$got" = "$(printf 'claudeai-mcp] %s\n' Fetching 'Disabled via disableClaudeAiConnectors' Fetching)"
+
 # A box with the managed baseline (a hosted agent's way): the same rules, with auto mode's in the drop-in that root puts in place. The image's own managed
 # settings are taken away first, so that only the drop-in can be where the auto-mode rules come from.
 volume box

@@ -10,7 +10,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure
 const data = mkdtempSync(join(tmpdir(), "gp-guard-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
-const { watch, guardTools, guard, AHEAD_S } = await import("../guard.mjs");
+const { watch, guardTools, guard, AHEAD_S, PAGE } = await import("../guard.mjs");
 const DM = "chan-1";
 const { adapter } = await import("../paths.mjs");
 const { allowedTools, DESTRUCTIVE } = await import(adapter("src/owner-guard.mjs"));
@@ -311,6 +311,144 @@ test("the tools ask for the direct message alone, and keep nothing from another 
   const tools = guardTools({ url: "wss://relay.invalid", signer: {}, authTag: null, channel: DM, Client: FakeClient });
   assert.deepEqual((await tools.since([OWNER], 12)).map((m) => m.id), [inDm.id]);
   assert.deepEqual(asked, [[{ kinds: [9], "#h": [DM], authors: [OWNER], since: 12, limit: 50 }]]);
+});
+
+/** A relay's own reading of a question: `since` and `until` take their own second in, and `limit` keeps the newest. `asked` has each question. */
+function relayOf(events, asked = []) {
+  return class {
+    async open() {
+      return this;
+    }
+    async query([f]) {
+      asked.push(f);
+      return events
+        .filter((m) => f.kinds.includes(m.kind) && f.authors.includes(m.pubkey) && m.tags.some((t) => t[0] === "h" && f["#h"].includes(t[1])) && m.created_at >= f.since && m.created_at <= (f.until ?? Infinity))
+        .sort((a, b) => b.created_at - a.created_at)
+        .slice(0, f.limit)
+        .map(plain);
+    }
+    async publish() {}
+    close() {}
+  };
+}
+/** One start of the watch over the real tools and that relay, of `n` looks; gives the questions it asked and the `/apps` it took. */
+async function start(events, store, { t = T0, n = 2 } = {}) {
+  const asked = [];
+  const took = [];
+  const tools = guardTools({ url: "wss://relay.invalid", signer: {}, authTag: null, channel: DM, Client: relayOf(events, asked), sleep: async () => {} });
+  let i = 0;
+  const sleep = async () => {
+    if (++i >= n) throw Object.assign(new Error("end"), { end: true });
+  };
+  await watch({ tools, owner: OWNER, channel: DM, store, now: () => t, sleep, apps: async (a) => (took.push(a), "ok") }).catch((err) => {
+    if (!err.end) throw err;
+  });
+  return { asked, took };
+}
+const memory = (saved = {}) => ({ saved, load() { return this.saved; }, save(v) { this.saved = plain(v); } });
+
+test("an agent restored from a backup reads each word sent after it, however many messages came later, and once", async () => {
+  for (const later of [PAGE - 1, PAGE, 3 * PAGE + 7]) {
+    reset();
+    const before = Math.floor(T0 / 1000) - 100_000;
+    writeJson(L.guard, { event: sign("/allow all", { at: (before - 10) * 1000 }) });
+    // Two messages in the same second, every ten seconds, so that a page can end between two of one second.
+    const chat = Array.from({ length: later }, (_, k) => sign(`hello ${k}`, { at: (before + 100 + 10 * Math.floor(k / 2)) * 1000 }));
+    const events = [sign("/apps on", { at: (before + 20) * 1000 }), sign("/apps off", { at: (before + 30) * 1000 }), sign("/allow none", { at: (before + 40) * 1000 }), ...chat];
+    const store = memory({ since: before - 1000, handled: [] }); // as an earlier version left it: with no `read`
+    assert.deepEqual((await start(events, store)).took, [{ on: false }], `${later} later messages`);
+    assert.deepEqual(allowedNow(), [], "the /allow none counts too");
+    const again = await start(events, store);
+    assert.deepEqual([again.took, again.asked.length], [[], 2], "a later start asks once a look, and does nothing twice");
+  }
+});
+
+test("a full look is read back to where an earlier one ended and no further, and a page of one second, or a relay that refuses reads or does not know `until`, ends too", async () => {
+  const s0 = Math.floor(T0 / 1000);
+  const chat = Array.from({ length: 6 * PAGE }, (_, k) => sign(`hello ${k}`, { at: (s0 - 10 * k) * 1000 }));
+  const tools = (Client, sleep = async () => {}) => guardTools({ url: "wss://relay.invalid", signer: {}, authTag: null, channel: DM, Client, sleep });
+  const asked = [];
+  const read = s0 - 10 * 2 * PAGE;
+  const found = await tools(relayOf(chat, asked)).since([OWNER], s0 - 1_000_000, read);
+  assert.ok(chat.filter((m) => m.created_at >= read).every((m) => found.some((f) => f.id === m.id)), "nothing after the last look is missed");
+  assert.equal(asked.length, 3);
+  assert.deepEqual(asked.slice(1).map((f) => f.since), [read, read]);
+  const oneSecond = Array.from({ length: PAGE + 5 }, (_, k) => sign(`at once ${k}`));
+  const old = sign("/apps off", { at: T0 - 5000 });
+  assert.ok((await tools(relayOf([...oneSecond, old])).since([OWNER], s0 - 100)).some((m) => m.id === old.id));
+  let calls = 0;
+  const deaf = class extends relayOf(chat) {
+    async query([{ until, ...f }]) {
+      if (++calls > 10) throw new Error("asked without end");
+      return super.query([f]);
+    }
+  };
+  assert.equal((await tools(deaf).since([OWNER], 0)).length, PAGE);
+  // A relay that takes only so many reads at once: the page it refused is asked for again after a wait, and none before it.
+  const waits = [];
+  const untils = [];
+  let refused = 0;
+  const busy = class extends relayOf(chat) {
+    async query([f]) {
+      untils.push(f.until);
+      if (untils.length >= 3 && refused < 2) throw (refused++, new Error("rate-limited: quota exceeded"));
+      return super.query([f]);
+    }
+  };
+  assert.equal((await tools(busy, async (ms) => void waits.push(ms)).since([OWNER], 0)).length, chat.length);
+  assert.deepEqual([untils[2], untils[3]], [untils[4], untils[4]]);
+  assert.ok(waits[2] > waits[1] && waits[3] === waits[2], "a longer wait after a refusal");
+  const gone = class extends relayOf(chat) {
+    async query([f]) {
+      if (f.until !== undefined) throw new Error("the relay is gone");
+      return super.query([f]);
+    }
+  };
+  await assert.rejects(tools(gone).since([OWNER], 0), /the relay is gone/, "no part of a look is taken for the whole");
+});
+
+test("an older page that the relay never gives holds back no newer word: the newest `/allow none` and `/apps off` count at once, and the older ones are read once it does", async () => {
+  reset();
+  const s0 = Math.floor(T0 / 1000);
+  writeJson(L.guard, { event: sign("/allow all", { at: T0 - 900_000 }) });
+  const chat = Array.from({ length: 2 * PAGE }, (_, k) => sign(`hello ${k}`, { at: (s0 - 100 - k) * 1000 }));
+  const events = [sign("/allow none", { at: T0 - 5000 }), sign("/apps off", { at: T0 - 4000 }), ...chat, sign("/allow delete", { at: T0 - 800_000 }), sign("/apps on", { at: T0 - 800_000 })];
+  const store = memory({ since: s0 - 1000, handled: [] });
+  let down = true;
+  const Flaky = class extends relayOf(events) {
+    async query([f]) {
+      if (down && f.until !== undefined) throw new Error("the relay does not answer");
+      return super.query([f]);
+    }
+  };
+  const took = [];
+  const seen = [];
+  const tools = guardTools({ url: "wss://relay.invalid", signer: {}, authTag: null, channel: DM, Client: Flaky, sleep: async () => void seen.push([allowedNow().length, took.length]) });
+  let i = 0;
+  const sleep = async () => {
+    if (++i === 1) assert.equal(store.saved.read, s0 - 1000, "a look that did not end is not counted as read");
+    if (i === 2) down = false;
+    if (i >= 4) throw Object.assign(new Error("end"), { end: true });
+  };
+  await watch({ tools, owner: OWNER, channel: DM, store, now: () => T0, sleep, apps: async (a) => (took.push(a), "ok") }).catch((err) => {
+    if (!err.end) throw err;
+  });
+  assert.deepEqual(seen[0], [0, 1], "both count before an older page is asked for");
+  assert.deepEqual([allowedNow(), took, kept().content], [[], [{ on: false }], "/allow none"], "and the older words change nothing");
+  assert.equal(store.saved.read, s0 - 4 - 60);
+});
+
+test("a look that was cut off is read again, by a new start too", async () => {
+  reset();
+  const h = harness();
+  const word = sign("/allow delete", { at: T0 - 500_000 });
+  h.store.saved = { since: Math.floor(T0 / 1000) - 1000, handled: [] };
+  h.inbox.push(word, sign("hello", { at: T0 }));
+  mkdirSync(L.guard, { recursive: true }); // the word cannot be written
+  h.at(5_000, () => rmSync(L.guard, { recursive: true }));
+  await h.run();
+  assert.ok(h.logs.length > 0);
+  assert.deepEqual(allowedNow(), ["delete"]);
 });
 
 test("gp guard watch opens the owner's direct message as the agent, and reads that one alone; a direct message that cannot be opened ends the command", async () => {

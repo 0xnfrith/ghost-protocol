@@ -158,6 +158,14 @@ Every agent, made the Buzz way or the terminal way, starts the same:
   ```
 
   A model is a full Claude Code model id, such as `claude-sonnet-5-5` or `claude-opus-5-5[1m]`. An alias such as `opus` is refused, since Claude Code reads a model's effort under its full id. An effort is `low`, `medium`, `high`, `xhigh` or `max`, and `default` for either gives Claude Code's own default. Claude Code keeps an effort for each model, so an effort needs a model: the one you name with it, or else the one set now. `--effort` alone fails with `effort-needs-model` when no model is set (after `gp claude model default`, say): name one, as in `gp claude model claude-opus-5-5 --effort low`. The agent restarts to use it and goes on with the same conversation. Your pick lives in the data volume, in Claude Code's own settings (`model`, and `modelSettings.<model>.effortLevel`, in `/data/.claude/settings.json`), so it survives restarts and updates: GHOST Protocol sets its defaults once and never changes a model or effort you picked.
+- **Your connected claude.ai apps.** With the sign-in at an address, the agent has the apps you connected at claude.ai (mail, calendar, files). To turn them all off, and on again (the agent restarts to use it, and the choice is kept across restarts and updates):
+
+  ```sh
+  docker exec gp-my-agent gp apps off
+  docker exec gp-my-agent gp apps on
+  ```
+
+  `gp apps` alone says how it stands. Single apps are chosen at claude.ai, and one you connect later shows up after a restart of the agent.
 - **GHOST Protocol's workspace layout**, in the data volume under `/data/work`: the agent's home `/data/work/agent`, where it runs, and beside it `repos/` (one clone of each repo it works on), `worktrees/` (one worktree per branch), `media/` (large files), `desk/` (scripts waiting for you to run them) and `scratch/` (throwaway files). The agent may read and edit them all without asking. [`docs/layout.md`](layout.md) has the whole layout.
 - **A `CLAUDE.md` in its home** (`/data/work/agent/CLAUDE.md`) that describes that layout, so it knows where things go from its first message. Edit it as you like: once it is edited, or if you put your own there, GHOST Protocol never replaces it. An unedited copy is brought up to date by a newer version.
 

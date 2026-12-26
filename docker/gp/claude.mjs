@@ -84,6 +84,7 @@ import { CLIENT_EFFORTS, flagged as managedBaseline, managedLock, managedModel, 
 import { claudeActive } from "./status.mjs";
 import { firstLine, readStdin, restartAgent } from "./agentctl.mjs";
 import { signedInFast } from "./signedin.mjs";
+import { readSettingsStrict } from "./claudesettings.mjs";
 
 const CLAUDE = () => process.env.GP_CLAUDE || "claude";
 const TOKEN_SHAPE = /^[A-Za-z0-9_\-.]{20,400}$/;
@@ -422,20 +423,6 @@ export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export function effortKey(m) {
   const r = typeof m === "string" && m.length <= 100 ? MODEL_ID.exec(m) : null;
   return r ? r[1] : null;
-}
-
-/** ~/.claude/settings.json, strictly: {} when there is none, else a JSON object, or a bad-settings refusal. */
-function readSettingsStrict() {
-  if (!existsSync(L.claudeSettings)) return {};
-  let v;
-  try {
-    const text = readFileSync(L.claudeSettings, "utf8");
-    v = text.trim() ? JSON.parse(text) : {};
-  } catch {
-    throw new GpError("bad-settings", `${L.claudeSettings} is not valid JSON; fix it by hand first (nothing was written)`);
-  }
-  if (!v || typeof v !== "object" || Array.isArray(v)) throw new GpError("bad-settings", `${L.claudeSettings} is not a JSON object; fix it by hand first (nothing was written)`);
-  return v;
 }
 
 /** The client candidate the agent wrote last, or undefined. */
