@@ -1,8 +1,8 @@
 // gp allow: the senders besides the owner, in one file that the adapter reads again when it changes (BUZZ_ALLOWLIST_FILE, adapters/buzz/src/allowlist.mjs).
 //   gp allow list | add <key, hex or npub1> | remove <key>
 // The owner is not in the file: it is cfg.owner, always allowed, trusted and the operator, and nothing here adds, removes or changes it. A hosted agent's other senders are `order`
-// entries that each pull rewrites, so removing one by hand is refused, and `owner` entries, which the owner added by their own word through the agent's `senders` tool while it took adds
-// (adapters/buzz/src/senders.mjs; it takes none now, and what is there stays) with their signed message beside each, and which nothing here rewrites; the ones added by hand are `local`. On a hosted agent the adapter
+// entries that each pull rewrites, so removing one by hand is refused, and `owner` entries, which the owner added by their own word before the order service kept the list, with their signed message beside
+// each (adapters/buzz/src/senders.mjs): they are handed over to it once (others.mjs), and gone then; the ones added by hand are `local`. On a hosted agent the adapter
 // counts only `order` and proven `owner` entries, so `gp allow add` is refused there. The file's other fields (`used`: the owner's messages
 // already used) are kept as they are. The file is replaced in one step, as the adapter asks.
 import { existsSync } from "node:fs";
@@ -24,10 +24,13 @@ export function ensureAllowlist() {
   if (readJson(L.allowlist).entries === undefined) write([]);
 }
 
-/** The order service's senders after the owner replace the `order` entries; the local and owner ones stay, except one the order now lists. */
-export function setOrderSenders(owner, senders) {
+/**
+ * The order service's senders after the owner replace the `order` entries; the local and owner ones stay, except one the order now lists. With `only`, the `owner` ones go too: the order service has taken them over
+ * (others.mjs), and its list is the one there is. `without` are keys that go, wherever they came from.
+ */
+export function setOrderSenders(owner, senders, { only = false, without = [] } = {}) {
   const order = senders.filter((k) => k !== owner);
-  const kept = readAllowlist().filter((e) => (e.source === "local" || e.source === "owner") && !order.includes(e.pubkey) && e.pubkey !== owner);
+  const kept = readAllowlist().filter((e) => (e.source === "local" || (e.source === "owner" && !only)) && !without.includes(e.pubkey) && !order.includes(e.pubkey) && e.pubkey !== owner);
   write([...order.map((pubkey) => ({ pubkey, source: "order" })), ...kept]);
 }
 
@@ -60,7 +63,7 @@ export async function allow(argv, out) {
   if (pubkey === owner) throw new GpError("owner-fixed", "that is the owner: the owner is always allowed, is not in this list, and nothing here changes it");
   const found = entries.find((e) => e.pubkey === pubkey);
   if (sub === "add") {
-    if (hostedBox()) throw new GpError("hosted-owner-only", "on a hosted agent nobody can be added: it takes messages from its owner, the owner's own agents, and whoever is on the list already");
+    if (hostedBox()) throw new GpError("hosted-owner-only", "on a hosted agent only its owner lets people in: in the agent's tab in Buzz, or by telling the agent");
     if (found) out.kv("ALLOW", "already");
     else if (entries.length >= MAX_ENTRIES) throw new GpError("too-many", `the list holds ${MAX_ENTRIES} senders at most`);
     else (write([...entries, { pubkey, source: "local" }]), out.kv("ALLOW", "added"));

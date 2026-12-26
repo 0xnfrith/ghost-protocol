@@ -40,7 +40,8 @@ export async function fakeOrder({ pack = null } = {}) {
     ownerPubkey: s.ownerPubkey,
     relayUrl: s.relayUrl,
     attestation: s.attestation,
-    senders: s.senders,
+    senders: s.others ? (s.others.on ? [s.ownerPubkey, ...s.others.people] : [s.ownerPubkey]) : s.senders,
+    ...(s.others === undefined ? {} : { others: { ...s.others } }),
     claudeToken: null,
     ...(s.name === undefined ? {} : { name: s.name }),
     ...(s.onboarding === undefined ? {} : { onboarding: s.onboarding }),
@@ -132,6 +133,30 @@ export async function fakeOrder({ pack = null } = {}) {
         s.restoreMarker = b.marker;
       }
       return send(200, { ok: true });
+    }
+    // The owner's switch for other people: `others` is the state the service holds, { on, people, open, rev, available, reason?, imported }, and undefined for a service that has none. Each change asked for is in
+    // `othersAsks`; `othersStatus` (and `othersReason`) answers it with something else. A message changes it once: the same one again is answered with the state as it is.
+    if (req.method === "POST" && req.url === "/v1/machine/others") {
+      if (!agentEvent(req, body)) return refused();
+      const b = JSON.parse(body.toString("utf8"));
+      (s.othersAsks ??= []).push(b);
+      if (!s.others) return send(404, { ok: false, error: "not_found" });
+      if (s.othersStatus) return send(s.othersStatus, { ok: false, error: "refused" });
+      const o = s.others;
+      if (b.before) {
+        if (b.before.some((e) => e.event.created_at > (s.othersUntil ?? Infinity))) return send(400, { ok: false, error: "bad_request" });
+        for (const { key } of b.before) if (!o.people.includes(key)) o.people.push(key);
+        Object.assign(o, { imported: true, on: o.on || b.before.length > 0, rev: o.rev + 1 });
+      } else if (b.event.id !== s.othersWord) {
+        s.othersWord = b.event.id;
+        if (b.on !== undefined) o.on = b.on;
+        o.people = [...o.people.filter((p) => !(b.remove ?? []).includes(p)), ...(b.add ?? [])];
+        o.open = [...o.open.filter((c) => !(b.close ?? []).includes(c)), ...(b.open ?? [])];
+        o.rev += 1;
+      }
+      if (s.othersSlow) await new Promise((r) => setTimeout(r, s.othersSlow)); // made, and answered late
+      const { imported: _, ...others } = o;
+      return send(200, { ok: true, others });
     }
     // The backup routes (gp backup run): `backupKey` is the answer of the key route (a test sets it; `backupHeld` refuses one, as while a restore runs), and each report is
     // kept in `backupsDone`. Each failure told is in `backupsFailed`; `backupFailedStatus` answers it with something else, 404 as a service with no such route.

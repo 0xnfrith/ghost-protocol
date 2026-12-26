@@ -49,7 +49,9 @@ import { acquireLock } from "./lock.mjs";
 import { AnswerMarks, marksFileFor } from "./marks.mjs";
 import { createLog } from "./log.mjs";
 import { channelInfo, directPartners, KIND_GROUP_METADATA } from "./rooms.mjs";
-import { ACTIONS, ADDING_ON, applyChange, KIND_MESSAGE, keyArg, listText as sendersListText, notice, readDoc, REFUSALS, saidRefusal, writeDoc } from "./senders.mjs";
+import { sendersTool as makeSendersTool } from "./senders-tool.mjs";
+import { ListRefresh } from "./list-refresh.mjs";
+import { noteHeard } from "./starter.mjs";
 import { RelayListener } from "./relay.mjs";
 import { join } from "node:path";
 import { parseAdvice, parseTurnEnd, watchTurnEnds } from "./session.mjs";
@@ -70,7 +72,6 @@ import { instructionsFor, skillHandlers } from "./channel-skills.mjs";
 import { AGENT_STATUS_TOOL, LIST_REMINDERS_TOOL, REMOVE_REMINDER_TOOL, SENDERS_TOOL, SET_REMINDER_TOOL, STATUS_TOOL } from "./channel-tools.mjs";
 import { ReminderStore } from "./reminder-store.mjs";
 import { changeNotification, INSTRUCTIONS, messageNotification } from "./notify.mjs";
-import { messageLink } from "./message-link.mjs";
 
 const VERSION = "0.3.0";
 
@@ -353,86 +354,23 @@ function noticePlace(event) {
   return { channel, tags: [["e", root, "", "reply"]] };
 }
 
-/** The `senders` tool: reads the owner's message from the relay, checks it, changes the file, then tells the owner (or undoes it). */
-async function sendersTool(args) {
-  const a = args && typeof args === "object" ? args : {};
-  const refuse = (why) => {
-    log(`senders: refused (${why})`);
-    return toolText(`refused, nothing changed: ${REFUSALS[why]}`, true);
-  };
-  if (config.hostedOwner === undefined) return refuse("no-owner");
-  const action = ACTIONS.includes(a.action) ? a.action : undefined;
-  if (!action) return refuse("usage");
-  if (action === "add" && !ADDING_ON) return refuse("adding-off");
-  let doc;
+// The `senders` tool (src/senders-tool.mjs): the owner's switch for other people, said in the chat.
+const guardFile = setting(process.env, "GP_GUARD_FILE");
+const sendersTool = makeSendersTool({ config, signer, guardFile, isOwnerDm: async (client, channel) => (await ownerDm(client, channel)) !== null, place: noticePlace, log, now });
+
+// The list as the order service has it now, asked for when a message hangs on it (src/list-refresh.mjs): on a hosted agent alone.
+const refresh = sendersOn ? new ListRefresh({ log }) : null;
+
+/** Before a message is given to the session of a hosted agent: one that is not the owner's is noted, for the hook that keeps the owner's connectors shut in somebody else's work (src/starter.mjs). False when it could not be. */
+function admit(meta) {
+  if (!guardFile) return true;
+  const by = meta.workflow_owner ?? meta.author;
+  if (config.hostedOwner !== undefined && (by === config.hostedOwner || meta.own_schedule === "true" || (meta.owners_agent === "true" && meta.shared_agent !== "true"))) return true;
   try {
-    doc = readDoc(config.allowlistFile);
+    noteHeard(guardFile, meta.event_id);
+    return true;
   } catch {
-    return refuse("unwritable");
-  }
-  if (action === "list") return toolText(sendersListText(doc, { hosted: true }));
-  let pubkey;
-  if (action !== "clear") {
-    const k = keyArg(a.pubkey, { owner: config.hostedOwner, self: config.ownPubkey });
-    if (k.refusal) return refuse(k.refusal);
-    pubkey = k.key;
-  }
-  if (typeof a.said !== "string" || !/^[0-9a-f]{64}$/.test(a.said)) return refuse("usage");
-  const client = new RelayClient({ url: config.relayUrl, signer, authTag: config.authTag });
-  try {
-    await client.open();
-    // Only from the agent's own relay: a message given in the call is never believed, it is read here by its id.
-    // With its kind: a relay can search for seconds for an id asked for alone.
-    const found = (await client.query([{ ids: [a.said], kinds: [KIND_MESSAGE], limit: 1 }])).find((e) => e?.id === a.said);
-    const channel = Array.isArray(found?.tags) ? found.tags.find((t) => Array.isArray(t) && t[0] === "h" && typeof t[1] === "string")?.[1] : undefined;
-    const mentioned = Array.isArray(found?.tags) && found.tags.some((t) => Array.isArray(t) && t[0] === "p" && t[1] === config.ownPubkey);
-    const addressed = Boolean(found) && (mentioned || (channel !== undefined && (await ownerDm(client, channel)) !== null));
-    const why = saidRefusal(found, { owner: config.hostedOwner, now: now(), addressed });
-    if (why) return refuse(why);
-    // Read again just before the write, so that a pull of the order service's senders in between is not undone.
-    doc = readDoc(config.allowlistFile);
-    const change = applyChange(doc, { action, pubkey, event: found });
-    if (change.refusal) return refuse(change.refusal);
-    if (!change.changed) return toolText(action === "add" ? "already listed: nothing to change" : "nobody to remove: nothing changed");
-    try {
-      writeDoc(config.allowlistFile, change.doc);
-    } catch {
-      return refuse("unwritable");
-    }
-    const place = noticePlace(found);
-    try {
-      await client.publish({
-        kind: 9,
-        created_at: now(),
-        content: notice({ action, pubkey, link: messageLink(channel, found.id) }),
-        tags: [["h", place.channel], ...place.tags, ["p", config.hostedOwner]],
-      });
-    } catch {
-      // The owner is told of every change, or there is none: the change is undone (its use stays recorded, so it is never replayed).
-      try {
-        const back = readDoc(config.allowlistFile);
-        writeDoc(config.allowlistFile, { ...back, entries: doc.entries });
-      } catch {
-        log("senders: the owner could not be told, and the change could not be undone");
-        if (action === "add") {
-          // Never a sender the owner was not told of: shut them out here, whatever the file says.
-          allowlist.veto(pubkey);
-          return toolText(
-            "your owner could not be told of the add, and it could not be undone: the file still lists them, but you will not take their messages until you restart. Tell your owner at once",
-            true,
-          );
-        }
-        return toolText(`your owner could not be told of the ${action}, and it could not be undone: the ${action} stands. Tell your owner at once`, true);
-      }
-      return refuse("not-told");
-    }
-    log(`senders: ${action}${pubkey ? ` ${pubkey.slice(0, 8)}` : ""} on the owner's message ${found.id.slice(0, 8)}; the owner was told`);
-    return toolText(`done: ${action}${pubkey ? ` ${pubkey}` : ""}. Your owner was told.\n${sendersListText(change.doc, { hosted: true })}`);
-  } catch (err) {
-    log(`senders: ${err instanceof RelayError ? err.message.slice(0, 200) : "failed"}`);
-    return refuse("unavailable");
-  } finally {
-    client.close();
+    return false;
   }
 }
 
@@ -512,6 +450,8 @@ const listener = new RelayListener({
   log,
   allows: (pubkey) => allowlist.allows(pubkey),
   allowsSettled: () => allowlist.settled(),
+  ...(refresh ? { refreshList: (maxAgeMs) => refresh.ask(maxAgeMs) } : {}),
+  admit,
   media: mediaSetting(),
   onFetching: fetchingDots,
   // Every attribute is either from the allowlist or checked by rejectReason

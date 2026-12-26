@@ -4,6 +4,7 @@
 //   gp hosted heartbeat        what the entrypoint repeats: a pull, then `error` if it failed, or `online` if the agent runs
 //   gp hosted pulse           what the entrypoint repeats every few seconds: `busy` while the agent has work, `idle` after it (POST /v1/machine/status), when one is due
 //   gp hosted gifs            the two waking gifs, shipped in the image, put once on the agent's own relay (wakinggifs.mjs); never fails
+//   gp hosted others [change]  whether other people may talk to the agent: a light pull of the list alone, or a change the owner asked for (others.mjs)
 //   gp hosted report <status>  online, error, stopping, busy or idle (POST /v1/machine/status)
 // The agent's key is kept in the volume the moment it arrives, before anything is checked, because it is given once. The token is read from the environment or from the boot
 // file (bootfile.mjs), sent once and never written; the file is removed once the service has answered. Nothing here prints the key, the token, a body the service sent or the pack's address.
@@ -18,7 +19,8 @@ import { agentSigner, hasAgent, keepKey, keySigner } from "./signer.mjs";
 import { pluginOptions, slugOf } from "./setup.mjs";
 import { candidateDir, flagged as managedBaseline, prepare as prepareBaseline } from "./managed.mjs";
 import { adapter } from "./paths.mjs";
-import { ensureAllowlist, setOrderSenders } from "./allow.mjs";
+import { ensureAllowlist } from "./allow.mjs";
+import { handOver, keepOthers, othersCommand, othersFrom, othersReport, sendOwed } from "./others.mjs";
 import { refusePrivateRelay } from "./relayaddr.mjs";
 import { installPack } from "./pack.mjs";
 import { readBootFile, wipeBootFile } from "./bootfile.mjs";
@@ -129,8 +131,10 @@ export function checkConfig(c, { owner = null } = {}) {
   }
   if (c.trendtrack !== undefined && c.trendtrack !== null && typeof c.trendtrack !== "boolean") throw bad("trendtrack is not true, false or null");
   if (c.storage !== undefined && c.storage !== null && typeof c.storage !== "boolean") throw bad("storage is not true, false or null");
+  const others = othersFrom(c.others);
+  if (others === undefined) throw bad("whether other people may talk to the agent is not described");
   // Questions that are not of the shape are none: they never stop the agent from starting.
-  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, backup, trendtrack: c.trendtrack !== false, storage: c.storage === true, toolsUrl: toolsAddress(c.toolsUrl), picture: pictureAddress(c.picture), instructions: c.instructions ?? null, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
+  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, others, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, backup, trendtrack: c.trendtrack !== false, storage: c.storage === true, toolsUrl: toolsAddress(c.toolsUrl), picture: pictureAddress(c.picture), instructions: c.instructions ?? null, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
 }
 
 // What a checked config puts in the volume. The relay is checked first, and a refused one is not written. Nothing here writes the agent's own key. Returns what became of the owner's instructions.
@@ -153,7 +157,7 @@ async function apply(cfg, { lookup }) {
   writeFileAtomic(L.tag, JSON.stringify(cfg.attestation) + "\n", 0o644);
   if (cfg.claudeToken) writeFileAtomic(L.token, cfg.claudeToken + "\n");
   ensureAllowlist();
-  setOrderSenders(cfg.ownerPubkey, cfg.senders);
+  keepOthers({ owner: cfg.ownerPubkey, senders: cfg.senders, others: cfg.others });
   keepQuestions(cfg.onboarding);
   // The key of the machine's own Zernio profile, for the skill that posts (the order service gives it in this answer alone): kept readable by the agent's user only, and gone when the service says none.
   if (cfg.zernioKey) {
@@ -246,18 +250,36 @@ export async function settleRestart({ env = process.env, restart = null, busy = 
   return "restarted";
 }
 
-/** One pull of the config, applied. */
-export async function sync({ fetchImpl = fetch, lookup, steps = null } = {}) {
+// The config as the order service gives it now, checked: for a whole pull (sync) and for one of the list alone (pullOthers).
+async function askConfig({ fetchImpl, wait }) {
   const h = booted();
   if (!h || !hasAgent()) throw new GpError("not-booted", "this volume was not booted from an order service");
-  const res = await request(h.order_url, "GET", "/v1/machine/config", { authorization: await nip98(await agentSigner(), h.order_url, "GET", "/v1/machine/config"), fetchImpl });
+  // What the owner took away and the service does not have yet goes first, so that this answer has it.
+  await sendOwed({ fetchImpl });
+  const res = await request(h.order_url, "GET", "/v1/machine/config", { authorization: await nip98(await agentSigner(), h.order_url, "GET", "/v1/machine/config"), fetchImpl, ...(wait === undefined ? {} : { wait }) });
   // A 5xx is the service being down (its database failing, or the edge with no Worker behind it): no answer. A 4xx, a 401 included, is an answer.
   if (res.status >= 500) throw new GpError("order-unreachable", `the order service is down (it answered ${res.status})`);
   if (res.status !== 200 || res.body?.ok !== true) throw new GpError("config-failed", `the order service did not give the config (it answered ${res.status})`);
   const cfg = checkConfig(res.body.config, { owner: readJson(L.config).owner ?? null });
   if (cfg.agentPubkey !== h.agent_pubkey) throw bad("the agent's key is not this agent's");
+  return { h, cfg };
+}
+
+/** One light pull: whom the agent hears, and nothing else of the config. */
+export async function pullOthers({ fetchImpl = fetch, now = Date.now() } = {}) {
+  const { cfg } = await askConfig({ fetchImpl, wait: 5_000 });
+  ensureAllowlist();
+  const got = keepOthers({ owner: cfg.ownerPubkey, senders: cfg.senders, others: cfg.others }, now);
+  await handOver({ fetchImpl });
+  return got;
+}
+
+/** One pull of the config, applied. */
+export async function sync({ fetchImpl = fetch, lookup, steps = null } = {}) {
+  const { h, cfg } = await askConfig({ fetchImpl });
   steps?.mark("pull");
   const instructions = await apply(cfg, { lookup });
+  await handOver({ fetchImpl });
   steps?.mark("apply");
   const pack = cfg.pack ? await installPack(cfg.pack, h.order_url, { fetchImpl }) : "none";
   steps?.mark("pack");
@@ -276,7 +298,7 @@ export async function reportStatus(status, { fetchImpl = fetch, env = process.en
   const sent = (status === "online" || status === "error") && busyReasons({ env, now, proc }).length > 0 ? "busy" : status;
   // Whether somebody has to sign its Claude in, once the entrypoint knows it.
   const signIn = /^needs-claude\b/.test(existsSync(L.agentState) ? readFileSync(L.agentState, "utf8") : "") ? true : agentRuns() ? false : undefined;
-  const body = JSON.stringify({ status: sent, signIn });
+  const body = JSON.stringify({ status: sent, signIn, others: othersReport() });
   const res = await request(h.order_url, "POST", "/v1/machine/status", { body, authorization: await nip98(await agentSigner(), h.order_url, "POST", "/v1/machine/status", body), fetchImpl });
   if (res.status !== 200) throw new GpError("report-failed", `the order service did not take the status (it answered ${res.status})`);
   writeJson(L.pulse, { status: sent, at: now });
@@ -333,9 +355,9 @@ const sayInstructions = (out, told) => {
   out.kv("INSTRUCTIONS", told.state);
 };
 
-export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, lookup, publish, restart, busy } = {}) {
+export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, lookup, publish, restart, busy, stdin } = {}) {
   const [sub, arg, ...rest] = argv;
-  if (!["start", "sync", "heartbeat", "pulse", "report", "gifs"].includes(sub) || rest.length || (sub === "report") !== (arg !== undefined)) throw new GpError("usage", `usage: gp hosted start | gp hosted sync | gp hosted heartbeat | gp hosted pulse | gp hosted gifs | gp hosted report <${STATUSES.join("|")}>`, 2);
+  if (!["start", "sync", "heartbeat", "pulse", "report", "gifs", "others"].includes(sub) || rest.length || (sub === "others" ? ![undefined, "change"].includes(arg) : (sub === "report") !== (arg !== undefined))) throw new GpError("usage", `usage: gp hosted start | gp hosted sync | gp hosted heartbeat | gp hosted pulse | gp hosted others [change] | gp hosted gifs | gp hosted report <${STATUSES.join("|")}>`, 2);
   out.header();
   if (sub === "gifs") {
     // The waking gifs on the agent's relay (wakinggifs.mjs): only a booted hosted agent, and never a failure of the command.
@@ -348,6 +370,7 @@ export async function hosted(argv, out, { env = process.env, fetchImpl = fetch, 
     out.kv("GIFS", r.result);
     return 0;
   }
+  if (sub === "others") return othersCommand(arg, out, { fetchImpl, stdin, pull: () => pullOthers({ fetchImpl }), publish: publish ?? (await import("./profile.mjs")).publishOnce });
   if (sub === "pulse") {
     const r = await pulse({ env, fetchImpl });
     out.kv("PULSE", r.sent);

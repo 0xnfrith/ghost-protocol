@@ -1,5 +1,5 @@
 {
-  "description": "Ghost Protocol's hooks: the time stamp, auto-pull, the Chrome guard, the Buzz reply guard (and its record of Buzz calls), the Buzz root limit (top-level posts kept short), the Buzz outbox attach (a file the agent attaches put through a key service's outbox), the Buzz destructive-deny (the tools that delete or take away, all allowed unless the owner names some to refuse), the Buzz hosted-guard (for an agent an order service made: those tools, and every Buzz tool not yet checked, the buzz channel's own tools among them, refused unless its owner allowed them with a signed message), the auto-mode drift check, the memory backup's trigger, the session-id and turn-state hooks for install/service/start (turn-state also at StopFailure, which ends a turn an API error cut short), the turn-failed hook (at StopFailure: whoever wrote to the agent on Buzz and has no answer is told why, once an hour at most in each thread), the work ledger (what a turn left running, from the Stop and SubagentStop input, for the pulse's busy answer) and the resume note (a resumed session is told which of that work a stop cut off), the load proof (which rule files a start found, in a file and on Buzz), the Buzz rules (how to behave on Buzz, put into each session's context), the memory-size note (the agent tells its operator once when its auto memory passes a limit; no limit is set by default), the glossary warn (a retired name in a file or a Buzz message, flagged once per session from a glossary the operator placed), the guards (a secret or a card number in a Buzz message, a command that prints the environment, a wrapped or cut Buzz link, an owner's id with no plain name, a message to someone else not marked as the agent's, an approval ask out of its shape, a message that says it is late or puts work off, a note of where the owner's private key is kept), and unattended mode's permission hook. See hooks/README.md.",
+  "description": "Ghost Protocol's hooks: the time stamp, auto-pull, the Chrome guard, the Buzz reply guard (and its record of Buzz calls), the Buzz root limit (top-level posts kept short), the Buzz outbox attach (a file the agent attaches put through a key service's outbox), the Buzz destructive-deny (the tools that delete or take away, all allowed unless the owner names some to refuse), the Buzz hosted-guard (for an agent an order service made: those tools, and every Buzz tool not yet checked, the buzz channel's own tools among them, refused unless its owner allowed them with a signed message), the Buzz others-guard (for the same agent, when its owner lets other people talk to it: in work that somebody else began, the owner's connectors, unless the owner opened one, and the agent's settings are refused), the auto-mode drift check, the memory backup's trigger, the session-id and turn-state hooks for install/service/start (turn-state also at StopFailure, which ends a turn an API error cut short), the turn-failed hook (at StopFailure: whoever wrote to the agent on Buzz and has no answer is told why, once an hour at most in each thread), the work ledger (what a turn left running, from the Stop and SubagentStop input, for the pulse's busy answer) and the resume note (a resumed session is told which of that work a stop cut off), the load proof (which rule files a start found, in a file and on Buzz), the Buzz rules (how to behave on Buzz, put into each session's context), the memory-size note (the agent tells its operator once when its auto memory passes a limit; no limit is set by default), the glossary warn (a retired name in a file or a Buzz message, flagged once per session from a glossary the operator placed), the guards (a secret or a card number in a Buzz message, a command that prints the environment, a wrapped or cut Buzz link, an owner's id with no plain name, a message to someone else not marked as the agent's, an approval ask out of its shape, a message that says it is late or puts work off, a note of where the owner's private key is kept), and unattended mode's permission hook. See hooks/README.md.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -18,6 +18,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/notes\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/others-guard\"",
+            "timeout": 5
           }
         ]
       }
@@ -49,6 +54,16 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/hosted-guard\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^(mcp__.+|ListMcpResourcesTool|ReadMcpResourceTool|ReadMcpResourceDirTool|CronCreate|ScheduleWakeup|RemoteTrigger|SendMessage|Bash|Monitor|Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/others-guard\"",
             "timeout": 5
           }
         ]
@@ -147,6 +162,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/memory-size\"",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/others-guard\"",
+            "timeout": 5
           }
         ]
       }
@@ -157,6 +177,11 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/work-ledger\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/others-guard\"",
             "timeout": 5
           }
         ]
@@ -179,6 +204,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/turn-failed\"",
             "timeout": 40
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/others-guard\"",
+            "timeout": 5
           }
         ]
       }
@@ -209,6 +239,11 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/buzz-rules\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/others-guard\"",
             "timeout": 5
           }
         ]

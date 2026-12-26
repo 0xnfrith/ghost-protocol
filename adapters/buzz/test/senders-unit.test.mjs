@@ -8,7 +8,8 @@ import { test } from "node:test";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { npubEncode } from "nostr-tools/nip19";
 import { parseAllowlistFile, SenderAllowlist } from "../src/allowlist.mjs";
-import { applyChange, askedFor, keyArg, keysNamed, notice, ownerEntry, proofHolds, readDoc, saidRefusal, SAID_LIFE_S, useOf, writeDoc } from "../src/senders.mjs";
+import { askedFor, keyArg, keysNamed, namesConnector, ownerEntry, proofHolds, saidRefusal, SAID_LIFE_S, saysYes, useOf } from "../src/senders.mjs";
+import { listText, notice } from "../src/senders-tool.mjs";
 
 const person = () => {
   const secret = generateSecretKey();
@@ -55,57 +56,44 @@ test("saidRefusal: found, signed, a chat message in a room, the owner's, not ahe
   assert.equal(saidRefusal(said(owner), { ...ok, addressed: false }), "not-addressed");
 });
 
-test("applyChange: add, remove and clear; each use of a message once; the order's entries are the order's", () => {
-  const e = said(owner, { tags: [["h", "dm-1"], ["p", alice.pubkey], ["p", bob.pubkey]] });
-  let doc = { entries: [{ pubkey: "c3".repeat(32), source: "order" }], used: [] };
-  let r = applyChange(doc, { action: "add", pubkey: alice.pubkey, event: e });
-  assert.deepEqual([r.changed, r.refusal, r.doc.entries.at(-1)], [true, null, { pubkey: alice.pubkey, source: "owner", event: e }]);
-  assert.deepEqual(r.doc.used, [useOf(e.id, "add", alice.pubkey)]);
-  doc = r.doc;
-  assert.equal(applyChange(doc, { action: "add", pubkey: alice.pubkey, event: e }).refusal, "used", "the same change twice");
-  r = applyChange(doc, { action: "add", pubkey: bob.pubkey, event: e });
-  assert.equal(r.changed, true, "one message may add two people it names");
-  doc = r.doc;
-  assert.equal(applyChange(doc, { action: "add", pubkey: "d4".repeat(32), event: e }).refusal, "not-named");
-  assert.equal(applyChange(doc, { action: "remove", pubkey: "c3".repeat(32), event: said(owner, { content: "remove them", tags: [["h", "x"], ["p", "c3".repeat(32)]] }) }).refusal, "order-managed");
-  assert.equal(applyChange(doc, { action: "remove", pubkey: "e5".repeat(32), event: said(owner, { content: "remove them", tags: [["h", "x"], ["p", "e5".repeat(32)]] }) }).refusal, "not-listed");
-  const stop = said(owner, { content: "stop listening to her", tags: [["h", "dm-1"], ["p", alice.pubkey]], at: NOW - 5 });
-  r = applyChange(doc, { action: "remove", pubkey: alice.pubkey, event: stop });
-  assert.deepEqual([r.changed, r.doc.entries.map((x) => x.pubkey)], [true, ["c3".repeat(32), bob.pubkey]]);
-  const clear = said(owner, { content: "only me from now on", tags: [["h", "dm-1"]] });
-  r = applyChange(r.doc, { action: "clear", event: clear });
-  assert.deepEqual([r.changed, r.doc.entries], [true, [{ pubkey: "c3".repeat(32), source: "order" }]]);
-  assert.equal(applyChange(r.doc, { action: "clear", event: said(owner, { content: "clear it again", tags: [["h", "dm-1"]] }) }).changed, false, "nothing left to clear");
-  const full = { entries: Array.from({ length: 64 }, (_, i) => ({ pubkey: i.toString(16).padStart(64, "0"), source: "order" })), used: [] };
-  assert.equal(applyChange(full, { action: "add", pubkey: alice.pubkey, event: e }).refusal, "too-many");
+test("askedFor: the owner's words must ask for the action; a word to stop never gives anything, and \"don't forget to\" is none", () => {
+  const cases = {
+    add: [["let @Alice talk to you", "you can listen to Alice too", "Please ADD her", "allow her in", "take messages from her", "add her and don't forget to greet her", "I'm off today, so let her talk to you"],
+      ["don't listen to @Alice", "Don\u2019t listen to her", "stop listening to her", "never let her in", "and Alice", "", "don't forget: never add her", "don't forget: @Alice is not allowed to talk to you", "forget her, she needs no answer", "let me know what @Alice wrote", "answer @Alice", "let's reply to @Alice", "let\u2019s write to @Alice", "let\nme see what @Alice said", "let us thank @Alice", "what is the address of @Alice", "additional work for @Alice"]],
+    remove: [["stop listening to her", "remove her", "don't listen to @Alice", "no longer take her messages", "block her", "she is not allowed to talk to you"], ["let her talk to you", "hello", "she is fine", "don't forget to greet her"]],
+    on: [["yes", "ok, @Alice", "turn it on", "let @Alice talk to you"], ["don't turn it on", "hello", "not yet", "do not allow that"]],
+    off: [["turn it off", "only me from now on", "stop listening to everyone", "nobody but me", "clear the list", "don't let other people talk to you"], ["hi", "everyone can talk to you", "remove her", "thanks for that"]],
+    open: [["they may see my calendar", "open the calendar for them", "let the others use my calendar"], ["don't show them my calendar", "what is in my calendar?", "can you look at my calendar and tell him?", "let me know when they come, it is in my calendar", "give me their dates from my calendar", "open my calendar", "yes, the calendar too", "he opened my calendar", "let's check my calendar and tell them", "they shared a calendar"]],
+    close: [["close the calendar for them", "don't share my calendar", "no longer the calendar"], ["let them see my calendar"]],
+  };
+  for (const [action, [yes, no]] of Object.entries(cases)) {
+    for (const t of yes) assert.equal(askedFor(said(owner, { content: t }), action), true, `${action}: ${t}`);
+    for (const t of no) assert.equal(askedFor(said(owner, { content: t }), action), false, `${action}: ${t}`);
+  }
+  assert.equal(askedFor(said(owner), "list"), false);
+  for (const [t, expected] of [["yes, @Alice", true], ["ok", true], ["turn it on", true], ["let Bob talk to you too", false], ["yes, but not yet", false], ["no, rather not turn it on", false], ["ok, later", false], ["No! I won\u2019t switch it on", false], ["hold on, sure about it?", false]]) assert.equal(saysYes(said(owner, { content: t })), expected, t);
 });
 
-test("askedFor: the owner's words must ask for the action; a word to stop is never an add", () => {
+test("namesConnector: by a word of the connector's own name", () => {
   const m = (content) => said(owner, { content });
-  for (const t of ["let @Alice talk to you", "you can listen to Alice too", "Please ADD her", "allow her in", "take messages from her"]) assert.equal(askedFor(m(t), "add"), true, t);
-  for (const t of ["don't listen to @Alice", "Don\u2019t listen to her", "stop listening to her", "never let her in", "and Alice", ""]) assert.equal(askedFor(m(t), "add"), false, t);
-  for (const t of ["stop listening to her", "remove her", "don't listen to @Alice", "no longer take her messages", "block her"]) assert.equal(askedFor(m(t), "remove"), true, t);
-  for (const t of ["let her talk to you", "hello", "she is fine"]) assert.equal(askedFor(m(t), "remove"), false, t);
-  for (const t of ["clear the list", "only me from now on", "stop listening to everyone", "nobody but me"]) assert.equal(askedFor(m(t), "clear"), true, t);
-  for (const t of ["hi", "thanks for that", "remove her"]) assert.equal(askedFor(m(t), "clear"), false, t);
-  assert.equal(askedFor(m("let her in"), "list"), false);
+  for (const [t, c, expected] of [
+    ["they may see my calendar", "claude_ai_Google_Calendar", true], ["open my mail", "claude_ai_Gmail", true], ["open Gmail", "claude_ai_Gmail", true], ["share the drive", "claude_ai_Google_Drive", true],
+    ["they may see my calendar", "claude_ai_Gmail", false], ["open google for them", "claude_ai_Google_Drive", false], ["yes", "notion", false], ["notion is fine", "notion", true],
+  ]) assert.equal(namesConnector(m(t), c), expected, `${t}: ${c}`);
 });
 
-test("applyChange: a message that does not ask for the action changes nothing; one message makes one kind of change", () => {
-  let doc = { entries: [], used: [] };
-  const no = said(owner, { content: "don't listen to her", tags: [["h", "dm-1"], ["p", alice.pubkey]] });
-  assert.deepEqual([applyChange(doc, { action: "add", pubkey: alice.pubkey, event: no }).refusal], ["not-asked"], "a no is never an add");
-  const hello = said(owner, { content: "hello", tags: [["h", "dm-1"]] });
-  assert.equal(applyChange({ entries: [{ pubkey: alice.pubkey, source: "owner", event: said(owner) }], used: [] }, { action: "clear", event: hello }).refusal, "not-asked", "any message is not a clear");
-  const both = said(owner, { content: "let her talk to you, and stop listening to Bob later", tags: [["h", "dm-1"], ["p", alice.pubkey], ["p", bob.pubkey]] });
-  const yes = said(owner, { content: "let her and Bob talk to you", tags: [["h", "dm-1"], ["p", alice.pubkey], ["p", bob.pubkey]] });
-  let r = applyChange(doc, { action: "add", pubkey: alice.pubkey, event: yes });
-  assert.equal(r.changed, true);
-  doc = r.doc;
-  assert.equal(applyChange(doc, { action: "add", pubkey: bob.pubkey, event: yes }).changed, true, "the same kind of change for a second key it names");
-  assert.equal(applyChange(doc, { action: "remove", pubkey: alice.pubkey, event: yes }).refusal, "used", "the add's message is not a remove's");
-  assert.equal(applyChange(doc, { action: "clear", event: yes }).refusal, "used", "nor a clear's");
-  assert.equal(applyChange(doc, { action: "add", pubkey: alice.pubkey, event: both }).refusal, "not-asked", "an add with a word to stop in it is refused");
+test("notice and list: fixed words, keys as npubs, and that a person let in can't wake the agent and has to mention it", () => {
+  const npub = npubEncode(alice.pubkey);
+  const state = { on: true, people: [alice.pubkey], open: ["cal"], seen: ["cal", "mail"], available: true };
+  for (const action of ["on", "add"]) assert.match(notice({ action, people: [alice.pubkey], link: "LINK", state }), new RegExp(`^At your word \\(LINK\\), .*${npub}.*can't wake me.*mention me with @, also in a direct message`));
+  assert.match(notice({ action: "remove", people: [alice.pubkey], link: "L" }), new RegExp(`no longer take messages from ${npub}, unless it is one of your own agents\\.$`));
+  assert.match(notice({ action: "off", link: "L" }), /from you and your own agents alone now.*kept for the next time/);
+  assert.match(notice({ action: "open", connectors: ["cal"], link: "L" }), /now use cal for the other people/);
+  assert.match(notice({ action: "close", connectors: ["cal"], link: "L" }), /no longer use cal for other people/);
+  const shown = listText(state);
+  assert.match(shown, /talk to you: on\..*1 of 7.*open for them: cal\. Connectors you have used, all shut for them: mail\.\nThey can't wake you while you sleep, and they have to mention you with @, also in a direct message with you\./s);
+  assert.match(listText({ on: false, paused: true, reason: "plan", people: [alice.pubkey], open: [] }), /paused, because I work on your Claude plan/);
+  assert.match(listText(null), /has no switch for other people yet.*may still be heard/);
 });
 
 test("keyArg: hex or npub1; the owner's key and the agent's own are refused", () => {
@@ -115,25 +103,6 @@ test("keyArg: hex or npub1; the owner's key and the agent's own are refused", ()
   assert.deepEqual(keyArg(undefined, ctx), { refusal: "bad-key" });
   assert.deepEqual(keyArg(owner.pubkey, ctx), { refusal: "owner-key" });
   assert.deepEqual(keyArg(agent.pubkey, ctx), { refusal: "own-key" });
-});
-
-test("notice: fixed words with the key as an npub and the owner's own message; nothing of the message's text", () => {
-  const n = notice({ action: "add", pubkey: alice.pubkey, link: "LINK" });
-  assert.equal(n, `At your word (LINK), I now take messages from ${npubEncode(alice.pubkey)}, as I take yours. To undo it, tell me to stop listening to them.`);
-  assert.match(notice({ action: "remove", pubkey: alice.pubkey, link: "L" }), /^At your word \(L\), I no longer take messages from npub1[0-9a-z]+, unless it is one of your own agents\.$/);
-  assert.match(notice({ action: "clear", link: "L" }), /from you and your own agents alone now/);
-});
-
-test("the file: written in one step, 0644, keeping its other fields and the last 500 uses; a missing one reads as empty", () => {
-  const dir = mkdtempSync(join(tmpdir(), "senders-"));
-  const file = join(dir, "allowlist.json");
-  assert.deepEqual(readDoc(file), { entries: [], used: [] });
-  writeDoc(file, { entries: [{ pubkey: alice.pubkey, source: "local" }], used: Array.from({ length: 600 }, (_, i) => String(i)), other: 1 });
-  const back = readDoc(file);
-  assert.deepEqual([back.entries.length, back.used.length, back.used[0], back.other], [1, 500, "100", 1]);
-  assert.equal(statSync(file).mode & 0o777, 0o644);
-  writeFileSync(file, "not json");
-  assert.throws(() => readDoc(file));
 });
 
 // A hosted agent's file as the tool writes it: each `owner` entry's message mentions the agent (addressed) and its add is in `used`.
@@ -188,15 +157,6 @@ test("ownerEntry (b): an owner's later remove, or clear, beats an older add, so 
   // a newer add after the remove counts
   const again = addOf(alice.pubkey, { at: NOW - 100 });
   assert.equal(ownerEntry({ ...base, event: again, used: [...used, useOf(again.id, "add", alice.pubkey)], removed: [{ pubkey: alice.pubkey, event: remove }] }), "yes");
-});
-
-test("applyChange keeps each remove and clear with the owner's message", () => {
-  const add = addOf(alice.pubkey);
-  let doc = applyChange({ entries: [], used: [] }, { action: "add", pubkey: alice.pubkey, event: add }).doc;
-  assert.equal(doc.removed, undefined);
-  const remove = said(owner, { content: "stop", tags: [["h", "dm-1"], ["p", alice.pubkey]], at: NOW - 5 });
-  doc = applyChange(doc, { action: "remove", pubkey: alice.pubkey, event: remove }).doc;
-  assert.deepEqual(doc.removed, [{ pubkey: alice.pubkey, event: remove }]);
 });
 
 test("hosted: the allowlist lets in a proven sender, live, and no hand edit of the file adds or re-adds one; a 'no' that waits for the owner's DM is not settled", () => {

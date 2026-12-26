@@ -13,25 +13,30 @@
           "skill": {
             "name": "senders",
             "file": "adapters/buzz/skills/senders.md",
-            "description": "List who you listen to besides your owner and their own agents, or take someone off (remove or clear), only on your owner's own recent message asking for it. Nobody can be added. Use it when your owner asks who can talk to you, or to start or stop listening to someone.",
-            "human": "Shows who this agent takes messages from besides its owner and the owner's own agents, and takes people off that list only when the owner asks for it in a message. Nobody can be added.",
-            "human_stamp": "a081ad580ad2b5e0"
+            "description": "Turn on or off whether other people than your owner may talk to you, pick who, and open your owner's connectors for them, only on your owner's own recent message asking for it. Use it when your owner asks who can talk to you, wants to let someone in or shut someone out, or asks what others may use.",
+            "human": "Lets the owner say in the chat whether other people may talk to this agent, who, and which connectors it may use for them. Off at first; only the owner changes it.",
+            "human_stamp": "a7d6afbcbc6cf8f4"
           },
           "params": [
             {
               "name": "action",
-              "note": "required, one of list, add, remove, clear",
+              "note": "required, one of list, on, off, add, remove, open, close",
               "description": ""
             },
             {
-              "name": "pubkey",
-              "note": "optional, string",
-              "description": "remove: the person's public key (64 hex or npub1), as your owner's message names it."
+              "name": "people",
+              "note": "optional, array",
+              "description": "on, add and remove: the people's public keys (64 hex or npub1), as your owner's message names them."
+            },
+            {
+              "name": "connectors",
+              "note": "optional, array",
+              "description": "open and close: the connectors' names, as the list gives them."
             },
             {
               "name": "said",
               "note": "optional, string",
-              "description": "remove and clear: the event id (64 hex) of your owner's message that asks for it."
+              "description": "All but list: the event id (64 hex) of your owner's message that asks for it."
             }
           ],
           "evals": []

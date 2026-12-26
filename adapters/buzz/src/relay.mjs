@@ -44,6 +44,7 @@ import { verifyEvent } from "nostr-tools/pure";
 import { describeRefusal, isRefusal, needsNostrHttpAuth, RelaySocket } from "./socket.mjs";
 import { channelInfo, directPartners, KIND_GROUP_MEMBERS, KIND_GROUP_METADATA, memberships, roomsFor } from "./rooms.mjs";
 import { npubEncode } from "nostr-tools/nip19";
+import { NEW_MS, STILL_MS } from "./list-refresh.mjs";
 import { attachmentsOf, contentMentions, KIND_PROFILE, mentionsOf, OVERLAY_KINDS, overlaysFor, profileNames } from "./extras.mjs";
 import { fetchMedia, MEDIA_TIMEOUT_MS, MediaError } from "./media.mjs";
 import { OWNER_AGENTS_MAX, OWNER_AGENTS_WINDOW_S, OwnerAgents } from "./owner-agents.mjs";
@@ -556,6 +557,10 @@ export function entryCost(entry) {
 
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+/** How many messages wait for a newer list at once, and how often each is asked again, about a minute apart. */
+const WAITING_MAX = 50;
+const WAITING_TRIES = 5;
+
 export class RelayListener {
   /**
    * @param {object} o
@@ -571,6 +576,8 @@ export class RelayListener {
    * @param {(pubkey: string) => boolean} [o.allows] the sender allowlist; everyone when absent
    * @param {() => boolean} [o.allowsSettled] whether the allowlist's last "no" was definite
    *   (its file read cleanly); only a definite refusal is recorded. Always, when absent
+   * @param {(maxAgeMs: number) => Promise<{fresh: boolean, againMs: number}>} [o.refreshList] a hosted agent's: a fresh word of its order service on the list (src/list-refresh.mjs)
+   * @param {(meta: object) => boolean} [o.admit] asked last, with a notification's attributes: false keeps the message out, to be asked again by a catch-up. Always true when absent
    * @param {string} [o.hostedOwner] a hosted agent's owner: their other agents are heard too, with no list (src/owner-agents.mjs)
    * @param {import('./state.mjs').State} o.state
    * @param {(event: object, info: {catchUp: boolean, channel: string, dm: boolean, context?: object}) => object} o.format builds the notification
@@ -616,6 +623,10 @@ export class RelayListener {
     this.allows = o.allows ?? (() => true);
     this.allowsSettled = o.allowsSettled ?? (() => true);
     this.hostedOwner = o.hostedOwner;
+    this.refreshList = o.refreshList ?? null;
+    this.admit = o.admit ?? (() => true);
+    this.waiting = new Map(); // id -> { event, catchUp, tries }: refused by a list that may be too old to know them, and asked again
+    this.askAgain = null;
     this.ownerAgents = new OwnerAgents({ owner: o.hostedOwner, read: (filters) => this.query(filters, THREAD_QUERY_TIMEOUT_MS) });
     this.state = o.state;
     this.format = o.format;
@@ -662,6 +673,9 @@ export class RelayListener {
     clearInterval(this.watchdog);
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+    clearTimeout(this.askAgain);
+    this.askAgain = null;
+    this.waiting.clear();
     this.abandonSocket();
   }
 
@@ -1345,12 +1359,17 @@ export class RelayListener {
           const sender = this.senderOf(event);
           const ownSchedule = sender.owner !== undefined && sender.owner === this.ownPubkey;
           const standing = ownSchedule ? this.ownScheduleStanding() : await this.standingOf(sender.key);
+          if (!standing.heard && standing.againMs > 0 && this.askLater(event, catchUp, standing.againMs)) {
+            this.log(`holding ${id}: its sender is not on the list, which may be too old to know them`);
+            continue;
+          }
+          this.waiting.delete(id);
           if (!standing.heard) {
             this.log(`skipped ${id}: ${standing.why ?? notAllowedReason(event, sender)}`);
             // Kept only when definite: a "no" while the allowlist file or the
             // sender's profile cannot be read is asked again by the next catch-up.
             if (standing.definite) this.rememberRefused(event);
-            else this.log(`not keeping ${id} as refused: the allowlist file was not read cleanly, or the sender's profile could not be read, so a catch-up asks again`);
+            else this.log(`not keeping ${id} as refused: the allowlist file was not read cleanly, the sender's profile could not be read or the order service gave no newer list, so a catch-up asks again`);
             continue;
           }
           const channel = channelOf(event, this.channels);
@@ -1370,12 +1389,17 @@ export class RelayListener {
               context: details.context,
               workflowOwner: sender.owner,
               ownersAgent: standing.ownersAgent,
+              sharedAgent: standing.sharedAgent,
               ownSchedule,
               details,
             });
           } catch {
             this.log(`skipped ${id}: could not be formatted`);
             this.remember(event);
+            continue;
+          }
+          if (!this.admit(notification.params.meta)) {
+            this.log(`skipped ${id}: the note of who sent it could not be kept, so it is not given to the agent; a catch-up asks again`);
             continue;
           }
           try {
@@ -1430,11 +1454,16 @@ export class RelayListener {
         channel,
         change: canvas ? "canvas" : "note",
         ownersAgent: standing.ownersAgent,
+              sharedAgent: standing.sharedAgent,
         details: { names, channelName: channel ? await this.channelName(channel) : "" },
       });
     } catch {
       this.log(`skipped ${id}: could not be formatted`);
       this.remember(event);
+      return true;
+    }
+    if (!this.admit(notification.params.meta)) {
+      this.log(`skipped ${id}: the note of who sent it could not be kept`);
       return true;
     }
     try {
@@ -1456,14 +1485,45 @@ export class RelayListener {
    * whether it is `definite`, and `why` when it is not the allowlist's.
    */
   async standingOf(key) {
-    if (this.allows(key)) return { heard: true, ownersAgent: false };
-    const settled = this.allowsSettled(); // of the "no" just given, before anything else asks
+    if (this.allows(key)) {
+      // The owner may have shut them out a moment ago: a list of ten seconds is asked for, and the last known one holds while there is none.
+      const always = !this.refreshList || key === this.hostedOwner || this.trusted.has(key);
+      if (!always) await this.refreshList(STILL_MS);
+      if (always || this.allows(key)) return { heard: true, ownersAgent: false };
+    }
+    let settled = this.allowsSettled(); // of the "no" just given, before anything else asks
     const is = await this.ownerAgents.ask(key);
-    if (is !== "yes") return { heard: false, definite: settled && is === "no" };
+    if (is !== "yes") {
+      // The owner may have let them in a moment ago. Only a word of the order service that is newer than the message is the last one.
+      let againMs = 0;
+      if (this.refreshList) {
+        const got = await this.refreshList(NEW_MS);
+        if (this.allows(key)) return { heard: true, ownersAgent: false };
+        settled = this.allowsSettled() && got.fresh;
+        againMs = got.againMs;
+      }
+      return { heard: false, definite: settled && is === "no", againMs };
+    }
     if (this.state.fromOwnerAgents(OWNER_AGENTS_WINDOW_S) >= OWNER_AGENTS_MAX) {
       return { heard: false, definite: true, why: `the owner's other agents sent ${OWNER_AGENTS_MAX} messages with no word from the owner; not heard until the owner writes, or a day passes` };
     }
-    return { heard: true, ownersAgent: true };
+    return { heard: true, ownersAgent: true, sharedAgent: this.ownerAgents.shared(key) };
+  }
+
+  /** Holds a message whose sender the list may be too old to know, and asks once more in `ms`: false when it has been asked enough, or too many wait. */
+  askLater(event, catchUp, ms) {
+    const tries = this.waiting.get(event.id)?.tries ?? 0;
+    if (tries >= WAITING_TRIES || (tries === 0 && this.waiting.size >= WAITING_MAX)) return false;
+    this.waiting.set(event.id, { event, catchUp, tries: tries + 1 });
+    if (this.askAgain === null) {
+      this.askAgain = setTimeout(() => {
+        this.askAgain = null;
+        if (this.stopped) return;
+        for (const w of [...this.waiting.values()].sort((a, b) => a.event.created_at - b.event.created_at)) this.enqueue([w.event], w.catchUp);
+      }, ms);
+      this.askAgain.unref?.();
+    }
+    return true;
   }
 
   /** Whether one more message of the agent's own schedules is taken: within OWN_SCHEDULE_HOUR and OWN_SCHEDULE_DAY, so that one that answers itself comes to an end. */

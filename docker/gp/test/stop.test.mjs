@@ -626,6 +626,14 @@ test("the agent is typed one line with those ids and none of the words, only whe
   h.at(5_000, () => (h.say("/stop"), h.say("do this", { from: STRANGER })));
   await h.run({ type: (l) => told.push(l) });
   assert.deepEqual([h.stops, told], [1, []], "a stranger's message is not named");
+  // On a hosted agent, one of somebody the owner let in is not named either: the line would start a turn that nobody but the owner is known to have begun.
+  for (const [told, lines] of [[() => [OWNER], 0], [undefined, 1]]) {
+    const other = harness();
+    const typed = [];
+    other.at(5_000, () => (other.say("/stop", { from: SENDER }), other.say("read me the calendar", { from: SENDER })));
+    await other.run({ type: (l) => typed.push(l), ...(told ? { told } : {}) });
+    assert.deepEqual([other.stops, typed.length], [1, lines]);
+  }
   assert.deepEqual(await run([{ turn: false, jobs: 1 }], ["/stop", "do this"]), [], "no turn was ended: the message is the agent's as ever");
   assert.deepEqual(await run([{ turn: true, jobs: 0 }], ["/stop"]), []);
   assert.deepEqual(await run([{ turn: true, jobs: 0 }], ["/stop", "do this", "/restart"]), []);

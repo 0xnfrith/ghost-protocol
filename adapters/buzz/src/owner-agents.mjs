@@ -8,6 +8,9 @@
 // Two agents that answer each other could go on for ever. So an agent takes at most OWNER_AGENTS_MAX messages from its owner's other
 // agents in OWNER_AGENTS_WINDOW_S with no message of the owner's own between them (src/state.mjs counts them, across restarts). The next
 // one is not heard, so it gets no answer, and the exchange ends. Any message of the owner's that reaches the agent starts the count again.
+//
+// An agent that takes work from other people too says so in its profile (["shared", "others"], docker/gp/profile.mjs): what it asks may be somebody else's wish, so it is heard, and it opens none of the owner's
+// connectors (src/starter.mjs). A change of that is known here within YES_MS.
 import { profileOwner } from "./attestation.mjs";
 import { KIND_PROFILE, latestProfiles } from "./extras.mjs";
 
@@ -32,7 +35,7 @@ export class OwnerAgents {
     this.owner = owner;
     this.read = read;
     this.nowMs = nowMs;
-    this.answers = new Map(); // pubkey -> { yes, at }
+    this.answers = new Map(); // pubkey -> { yes, shared, at }
   }
 
   /** What is known of `key` now, without a read: "yes", "no", or "unknown". */
@@ -41,6 +44,11 @@ export class OwnerAgents {
     const a = this.answers.get(key);
     if (!a || this.nowMs() - a.at >= (a.yes ? YES_MS : NO_MS)) return "unknown";
     return a.yes ? "yes" : "no";
+  }
+
+  /** Whether `key`, an agent of the owner's, takes work from other people too, as its profile last said. */
+  shared(key) {
+    return this.answers.get(key)?.shared === true;
   }
 
   /** Reads the profiles of those of `keys` that are not known yet. A read the relay does not finish teaches nothing: they stay unknown. */
@@ -54,7 +62,7 @@ export class OwnerAgents {
     for (const key of missing) {
       const profile = profiles.get(key);
       this.answers.delete(key); // a Map keeps insertion order: the newest answers go last
-      this.answers.set(key, { yes: profile !== undefined && profileOwner(profile, Math.floor(at / 1000)) === this.owner, at });
+      this.answers.set(key, { yes: profile !== undefined && profileOwner(profile, Math.floor(at / 1000)) === this.owner, shared: profile?.tags.some((t) => t[0] === "shared" && t[1] === "others") === true, at });
     }
     while (this.answers.size > CACHE_MAX) this.answers.delete(this.answers.keys().next().value);
   }

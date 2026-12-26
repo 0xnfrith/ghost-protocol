@@ -241,9 +241,9 @@ export async function takeOrderStop({ fetchImpl = fetch } = {}) {
 /**
  * The watch. `tools` is { since(authors, seconds) -> messages, react(message, content) }, `who()` the keys whose words count (the owner and the allowlist), `stop()` the stop. Each message
  * of those keys that is only the words is stopped for and reacted to once; `store` keeps the start and what was handled, so that a restart answers nothing twice. `agent` is the agent's own key, and `type`
- * types a line to it (after() says when).
+ * types a line to it (after() says when). That line names the messages of the keys of `told()` alone: it carries nobody's name to the hook that keeps who began the agent's work, so on a hosted agent it is the owner's.
  */
-export async function watch({ tools, who, stop, owner, store, orderStop, restart = restartNow, signOut: leave = async () => null, change = async () => null, agent, type = typeIntoClaude, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
+export async function watch({ tools, who, told = who, stop, owner, store, orderStop, restart = restartNow, signOut: leave = async () => null, change = async () => null, agent, type = typeIntoClaude, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   const since = Number.isInteger(saved.since) ? saved.since : Math.floor(now() / 1000);
@@ -262,7 +262,8 @@ export async function watch({ tools, who, stop, owner, store, orderStop, restart
       lastError = "";
       for (const m of messages) from = Math.max(from, Math.min(Number.isInteger(m.created_at) ? m.created_at : 0, Math.floor(now() / 1000)) - LOOK_BACK_S);
       // Only the senders whose words count, whatever the relay gave.
-      newer = after(messages.filter((m) => keys.includes(m.pubkey)), seen, agent);
+      const named = told();
+      newer = after(messages.filter((m) => keys.includes(m.pubkey) && (named.includes(m.pubkey) || STOP_WORDS.test(m.content ?? ""))), seen, agent);
       seen = new Set(messages.map((m) => m.id));
       for (const m of messages) {
         // The owner's restart: the owner's alone, never an allowed sender's.
@@ -380,6 +381,7 @@ export async function stop(argv, out, deps = {}) {
     tools: deps.tools ?? stopTools({ url: s.relay, signer: s.signer, authTag: s.authTag, Client: RelayClient }),
     agent: s.agent,
     who: () => [s.owner, ...readAllowlist().map((e) => e.pubkey)],
+    ...(booted() ? { told: () => [s.owner] } : {}),
     stop: deps.stopNow ?? stopNow,
     // Only a hosted agent has an order service to ask, and only while it has work: an idle agent has nothing to stop.
     ...((deps.orderStop ?? (booted() ? takeOrderStop : undefined)) ? { orderStop: deps.orderStop ?? takeOrderStop, working: deps.working ?? (() => busyReasons({ env: process.env }).length > 0) } : {}),

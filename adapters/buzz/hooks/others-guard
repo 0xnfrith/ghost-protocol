@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# others-guard: a Claude Code hook of a hosted agent (an agent an order service made) that other people may talk to. The agent works on its owner's Claude account, with the connectors its owner signed in to
+# (mail, calendar, files). In work that somebody else began, it refuses every tool of those connectors, unless the owner opened that one for other people; and what would change the agent's settings, plan work
+# for later or take something away in Buzz. In the owner's own work it refuses nothing.
+#
+# WHAT IT READS: UserPromptSubmit, Stop, StopFailure, SubagentStop and SessionStart keep who began the work (src/starter.mjs says how), only for the instance's own conversation, as hooks/turn-state tells it.
+# PreToolUse asks it. It acts only when GP_GUARD_FILE is set, which the entrypoint does for a hosted agent alone; the files are in that file's folder. It prints nothing but a refusal.
+#
+# This wrapper always exits 0. At PreToolUse it fails closed: when the logic cannot run, every MCP tool that is not Buzz's is refused, and so are a message to a helper and a new reminder. Logic: others-guard.mjs next to this file, node.
+# Tests: test/others-guard.test.mjs.
+set -u
+if [ -z "${GP_GUARD_FILE:-}" ]; then
+    cat >/dev/null 2>&1 || true
+    exit 0
+fi
+input=$(cat)
+here="$(dirname "$0")"
+# Whether this is the instance's own conversation: a claude that the agent runs itself never writes the record.
+own=0
+name="${GP_INSTANCE_NAME:-}"
+case "$name" in
+    '' | -* | *[!a-z0-9-]*) ;;
+    *)
+        # shellcheck source=../../../hooks/lib/own-claude.sh
+        if . "$here/../../../hooks/lib/own-claude.sh" 2>/dev/null && own_claude "${XDG_STATE_HOME:-$HOME/.local/state}/ghost-protocol/$name"; then own=1; fi ;;
+esac
+if [ -r "$here/others-guard.mjs" ] && command -v node >/dev/null 2>&1; then
+    out=$(printf '%s' "$input" | GP_OWN_CONVERSATION=$own node "$here/others-guard.mjs") && { [ -z "$out" ] || printf '%s\n' "$out"; exit 0; }
+fi
+printf '%s' "$input" | grep -Eq '"hook_event_name" *: *"PreToolUse"' || exit 0
+tool=$(printf '%s' "$input" | sed -n 's/.*"tool_name" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)
+case "$tool" in
+    *buzz-channel__set_reminder) ;;
+    mcp__plugin_ghost-protocol_buzz__* | mcp__plugin_ghost-protocol_buzz-channel__* | mcp__buzz__* | mcp__buzz-channel__*) exit 0 ;;
+    mcp__* | ListMcpResourcesTool | ReadMcpResourceTool | ReadMcpResourceDirTool | SendMessage) ;;
+    *) exit 0 ;;
+esac
+printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Refused: the guard that says whose work this is could not run, so the connectors are shut. Nothing was done. Tell your owner in the thread."}}'
+exit 0

@@ -22,6 +22,10 @@
 //   .gp/claude-defaults.json   the Claude Code settings the image set once (model, effort), and those it found set or the owner picked
 //   .gp/claude-md.json         the sha256 of the CLAUDE.md the image last wrote in the home
 //   .gp/allowlist.json     the senders besides the owner, which the adapter reads again when it changes (gp allow, allow.mjs)
+//   .gp/others.json        {on, people, open, rev, available, reason?, imported, at}: whether other people may talk to a hosted agent, as the order service last said it (gp hosted others, others.mjs)
+//   .gp/others-owed.json   {changes}: what the owner took away and the order service has not taken yet
+//   .gp/others-turn.json, others-heard.json, others-seen.json, others-told.json   who began the work under way, the other people's messages given to the agent, the connectors it has called, and when its
+//                          owner was told what the switch means (adapters/buzz/src/starter.mjs, senders-tool.mjs)
 //   .gp/hosted.json        {order_url, agent_pubkey, booted_at, storage, tools_url}: the agent was made by an order service (gp hosted, hosted.mjs)
 //   .gp/instructions.json  {text, signed_at}: what the owner wants of the agent, in their own signed word, as the order service's config last gave it (instructions.mjs)
 //   .gp/restart-owed       new instructions came while the agent had work: its session starts again when it is quiet (hosted.mjs)
@@ -101,6 +105,9 @@ export const L = {
   claudeMdState: join(GPDIR, "claude-md.json"),
   allowlist: join(GPDIR, "allowlist.json"),
   hosted: join(GPDIR, "hosted.json"),
+  others: join(GPDIR, "others.json"),
+  othersOwed: join(GPDIR, "others-owed.json"),
+  othersSeen: join(GPDIR, "others-seen.json"),
   serverTools: join(GPDIR, "server-tools.json"),
   instructions: join(GPDIR, "instructions.json"),
   restartOwed: join(GPDIR, "restart-owed"),

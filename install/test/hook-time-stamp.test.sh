@@ -83,7 +83,7 @@ if t_tool jq; then
 $(t_env jq -r '.hooks[][].hooks[].command' "$SRC/hooks/hooks.json")
 EOF
     check "every hook command is an executable file in the plugin" [ -z "$missing" ]
-    check "hooks.json wires the twenty-seven hook commands" [ "$n" = 27 ]
+    check "hooks.json wires the thirty-three hook commands" [ "$n" = 33 ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
     check "turn-failed runs at StopFailure alone, with longer than its sends" \
         [ "$(t_env jq -r '[.hooks | to_entries[] | .key as $e | .value[].hooks[] | select(.command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/turn-failed\"") | "\($e) \(.timeout)"] | join(",")' "$SRC/hooks/hooks.json")" = "StopFailure 40" ]
@@ -119,8 +119,8 @@ EOF
     v="$(t_env jq -r '.userConfig.load_proof | "\(.default) \(.options | join(","))"' "$SRC/.claude-plugin/plugin.json")"
     check "plugin.json: load_proof is on/off, off by default (a fleet's settings turn it on)" [ "$v" = "off on,off" ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
-    check "load-proof runs at SessionStart, next to the auto-mode drift check, the session id, the resume note and the Buzz rules" \
-        [ "$(t_env jq -r '.hooks.SessionStart[].hooks[].command' "$SRC/hooks/hooks.json" | tr '\n' ' ')" = '"${CLAUDE_PLUGIN_ROOT}/hooks/automode-drift" "${CLAUDE_PLUGIN_ROOT}/hooks/session-id" "${CLAUDE_PLUGIN_ROOT}/hooks/resume-recover" "${CLAUDE_PLUGIN_ROOT}/hooks/load-proof" "${CLAUDE_PLUGIN_ROOT}/hooks/buzz-rules" ' ]
+    check "load-proof runs at SessionStart, next to the auto-mode drift check, the session id, the resume note, the Buzz rules and who began the work" \
+        [ "$(t_env jq -r '.hooks.SessionStart[].hooks[].command' "$SRC/hooks/hooks.json" | tr '\n' ' ')" = '"${CLAUDE_PLUGIN_ROOT}/hooks/automode-drift" "${CLAUDE_PLUGIN_ROOT}/hooks/session-id" "${CLAUDE_PLUGIN_ROOT}/hooks/resume-recover" "${CLAUDE_PLUGIN_ROOT}/hooks/load-proof" "${CLAUDE_PLUGIN_ROOT}/hooks/buzz-rules" "${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/others-guard" ' ]
     check "hooks.json gives load-proof 10 seconds" [ "$(t_env jq -r '.hooks.SessionStart[].hooks[] | select(.command | endswith("/hooks/load-proof\"")) | .timeout' "$SRC/hooks/hooks.json")" = 10 ]
     v="$(t_env jq -r '.userConfig.load_proof_channel | "[\(.default)] \(has("options"))"' "$SRC/.claude-plugin/plugin.json")"
     check "plugin.json: load_proof_channel is a free text, empty by default (file only)" [ "$v" = "[] false" ]

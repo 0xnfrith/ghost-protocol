@@ -27,7 +27,8 @@ import { readJson, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
 import { agentSigner, hasAgent } from "./signer.mjs";
 import { hostMounts } from "./folders.mjs";
-import { KIND_PROFILE, ownerTag } from "./profile.mjs";
+import { shared } from "./others.mjs";
+import { KIND_PROFILE, ownerTag, profileTags } from "./profile.mjs";
 
 export const ABOUT_MAX = 2000;
 export const PICTURE_MAX = 5 * 1024 * 1024;
@@ -180,6 +181,7 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
   try {
     const { content: current, created_at: seen } = await currentContent(id, fetchImpl);
     const last = readJson(L.profile, {});
+    const others = shared();
     const content = { ...current };
     if (id.cfg.name) Object.assign(content, { name: id.cfg.name, display_name: id.cfg.name });
     if (input.about !== undefined) {
@@ -188,7 +190,7 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
     }
     if (picture) content.picture = await upload(id, picture, fetchImpl);
     const created_at = Math.max(Math.floor(now / 1000), (last.created_at ?? 0) + 1, seen + 1);
-    const event = await id.signer.sign({ kind: KIND_PROFILE, created_at, tags: id.tag ? [id.tag] : [], content: JSON.stringify(content) });
+    const event = await id.signer.sign({ kind: KIND_PROFILE, created_at, tags: profileTags(id.tag, others), content: JSON.stringify(content) });
     // The picture is uploaded by now: a profile that does not go out says where it is, so it is never lost from sight.
     const uploaded = picture ? ` (the picture was uploaded, and stays at ${content.picture}; no profile points at it)` : "";
     let reply;
@@ -200,7 +202,7 @@ export async function updateProfile(input, { fetchImpl = fetch, now = Date.now()
     }
     if (!reply?.accepted && !String(reply?.message ?? "").startsWith("duplicate")) throw new GpError("profile-failed", `the relay refused the profile${reply?.message ? `: ${reply.message}` : ""}${uploaded}`);
     // The agent's own picture is the later one: an order service's that has not gone out yet does not replace it.
-    writeJson(L.profile, { ...last, pubkey: id.pubkey, name: id.cfg.name, relay_url: id.cfg.relay_url, proof: id.tag ? id.tag[3] : null, event_id: event.id, created_at, content, at: new Date(now).toISOString(), ...(picture && id.cfg.picture ? { order_picture: id.cfg.picture } : {}) });
+    writeJson(L.profile, { ...last, pubkey: id.pubkey, name: id.cfg.name, relay_url: id.cfg.relay_url, proof: id.tag ? id.tag[3] : null, shared: others, event_id: event.id, created_at, content, at: new Date(now).toISOString(), ...(picture && id.cfg.picture ? { order_picture: id.cfg.picture } : {}) });
     return content;
   } finally {
     id.signer.close();

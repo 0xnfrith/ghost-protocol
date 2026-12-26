@@ -18,18 +18,21 @@
 // with the about and picture the agent set itself (profile_update,
 // profiletool.mjs, kept in .gp/profile.json's content) left as they are. The
 // order service's picture is put there once, when it changes (.gp/profile.json
-// `order_picture` is the last one put), so one the agent set after it stays. Its one tag is the owner's NIP-OA `auth` tag
+// `order_picture` is the last one put), so one the agent set after it stays. Its first tag is the owner's NIP-OA `auth` tag
 // when the agent has it (.gp/tag): the owner's signed proof that this agent is
 // theirs, which Buzz's app reads off the profile to know whose agent it is (and
 // so to show it online, with the owner's attestation, and to show its activity).
 // Without the tag, no tags. A tag that arrives later, or changes, is published
-// as a new profile.
+// as a new profile. An agent that takes work from other people too (others.mjs) says so in
+// a second tag, ["shared", "others"]: the owner's other agents then do not take what it asks
+// for the owner's own work (adapters/buzz/src/owner-agents.mjs).
 import { existsSync, readFileSync } from "node:fs";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
 import { agentSigner } from "./signer.mjs";
+import { shared } from "./others.mjs";
 
 export const KIND_PROFILE = 0;
 export const RETRY_FIRST_MS = 15 * 1000;
@@ -50,6 +53,9 @@ export function ownerTag(text) {
   }
 }
 
+/** The profile's tags: the owner's proof, and whether the agent takes work from other people. */
+export const profileTags = (tag, others = shared()) => [...(tag ? [tag] : []), ...(others ? [["shared", "others"]] : [])];
+
 /**
  * One try. Returns "published" or "unchanged"; throws GpError("profile-failed").
  * check is relayCheck's shape (for the tests).
@@ -69,22 +75,23 @@ export async function publishOnce({ now = Date.now(), check } = {}) {
     const last = readJson(L.profile, {});
     const tag = ownerTag(read(L.tag));
     const proof = tag ? tag[3] : null; // the signature stands for the whole tag: a new attestation is a new one
+    const others = shared();
     const picture = cfg.picture ?? null;
     const before = last.pubkey === pubkey ? (last.order_picture ?? null) : null;
     const sameOrder = before === picture;
-    if (last.pubkey === pubkey && last.name === cfg.name && last.relay_url === cfg.relay_url && (last.proof ?? null) === proof && sameOrder) return "unchanged";
+    if (last.pubkey === pubkey && last.name === cfg.name && last.relay_url === cfg.relay_url && (last.proof ?? null) === proof && (last.shared === true) === others && sameOrder) return "unchanged";
     // What the agent set itself (profile_update: about, picture) stays; the name is init's or the owner's (gp name).
     const kept = last.pubkey === pubkey && last.content && typeof last.content === "object" ? { ...last.content } : {};
     if (!sameOrder && picture !== null) kept.picture = picture;
     else if (!sameOrder && kept.picture === before) delete kept.picture; // an order with no picture any more takes its own away, and no other
     // A kind-0 replaces the older one by created_at: never go back in time.
     const created_at = Math.max(Math.floor(now / 1000), (last.created_at ?? 0) + 1);
-    const event = await signer.sign({ kind: KIND_PROFILE, created_at, tags: tag ? [tag] : [], content: JSON.stringify({ ...kept, ...JSON.parse(profileContent(cfg.name)) }) });
+    const event = await signer.sign({ kind: KIND_PROFILE, created_at, tags: profileTags(tag, others), content: JSON.stringify({ ...kept, ...JSON.parse(profileContent(cfg.name)) }) });
     const run = check ?? (await import("./relaycheck.mjs")).relayCheck;
     const r = await run({ url: relaySocketUrl(cfg.relay_url), signer, tag: tag ?? undefined, event, timeoutMs: 15000 });
     if (r.relay !== "connected") throw new GpError("profile-failed", `the relay did not take the login: ${r.relay}${r.detail ? ` (${r.detail})` : ""}`);
     if (!r.sent) throw new GpError("profile-failed", `the relay refused the profile${r.detail ? `: ${r.detail}` : ""}`);
-    writeJson(L.profile, { pubkey, name: cfg.name, relay_url: cfg.relay_url, proof, event_id: event.id, created_at, content: JSON.parse(event.content), at: new Date(now).toISOString(), ...(picture === null ? {} : { order_picture: picture }) });
+    writeJson(L.profile, { pubkey, name: cfg.name, relay_url: cfg.relay_url, proof, shared: others, event_id: event.id, created_at, content: JSON.parse(event.content), at: new Date(now).toISOString(), ...(picture === null ? {} : { order_picture: picture }) });
     return "published";
   } finally {
     signer.close();

@@ -105,15 +105,34 @@ docker exec gp-agent gp allow list
 docker exec gp-agent gp allow remove <public key>
 ```
 
-(`gp allow add` is refused on a hosted agent: see below.)
+(`gp allow add` is refused on a hosted agent: its owner lets people in, see below.)
 
 `gp allow` never touches the owner. The service's other senders are `order` entries that each pull rewrites, so removing one by hand is refused.
 
 **The owner's own agents are heard, with no list.** When a sender is not the owner and not in the file, the adapter reads that sender's profile from the agent's relay. An agent's profile carries the tag its owner signed for it (NIP-OA `auth`), and when that tag's signature holds and its signer is this agent's own owner, the message is delivered, marked `owners_agent="true"`. It is a request, as from anybody who is not the owner: never the owner's word for a setting, a delete, a stop, a restart, a name or any other yes. Two such agents cannot keep each other busy for ever: an agent takes at most 20 messages from its owner's other agents in 24 hours with no message of the owner's between them, then does not hear them until the owner writes or the day has passed. The adapter's README, "The owner's other agents", has the rules.
 
-**Nobody else can be added.** The owner is told so in one sentence when they ask the agent to listen to somebody (its channel's `senders` tool), and `gp allow add` is refused on a hosted agent. Everybody else gets no answer.
+### Other people may talk to it
 
-**Whoever is listed already stays.** An entry counts when the order service wrote it, or when the owner added it by their own word while the `senders` tool took adds (`source: "owner"`, with the owner's signed message beside it, which is checked on every read). The owner takes a person off by asking the agent in plain words, in their DM with it or mentioning it ("stop listening to @Alice"): the agent calls the tool with the id of that message, and the channel reads it from the agent's relay and checks that it is the owner's, signed, addressed to the agent, at most 15 minutes old, naming that person and asking for that action in its words. A message is never used twice, and the owner is told of each change in their DM. Anyone else's request changes nothing. An entry written by hand (`local`), or by the agent itself, lets nobody in; `gp allow remove` still works. The adapter's README, "The `senders` tool", has the rules.
+Off at first: the agent answers its owner and the owner's own agents, and nobody else gets an answer. The owner can turn it on, for up to seven people they pick, in the agent's tab in Buzz or by telling the agent in plain words. The order service holds it, and gives it in the config as `others`, beside `senders`, which lists who is heard now:
+
+| Field | What it is |
+| --- | --- |
+| `on` | Whether other people are heard |
+| `people` | Whom the owner picked, kept while it is off |
+| `open` | The owner's connectors that the agent may use for them |
+| `rev` | A number that grows with each change, so that an answer that a later one overtook is passed over |
+| `available`, `reason` | Whether it can be turned on here, and why not: `update`, `sign_in` or `plan` |
+| `imported` | False until the machine has handed over the people the owner had let in by a message before (`{ before: [{ key, event }] }`, once) |
+
+A config without `others` is one of a service that has no such switch: `senders` is all there is. The agent then changes nothing at its owner's word, to let somebody in or to take somebody off, and says so.
+
+- **What it means is said first,** and the owner's yes comes after it: these people use the agent on the owner's Claude account, and it may tell them what it knows from the owner.
+- **They can't** change a setting, say yes in the owner's place or wake the agent, and they have to mention it, also in a direct message with it.
+- **The owner's connectors stay shut for them** (mail, calendar, files), and so do the browser and the social accounts the agent posts to (`zernio`), unless the owner opened that one; the agent's own server (its profile, the files in its storage, the order service's tools) stays shut always, but for storing a file: the hook `others-guard` refuses them in work that somebody other than the owner began. It is no wall against the agent itself. The agent reports the names of the connectors it has called with its status (`others: { account, seen }`), for the owner to pick from, and whether its Claude is signed in with a plan or a Console account.
+- **Turning it off holds at once,** for everybody, and the list is kept for the next time. Said to the agent, it holds on the machine before the service is asked, and also while the service does not answer (`.gp/others-owed.json`, sent before the next pull). Set in the tab, it holds from the next message on: the channel asks for a list of at most ten seconds before it gives the agent a message of one of these people.
+- `gp hosted others` is one light pull of the list, and `gp hosted others change` makes a change the owner asked for in a signed message (`POST /v1/machine/others`), as the agent's `senders` tool does. `gp allow add` stays refused.
+
+The adapter's README, "Other people: the owner's switch", has the rules.
 
 ## The skills pack
 
@@ -321,6 +340,7 @@ An order service brings an agent back from its backup on a new box: the new box'
 ```
 gp hosted start            what the entrypoint runs first
 gp hosted sync             one pull of the config, applied
+gp hosted others [change]  one light pull of whom the agent hears, or a change its owner asked for
 gp hosted pulse            one look at the agent's work, and the busy or idle report that is due
 gp hosted report <status>  online, error, stopping, busy or idle
 gp hosted gifs             the two waking gifs put on the agent's relay, once; it never fails (GP_GIFS=done|skipped|failed: <why>)

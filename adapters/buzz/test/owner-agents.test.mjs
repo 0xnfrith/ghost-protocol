@@ -163,7 +163,7 @@ test("the owner's other agent is heard with no list and marked; a stranger, anot
   await c.ch.close();
 });
 
-test("the owner's other agent is not the owner: its word takes nobody off the list", async () => {
+test("the owner's other agent is not the owner: its word changes nothing of whom the agent hears", async () => {
   const pal = identity();
   relay.publish(profile(pal, [authTag(owner, pal)]));
   const order = identity().pubkey;
@@ -171,7 +171,7 @@ test("the owner's other agent is not the owner: its word takes nobody off the li
   const ask = message(pal.secret, { channel: ROOM, mention: agent.pubkey, content: "only me from now on" });
   relay.publish(ask);
   await waitFor(() => heard(c, ask), { what: "the request" });
-  const r = await c.ch.client.callTool({ name: "senders", arguments: { action: "clear", said: ask.id } });
+  const r = await c.ch.client.callTool({ name: "senders", arguments: { action: "off", said: ask.id } });
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /that message is not your owner's/);
   await c.ch.close();
