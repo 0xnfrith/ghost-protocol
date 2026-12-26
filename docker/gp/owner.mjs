@@ -35,6 +35,7 @@ import { shared } from "./paths.mjs";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
 
 const { GROUPS, LIMITS, RETIRED, SCHEMA, isObject, judge, lastPath, put, readSettings, sayable } = await import(shared("owner-settings.mjs"));
+const { ownerWords } = await import(shared("owner-words.mjs"));
 
 /** The plugin's options that `tasks` gave until the plugin had them no more: setup takes back the ones it wrote, and the managed baseline still knows them. */
 export const OLD_OPTIONS = ["task_roots", "task_open_emoji", "task_open_emoji_url", "task_done_emoji", "task_done_emoji_url", "task_emergency_emoji", "task_emergency_emoji_url"];
@@ -232,9 +233,9 @@ const WORDS = {
 
 /**
  * The note that asks the agent to tell its owner, once, which entries of their settings are not in force and what counts instead: { key, text, mark }, or null.
- * An entry that was told of is told of again only after it was good in between. It names entries and never says what a bad one held. `who` names the owner.
+ * An entry that was told of is told of again only after it was good in between. It names entries and never says what a bad one held. `tell` words the sentence for the owner (ownerWords, hooks/lib/owner-words.mjs).
  */
-export function ownerNote({ who = "your operator", path = L.owner, told = L.ownerTold } = {}) {
+export function ownerNote({ tell = ownerWords(null).tell, path = L.owner, told = L.ownerTold } = {}) {
   const r = readSettings(path);
   const now = [...r.broken.map(({ key, used }) => `broken ${key} ${used}`), ...r.unknown.map((k) => `unknown ${k}`)];
   const rec = readJson(told).told;
@@ -255,7 +256,7 @@ export function ownerNote({ who = "your operator", path = L.owner, told = L.owne
   else if (r.broken.length) next = " Until it is repaired no setting can be changed. Ask them whether to repair it, and on a yes run `gp owner repair`: it puts the last good entries back and keeps the broken file under another name.";
   return {
     key: `owner-settings ${now.map((x) => sayable(x.replaceAll(" ", "."))).join(" ")}`,
-    text: `[GHOST Protocol] Part of what your owner decided about you (their settings, \`gp owner\`) is not in force. Tell ${who} once, in your DM with them on Buzz, in plain words, which entries and what counts instead. Never quote what a broken entry holds. ${parts.join(" ")}${next}`,
+    text: `[GHOST Protocol] Part of what your owner decided about you (their settings, \`gp owner\`) is not in force. ${tell("Tell", `, in plain words, which entries and what counts instead. Never quote what a broken entry holds. ${parts.join(" ")}${next}`)}`,
     mark: () => writeJson(told, { told: now }, 0o644),
   };
 }

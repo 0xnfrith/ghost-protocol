@@ -46,6 +46,9 @@ import { brandNote } from "./brand.mjs";
 import { ownerNote } from "./owner.mjs";
 import { autoRequest, autoState, toldOwner, updatesMode } from "./autoupdate.mjs";
 import { STABLE, cmp } from "./versions.mjs";
+import { shared } from "./paths.mjs";
+
+const { ownerWords } = await import(shared("owner-words.mjs"));
 
 export { cmp };
 
@@ -149,14 +152,13 @@ export async function check({ repo = process.env.GP_IMAGE_REPO || "", current = 
 export function dueNotes({ current = currentVersion(), helper = updaterSeen(), holdAsk = false } = {}) {
   const due = [];
   // Who the operator is, by key: at a first prompt (a start with a release already out) nothing else in the conversation says.
-  const owner = readJson(L.config, {})?.owner;
-  const who = /^[0-9a-f]{64}$/i.test(owner ?? "") ? `your operator (their Buzz key is ${owner.toLowerCase()}; open the DM with that key if there is none yet)` : "your operator";
+  const { tell } = ownerWords(readJson(L.config, {})?.owner);
   const h = readJson(L.handoff, null);
   const heard = h?.auto && h.result === "done" && autoState().told === true;
   if (h && h.told === false && !heard) {
     let text;
-    if (h.auto && h.result === "done") text = `[GHOST Protocol] You updated yourself from version ${h.from} to ${h.to}. Tell ${who} once, in your DM with them on Buzz, in one short message: you now update yourself, a day after a release came out and between two tasks; you run ${h.to}; and if they would rather be asked first, they only have to say so. When they say so, run \`gp owner set updates ask\`. You will not be asked to tell them of later updates.`;
-    else if (h.auto) text = `[GHOST Protocol] You tried to update yourself to version ${h.to}, and it did not work (${h.reason || "see the helper's docker logs"}); you run ${current} as before. Tell ${who} once, in your DM with them on Buzz, in one line. They need to do nothing: you take the next release by yourself.`;
+    if (h.auto && h.result === "done") text = `[GHOST Protocol] You updated yourself from version ${h.from} to ${h.to}. ${tell("Tell", `, in one short message: you now update yourself, a day after a release came out and between two tasks; you run ${h.to}; and if they would rather be asked first, they only have to say so. When they say so, run \`gp owner set updates ask\`. You will not be asked to tell them of later updates.`)}`;
+    else if (h.auto) text = `[GHOST Protocol] You tried to update yourself to version ${h.to}, and it did not work (${h.reason || "see the helper's docker logs"}); you run ${current} as before. ${tell("Tell", ", in one line. They need to do nothing: you take the next release by yourself.")}`;
     else if (h.result === "done" && h.action === "rollback") text = `[GHOST Protocol] You were moved back from version ${h.from} to ${h.to}, as asked. Tell your operator on Buzz, in the thread where they asked for it, that you now run ${h.to}.`;
     else if (h.result === "done") text = `[GHOST Protocol] You were updated from version ${h.from} to ${h.to}, as your operator asked. Confirm it to them on Buzz, in the thread where they said yes: you now run ${h.to}.`;
     else text = `[GHOST Protocol] The ${h.action === "rollback" ? "way back" : "update"} to version ${h.to} did not work (${h.reason || "see the helper's docker logs"}); you still run ${current}. Tell your operator on Buzz, in the thread where they asked for it.`;
@@ -176,17 +178,17 @@ export function dueNotes({ current = currentVersion(), helper = updaterSeen(), h
   const ob = onboardingNote({ since });
   if (ob) due.push(ob);
   // A machine that waits to join a brand, and was added to a channel with a repository, is told once.
-  const brand = brandNote();
+  const brand = brandNote({ tell });
   if (brand) due.push(brand);
   // What the owner decided and is not in force (a broken entry of their settings, or one this version does not know) is said to them once.
-  const settings = ownerNote({ who });
+  const settings = ownerNote({ tell });
   if (settings) due.push(settings);
   const avail = readJson(L.updateAvailable, null)?.version;
   const asked = readJson(L.updateAsked, { versions: [] });
   if (!holdAsk && !(helper && updatesMode() === "auto") && avail && avail !== current && !asked.versions.includes(avail)) {
     const text = helper
-      ? `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. Ask ${who} once, in your DM with them on Buzz, whether to update now. If they say yes, run \`gp update request\`: the update waits until your turn has ended, then you come back on ${avail} with this conversation and your memory. If they say no, do nothing; you will not be asked about ${avail} again.`
-      : `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. Tell ${who} once, in your DM with them on Buzz. This install has no update helper, so they update by hand, as the quick start says; your key, memory and sign-ins are kept.`;
+      ? `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. ${tell("Ask", `, whether to update now. If they say yes, run \`gp update request\`: the update waits until your turn has ended, then you come back on ${avail} with this conversation and your memory. If they say no, do nothing; you will not be asked about ${avail} again.`)}`
+      : `[GHOST Protocol] Version ${avail} of GHOST Protocol is out; you run ${current}. ${tell("Tell", ". This install has no update helper, so they update by hand, as the quick start says; your key, memory and sign-ins are kept.")}`;
     due.push({ key: `ask ${avail}`, text, mark: () => writeJson(L.updateAsked, { versions: [...asked.versions, avail].slice(-50) }, 0o644) });
   }
   return due;

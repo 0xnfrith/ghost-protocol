@@ -146,9 +146,12 @@ test("the agent is told to ask once at each start until the onboarding is done, 
   writeJson(L.config, { owner: "ab".repeat(32) });
   const n = onboardingNote({ since: "t1", hosted: true });
   assert.equal(n.key, "onboarding v1 t1");
-  assert.match(n.text, /^\[GHOST Protocol\] You are to onboard your owner \(their Buzz key is abab/);
+  assert.match(n.text, /^\[GHOST Protocol\] You are to onboard your operator \(their Buzz key is (ab){32}; your Buzz tool `dm` with that key opens/);
   assert.match(n.text, /You have not started: begin with `gp onboarding next`/);
   assert.match(n.text, /`gp onboarding answer <id>` with their words on stdin/);
+  writeJson(L.config, {});
+  assert.equal(onboardingNote({ since: "t1", hosted: true }), null, "settings that name no owner: nobody to ask");
+  writeJson(L.config, { owner: "ab".repeat(32) });
   n.mark();
   assert.equal(onboardingNote({ since: "t1", hosted: true }), null, "not again in the same start");
   assert.equal(onboardingNote({ since: "t2", hosted: true }).key, "onboarding v1 t2", "again after a restart");

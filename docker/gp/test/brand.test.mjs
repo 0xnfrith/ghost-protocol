@@ -800,10 +800,11 @@ test("the watch: a machine that waits to join is added to a channel with a repos
   events = [...events, { kind: 39002, tags: [["d", chan], ["p", pub]] }, { kind: 30617, tags: [["d", "r2"], ["buzz-channel", chan]] }];
   n = 0;
   await B.watch({ ...s.base, query, look: 20_000, until: () => ++n > 10 });
-  const note = B.brandNote({ file: s.stateFile });
+  const note = B.brandNote({ file: s.stateFile, tell: (verb, rest) => `${verb} the owner${rest}` });
+  assert.match(B.brandNote({ file: s.stateFile }).text, /look <channel>`\. Your settings name no owner, .*write nothing about this on Buzz, in no DM and in no room\.$/, "no owner: nothing to ask, and no join");
   assert.equal(note.key, `brand ${chan}`);
   assert.match(note.text, /^\[GHOST Protocol\] This machine was just added to channel 99999999-2222-4333-8444-555555555555, which holds a repository\./);
-  assert.match(note.text, /gp brand look <channel>.*in your direct message with them.*only after their yes/);
+  assert.match(note.text, /gp brand look <channel>.*Ask the owner, whether it is the brand.*only after their yes/);
   assert.deepEqual(s.repo.state().waiting.seen, [old, chan]);
   note.mark();
   assert.equal(B.brandNote({ file: s.stateFile }), null, "told once");

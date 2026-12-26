@@ -139,6 +139,7 @@ test("only the two release repositories, exactly: ghcr.io/0xnfrith/ghost-protoco
 });
 
 test("the ask: once per version, with the helper or without it", () => {
+  writeJson(L.config, { name: "GHOST", owner: "52".repeat(32) });
   let n = nextNote({ helper: true });
   assert.match(n.text, /^\[GHOST Protocol\] Version 1\.1\.0 .* run `gp update request`/);
   n.mark();
@@ -210,15 +211,19 @@ test("the ask names the operator by their key (the owner in config.json): a firs
   writeJson(L.updateAsked, { versions: [] });
   writeJson(L.updateAvailable, { version: "3.1.0" });
   writeJson(L.config, { name: "GHOST", owner });
-  const k = `your operator (their Buzz key is ${owner}; open the DM with that key if there is none yet)`;
-  assert.ok(nextNote({ helper: true }).text.includes(`Ask ${k} once, in your DM with them on Buzz`), nextNote({ helper: true }).text);
-  assert.ok(nextNote({ helper: false }).text.includes(`Tell ${k} once, in your DM with them on Buzz`));
+  const k = `your operator (their Buzz key is ${owner}; your Buzz tool \`dm\` with that key opens your DM with them, also when there is none yet)`;
+  assert.ok(nextNote({ helper: true }).text.includes(`Ask ${k} once, in your DM with them on Buzz and in no other room, whether`), nextNote({ helper: true }).text);
+  assert.ok(nextNote({ helper: false }).text.includes(`Tell ${k} once, in your DM with them on Buzz and in no other room. This`));
   writeJson(L.config, { name: "GHOST", owner: "5A" + "52".repeat(31) });
   assert.ok(nextNote({ helper: true }).text.includes(`their Buzz key is 5a${"52".repeat(31)};`), "an upper-case key: named, in lower case");
   writeJson(L.config, { name: "GHOST", owner: "not-a-key" });
-  assert.match(nextNote({ helper: true }).text, /Ask your operator once, in your DM/, "no key that is one: as before");
-  writeJson(L.config, {});
-  assert.match(nextNote({ helper: false }).text, /Tell your operator once, in your DM/);
+  const nobody = "Your settings name no owner, so there is nobody to tell: write nothing about this on Buzz, in no DM and in no room.";
+  for (const [config, helper] of [[{ name: "GHOST", owner: "not-a-key" }, true], [{}, false]]) {
+    writeJson(L.config, config);
+    const { text } = nextNote({ helper });
+    assert.ok(text.endsWith(nobody), text);
+    assert.doesNotMatch(text, /Buzz key|Ask |Tell |[0-9a-f]{64}/, "no key, and no message asked for");
+  }
 });
 
 // The nudge: an idle agent has no prompt coming, so while a note is due it is typed one fixed line, and the notes hook carries the note with it.

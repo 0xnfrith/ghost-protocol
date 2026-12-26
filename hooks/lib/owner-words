@@ -1,0 +1,5 @@
+# The words in which every note of GHOST Protocol asks the agent to tell its owner something: the one copy. Read by owner-words.mjs (the
+# image's notes, docker/gp) and by tools/memory-size/memory-size. A line is NAME=TEXT; {key} is the owner's public key, {verb} is Tell or Ask, {who} the first line.
+who=your operator (their Buzz key is {key}; your Buzz tool `dm` with that key opens your DM with them, also when there is none yet)
+tell={verb} {who} once, in your DM with them on Buzz and in no other room
+nobody=Your settings name no owner, so there is nobody to tell: write nothing about this on Buzz, in no DM and in no room.

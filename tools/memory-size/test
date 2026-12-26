@@ -58,7 +58,8 @@ same_memory() { [ "$(snapshot)" = "$SNAP" ]; }
 ST="$T/state"
 mkdir -p "$ST"
 S="$ST/memory-size"
-tool() { "$TOOL" check "$M" "$S" "$@" >"$T/out" 2>"$T/err"; RC=$?; }
+OP=$(printf 'ab%.0s' $(seq 32)) # a made-up operator key
+tool() { "$TOOL" check "$M" "$S" --owner "$OP" "$@" >"$T/out" 2>"$T/err"; RC=$?; }
 out() { cat "$T/out"; }
 quiet() { [ "$RC" = 0 ] && [ ! -s "$T/out" ]; }
 noted() { [ "$RC" = 0 ] && [ -s "$T/out" ]; }
@@ -101,10 +102,21 @@ tool --index-lines 10
 check "lines first past the limit: a note" noted
 check "the note gives the measure and its limit" has "MEMORY.md has 11 lines (limit 10)"
 check "the note gives all four numbers" has "MEMORY.md 11 lines and $(wc -c <"$M/MEMORY.md" | tr -d ' ') bytes; 4 notes; 1 KiB in all"
-check "the note asks for one DM to the operator on Buzz" has "Tell your operator once, in your DM with them on Buzz"
+check "the note asks for one DM to the operator on Buzz" has "Tell your operator (their Buzz key is $OP; your Buzz tool \`dm\` with that key opens your DM with them, also when there is none yet) once, in your DM with them on Buzz and in no other room, with these numbers: MEMORY.md 11 lines"
 check "the note says the limit is the default or the operator's" has "passed its memory limit (the default, or one your operator set): MEMORY.md has 11"
 check "the note does not say the operator set the limit" eval '! has "passed a limit your operator set"'
 check "the note names the limit's setting, and how to change it or turn it off" has "how to change it: set memory_limit_index_lines to another number, or to off."
+OP_WAS=$OP
+for v in "" not-a-key "${OP}0" npub1short; do
+    rm -f "$S"; OP=$v; tool --index-lines 10
+    check "an owner that is no key ([$v]): the note says there is none, and asks for no message" \
+        eval 'noted && has "MEMORY.md has 11 lines (limit 10)" && has "Your settings name no owner, so there is nobody to tell: write nothing about this on Buzz, in no DM and in no room." && ! has "Tell " && ! has "Buzz key" && [ "$(cat "$S")" = "index_lines over" ]'
+done
+rm -f "$S"; OP=$(printf '%s' "$OP_WAS" | tr a-f A-F); tool --index-lines 10
+check "a key in capitals is named in lower case" has "their Buzz key is $OP_WAS;"
+rm -f "$S"; OP=npub1$(printf 'q%.0s' $(seq 58)); tool --index-lines 10
+check "an npub is named as it is" has "their Buzz key is $OP;"
+OP=$OP_WAS; rm -f "$S"; tool --index-lines 10
 check "the note is one line, and starts with [GHOST Protocol]" eval '[ "$(wc -l <"$T/out" | tr -d " ")" = 0 ] && head -c 16 "$T/out" | grep -qF "[GHOST Protocol]"'
 check "the state says which measure is past its limit" [ "$(cat "$S")" = "index_lines over" ]
 tool --index-lines 10
@@ -226,6 +238,23 @@ check "hook: the block's reason is the note, with the numbers" eval 'jq -r .reas
 check "hook: the state is in the instance's own state folder" [ "$(cat "$HST/memory-size")" = "index_lines over" ]
 hook GP_INSTANCE_NAME=inst "$LIM"
 check "hook, staying past the limit: nothing printed" quiet
+# Who the note names: the first operator key, else the one trusted key; no owner, no message.
+K1=$(printf '1a%.0s' $(seq 32)) K2=$(printf '2b%.0s' $(seq 32))
+named() { # what WANT(a key, or none) [VAR=value ...]
+    local what="$1" want="$2"; shift 2
+    rm -f "$HST/memory-size"
+    hook GP_INSTANCE_NAME=inst "$LIM" "$@"
+    if [ "$want" = none ]; then
+        check "hook, $what: no key and no message asked for" eval 'jq -r .reason "$T/out" | grep -qF "write nothing about this on Buzz" && ! grep -qE "[0-9a-f]{64}|Tell " "$T/out"'
+    else
+        check "hook, $what: the note names it" [ "$(jq -r .reason "$T/out" | grep -oE '[0-9a-f]{64}')" = "$want" ]
+    fi
+}
+named "an operator key in the settings" "$K1" CLAUDE_PLUGIN_OPTION_BUZZ_OPERATOR_PUBKEYS=" $K1 "
+named "two operator keys, and a trusted one" "$K1" CLAUDE_PLUGIN_OPTION_BUZZ_OPERATOR_PUBKEYS="$K1, $K2" CLAUDE_PLUGIN_OPTION_BUZZ_TRUSTED_PUBKEYS="$K2"
+named "no operator key and one trusted key" "$K2" CLAUDE_PLUGIN_OPTION_BUZZ_TRUSTED_PUBKEYS="$K2"
+named "no operator key and two trusted keys" none CLAUDE_PLUGIN_OPTION_BUZZ_TRUSTED_PUBKEYS="$K1,$K2"
+named "no owner in the settings" none
 head -n 4 "$M/MEMORY.md" >"$T/short"; cat "$T/short" >"$M/MEMORY.md"
 hook GP_INSTANCE_NAME=inst "$LIM"
 check "hook, back under: nothing printed" quiet
@@ -266,17 +295,17 @@ default() {
     world; event
     "mem_$1" "$2"
     hook GP_INSTANCE_NAME=inst
-    check "defaults, nothing set: $1 at the limit ($2): nothing printed, no state" eval 'quiet && [ ! -e "$HST/memory-size" ]'
+    check "defaults, no limit set: $1 at the limit ($2): nothing printed, no state" eval 'quiet && [ ! -e "$HST/memory-size" ]'
     "mem_$1" "$3"
-    hook GP_INSTANCE_NAME=inst
+    hook GP_INSTANCE_NAME=inst CLAUDE_PLUGIN_OPTION_BUZZ_OPERATOR_PUBKEYS="$OP"
     # shellcheck disable=SC2034  # read by the eval below
     D_TEXT="$5"
-    check "defaults, nothing set: $1 past the limit ($3): a block naming it" \
+    check "defaults, no limit set: $1 past the limit ($3): a block naming it" \
         eval '[ "$(jq -r .decision "$T/out")" = block ] && jq -r .reason "$T/out" | grep -qF "$D_TEXT"'
-    check "defaults, nothing set: $1 past the limit: the state has it alone" [ "$(cat "$HST/memory-size" 2>/dev/null)" = "$4 over" ]
+    check "defaults, no limit set: $1 past the limit: the state has it alone" [ "$(cat "$HST/memory-size" 2>/dev/null)" = "$4 over" ]
     # shellcheck disable=SC2034  # read by the eval below
     D_SET="set memory_limit_$4 to another number, or to off."
-    check "defaults, nothing set: $1 past the limit: the block names memory_limit_$4 and off" \
+    check "defaults, no limit set: $1 past the limit: the block names memory_limit_$4 and off" \
         eval 'jq -r .reason "$T/out" | grep -qF "(the default, or one your operator set)" && jq -r .reason "$T/out" | grep -qF "$D_SET"'
 }
 default lines 150 151 index_lines "MEMORY.md has 151 lines (limit 150)"
@@ -359,6 +388,8 @@ if [ -z "${MEMORY_SIZE_TREE:-}" ]; then
 }"/' "forgetting a measure that came back under its limit"
     mutant tools/memory-size/memory-size 's/\[ "\$2" -gt "\$3" \]/[ "$2" -ge "$3" ]/' \
         "\"past\" meaning more than the limit"
+    mutant hooks/memory-size 's/--owner "\$(operator)"//' "the operator's key from the settings"
+    mutant hooks/lib/owner-words 's/{key}/unknown/' "the key in the shared words"
     mutant hooks/memory-size 's#"\$state/memory-size"#"$(dirname -- "$transcript")/memory/.memory-size"#' \
         "the state kept out of the memory folder"
     mutant hooks/memory-size 's/^own_claude "\$state" || exit 0$/:/' \

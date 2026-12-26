@@ -14,6 +14,9 @@ import { join } from "node:path";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeFileAtomic, writeJson } from "./files.mjs";
+import { shared } from "./paths.mjs";
+
+const { ownerWords } = await import(shared("owner-words.mjs"));
 
 export const ANSWERS_FILE = () => join(L.home, "owner-answers.md");
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -85,8 +88,8 @@ export function onboardingNote({ since = "", hosted = existsSync(L.hosted) } = {
   if (!st || st.done_at) return null;
   const key = `onboarding ${st.version} ${since}`;
   if (st.noted === key) return null;
-  const owner = readJson(L.config, {})?.owner;
-  const who = /^[0-9a-f]{64}$/i.test(owner ?? "") ? `your owner (their Buzz key is ${owner.toLowerCase()}; open the DM with that key if there is none yet)` : "your owner";
+  const { who } = ownerWords(readJson(L.config, {})?.owner);
+  if (!who) return null; // nobody to ask
   const done = answered(st);
   const where = done === 0 ? "You have not started: begin with" : `You have asked ${done} of ${st.questions.length} and they answered them: go on with`;
   return {

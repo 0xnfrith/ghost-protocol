@@ -5,7 +5,8 @@
 # loads only the start of MEMORY.md), the number of notes and the folder's
 # size. When a measure first passes the limit set for it, the hook stops the
 # end of the turn once, with a note that asks the agent to tell its operator,
-# with the numbers, in its DM with them on Buzz. So the agent sends it as it
+# with the numbers, in its DM with them on Buzz, by their public key from the
+# plugin's options (none there: the note asks for no message). So the agent sends it as it
 # sends every other DM to its operator (the update ask among them): with its
 # own Buzz tools, and no other key or connection. A measure that stays past its
 # limit is not said again; once it comes back to its limit or under it,
@@ -80,8 +81,20 @@ state="${XDG_STATE_HOME:-$HOME/.local/state}/ghost-protocol/$name"
 [ "$(tr -d '[:space:]' <"$state/session-id")" = "$sid" ] || exit 0
 own_claude "$state" || exit 0
 
+# operator: the operator's public key, from the plugin's options as the reply guard reads them: the first key of
+# buzz_operator_pubkeys, else buzz_trusted_pubkeys, but that one only when it names one key alone (of several people, which
+# is the operator is not known). Empty when neither says; the tool checks the key and words the note.
+operator() {
+    local keys
+    keys=$(hook_option buzz_operator_pubkeys | tr -s ',[:space:]' '\n' | sed '/^$/d')
+    if [ -z "$keys" ]; then
+        keys=$(hook_option buzz_trusted_pubkeys | tr -s ',[:space:]' '\n' | sed '/^$/d')
+        case "$keys" in *$'\n'*) return 0 ;; esac
+    fi
+    printf '%s' "${keys%%$'\n'*}"
+}
 note=$("$GP_DIR/tools/memory-size/memory-size" check "$(dirname -- "$transcript")/memory" "$state/memory-size" \
-    --index-lines "$lines" --index-bytes "$bytes" --notes "$notes" --folder-kib "$kib" 2>/dev/null) || exit 0
+    --index-lines "$lines" --index-bytes "$bytes" --notes "$notes" --folder-kib "$kib" --owner "$(operator)" 2>/dev/null) || exit 0
 [ -n "$note" ] || exit 0
 jq -cn --arg reason "$note" '{decision: "block", reason: $reason}' 2>/dev/null
 exit 0

@@ -26,8 +26,10 @@ import { dirname, extname, join } from "node:path";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
 import { readJson, writeJson } from "./files.mjs";
-import { adapter, GP_ROOT } from "./paths.mjs";
+import { adapter, GP_ROOT, shared } from "./paths.mjs";
 import { keyFolder, keyForBuzzTools } from "./signer.mjs";
+
+const { ownerWords } = await import(shared("owner-words.mjs"));
 
 const USAGE = "usage: gp brand status | name (--organization <name> | --name <repo>) | create --name <repo> --organization <name> | wait --other <machine> | look [<channel>] [--repo <owner/name>] | join <channel> [--repo <owner/name>] | media <raw|edited> <file> [key=value ...] | posted <file> <app> [<link>] | sync | watch";
 const STATUSES = ["none", "waiting", "connecting", "connected"];
@@ -1027,7 +1029,7 @@ export async function lookForBrand({ repo, id, query, log = () => {} }) {
 }
 
 /** The note for the agent when this machine, waiting to join a brand, was added to a channel with a repository: { key, text, mark } or null (watch.mjs gives it as it gives any note). */
-export function brandNote({ file = L.brandState } = {}) {
+export function brandNote({ file = L.brandState, tell = ownerWords(null).tell } = {}) {
   const st = readState(file);
   const found = st.status === "waiting" ? (st.waiting?.found ?? []) : [];
   if (!found.length) return null;
@@ -1035,9 +1037,8 @@ export function brandNote({ file = L.brandState } = {}) {
   return {
     key: `brand ${found.join(",")}`,
     text:
-      `[GHOST Protocol] This machine was just added to ${plural ? "channels" : "channel"} ${found.join(", ")}, which ${plural ? "hold" : "holds"} a repository. Look at ${plural ? "them" : "it"} with \`gp brand look <channel>\`, ` +
-      "then ask your owner, in your direct message with them, whether it is the brand of the same organization as this machine (a machine for a different organization is a separate brand). " +
-      "Join it with `gp brand join <channel>` only after their yes.",
+      `[GHOST Protocol] This machine was just added to ${plural ? "channels" : "channel"} ${found.join(", ")}, which ${plural ? "hold" : "holds"} a repository. Look at ${plural ? "them" : "it"} with \`gp brand look <channel>\`. ` +
+      tell("Ask", ", whether it is the brand of the same organization as this machine (a machine for a different organization is a separate brand). Join it with `gp brand join <channel>` only after their yes."),
     mark: () => {
       const cur = readState(file);
       if (cur.status === "waiting" && cur.waiting) writeState({ ...cur, waiting: { ...cur.waiting, found: (cur.waiting.found ?? []).filter((c) => !found.includes(c)) } }, file);

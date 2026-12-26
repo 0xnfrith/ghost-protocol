@@ -13,7 +13,7 @@
 #         folder_bytes  the bytes of every file in the folder and below it, MEMORY.md included
 #       A missing folder or MEMORY.md measures 0.
 #
-#   memory-size check <folder> <state file> [--index-lines N] [--index-bytes N] [--notes N] [--folder-kib N]
+#   memory-size check <folder> <state file> [--index-lines N] [--index-bytes N] [--notes N] [--folder-kib N] [--owner KEY]
 #       The limits: a measure is past its limit when it is more than N
 #       (--folder-kib in KiB, 1024 bytes). A limit that is not a whole number
 #       of at least 1 is unset. With no limit set it reads nothing, writes
@@ -25,7 +25,11 @@
 #       of each limit that passed (memory_limit_index_lines,
 #       memory_limit_index_bytes, memory_limit_notes or
 #       memory_limit_folder_kib), which the operator can set to another
-#       number, or to off. A measure that stays past its limit is not said
+#       number, or to off. KEY is the operator's public key (64 hex characters
+#       or npub1...): the note names them by it and says how to open the DM.
+#       With none, or with anything else, the note says that the settings name
+#       no owner and asks for no message. The words are hooks/lib/owner-words,
+#       which every such note shares. A measure that stays past its limit is not said
 #       again; one that comes back to its limit or under it is forgotten, so
 #       passing it again is said again. The state file holds one line per
 #       measure past its limit and is replaced in one step, only when it
@@ -37,7 +41,7 @@ set -uo pipefail
 
 usage() {
     echo "usage: memory-size measure <folder>" >&2
-    echo "       memory-size check <folder> <state file> [--index-lines N] [--index-bytes N] [--notes N] [--folder-kib N]" >&2
+    echo "       memory-size check <folder> <state file> [--index-lines N] [--index-bytes N] [--notes N] [--folder-kib N] [--owner KEY]" >&2
     exit 2
 }
 
@@ -58,6 +62,17 @@ limit() {
     esac
     [ "${#1}" -le 15 ] || return 0
     printf '%s' "$1"
+}
+
+# owner_key VALUE: VALUE in lower case when it is a public key (64 hex characters or npub1...), else empty.
+owner_key() {
+    local k
+    k=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    case "$k" in
+        npub1*) [ "${#k}" -eq 63 ] || return 0; case "${k#npub1}" in *[!a-z0-9]*) return 0 ;; esac ;;
+        *) [ "${#k}" -eq 64 ] || return 0; case "$k" in *[!0-9a-f]*) return 0 ;; esac ;;
+    esac
+    printf '%s' "$k"
 }
 
 # measure FOLDER: sets INDEX_LINES INDEX_BYTES NOTES FOLDER_BYTES. Reads only.
@@ -93,7 +108,7 @@ esac
 [ $# -ge 3 ] || usage
 folder="$2" state="$3"
 shift 3
-L_INDEX_LINES="" L_INDEX_BYTES="" L_NOTES="" L_FOLDER_KIB=""
+L_INDEX_LINES="" L_INDEX_BYTES="" L_NOTES="" L_FOLDER_KIB="" OWNER=""
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || usage
     case "$1" in
@@ -101,6 +116,7 @@ while [ $# -gt 0 ]; do
         --index-bytes) L_INDEX_BYTES=$(limit "$2") ;;
         --notes) L_NOTES=$(limit "$2") ;;
         --folder-kib) L_FOLDER_KIB=$(limit "$2") ;;
+        --owner) OWNER=$(owner_key "$2") ;;
         *) usage ;;
     esac
     shift 2
@@ -167,5 +183,17 @@ if [ ${#passed[@]} -eq 1 ]; then
 else
     limits="its memory limits (the defaults, or ones your operator set)" change="them: set $names to other numbers"
 fi
-printf '%s' "[GHOST Protocol] Your Claude Code auto memory passed $limits: $what. Tell your operator once, in your DM with them on Buzz, with these numbers: MEMORY.md $(commas "$INDEX_LINES") lines and $(commas "$INDEX_BYTES") bytes; $(commas "$NOTES") notes; $(commas "$FOLDER_KIB") KiB in all. Tell them too how to change $change, or to off. Only tell them: do not change your memory because of this note. You will not be told again until a measure comes back under its limit and passes it again."
+HERE="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+WORDS="$HERE/../../hooks/lib/owner-words"
+# words NAME: that line of the shared words.
+words() { sed -n "s/^$1=//p" "$WORDS"; }
+about="[GHOST Protocol] Your Claude Code auto memory passed $limits: $what."
+last="Do not change your memory because of this note. You will not be told again until a measure comes back under its limit and passes it again."
+if [ -z "$OWNER" ]; then
+    printf '%s' "$about $(words nobody) $last"
+    exit 0
+fi
+who=$(words who | sed "s/{key}/$OWNER/g")
+tell=$(words tell | sed -e 's/{verb}/Tell/g' -e "s|{who}|$who|g")
+printf '%s' "$about $tell, with these numbers: MEMORY.md $(commas "$INDEX_LINES") lines and $(commas "$INDEX_BYTES") bytes; $(commas "$NOTES") notes; $(commas "$FOLDER_KIB") KiB in all. Tell them too how to change $change, or to off. Only tell them: d${last#D}"
 exit 0
