@@ -1,6 +1,21 @@
-# v0.23.35
+# v0.23.36
 
-- install: the Claude Code pin follows its releases by itself, a day late
-- ci: the short jobs can run on runners of their own (GP_CI_FAST_RUNS_ON)
-- An agent's start skips what a wake doesn't need, and says how long each step took
-- docs: the agent runs on your own computer or hosted, and where to get each
+- The four task tools and task roots leave the Buzz channel's server
+- One signer: our programs ask it to sign, and never read the agent's key
+- An agent's answer, its working sign and Stop stand in the Solo chat itself
+- A hosted agent hears its owner and the owner's other agents, and nobody can be added
+- Hosted agents: no backup while a restore is open or failed, no token that git keeps in a pack, and a restore is all or nothing
+- The agent can't read its own key in the image: another user holds it and signs for it
+- An agent's machine marks the message that is its answer, so an app knows when the work is finished
+- install: Claude Code 2.1.356
+- Release: an update downloads only what changed
+- update helper: an update keeps the agent's data however it was attached
+- The owner's settings survive a bad entry, and two changes at once
+- A hosted agent has its server's tools in its own small program, and a free agent says what it would need
+- An agent whose Claude sign-in, stop or allow goes wrong tells its owner why
+- A pull request says what it still waits for, and nothing is held any more
+- An agent that cannot answer says why, or takes the message up later
+- Free agents update themselves, a day after a release, and go back when one fails; one from before this needs a last yes or press on Update
+- Every pull request is scanned for keys, movable actions, hidden characters and known holes
+- The link check lets a complete plugin install link through, and names what a broken one lacks
+- An agent's owner can sign in to Claude with their own Console account, and change over safely
