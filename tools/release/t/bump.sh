@@ -68,11 +68,15 @@ P=$T/pr
 arg() { local want=$1; shift; while [ $# -gt 0 ]; do [ "$1" = "$want" ] && { echo "$2"; return; }; shift; done; }
 case "$1 $2" in
   "api -X")
-    # The bump's ref calls, on the bare origin: make the branch at a sha (POST .../git/refs), or move it (PATCH .../git/refs/heads/<b>).
+    # The bump's ref calls, on the bare origin: make the branch at a sha (POST .../git/refs), move it (PATCH .../git/refs/heads/<b>),
+    # or delete it (DELETE, the same path). As GitHub does, an open pull request whose branch has nothing that main lacks is closed.
     G=$T/origin.git
+    if [ "$3" = DELETE ]; then git --git-dir="$G" update-ref -d "refs/heads/${4#*/git/refs/heads/}"; exit; fi
     if [ "$3" = POST ]; then ref=$(arg -f "$@"); ref=${ref#ref=}; sha=$(printf '%s\n' "$@" | grep '^sha=' | head -1); sha=${sha#sha=}
     else ref=refs/heads/${4#*/git/refs/heads/}; sha=$(printf '%s\n' "$@" | grep '^sha=' | head -1); sha=${sha#sha=}; fi
     git --git-dir="$G" update-ref "$ref" "$sha" || exit 1
+    if [ "$ref" = refs/heads/release/next ] && [ "$(cat "$P/state" 2>/dev/null)" = OPEN ] &&
+      [ "$(git --git-dir="$G" rev-list --count "refs/heads/main..$ref")" = 0 ]; then echo CLOSED >"$P/state"; echo closed >>"$P/events"; fi
     exit 0 ;;
   "api graphql")
     # createCommitOnBranch, as GitHub makes it: on the branch's head, which must be expectedHeadOid; each addition's file; the
@@ -187,6 +191,7 @@ bump() { # mode [env...]: ci/bump in a fresh job's clone
 pend=""
 plan() { rm -f "$T/output"; bump plan; pend=$(cat "$T/output" 2>/dev/null); } # sets out and pend
 branch_head() { git -C "$T/origin.git" rev-parse --verify --quiet refs/heads/release/next || echo none; }
+draft_head() { git -C "$T/origin.git" rev-parse --verify --quiet refs/heads/release/next-draft || echo none; }
 at_branch() { git -C "$T/origin.git" show "refs/heads/release/next:$1"; }
 version_on_branch() { at_branch .claude-plugin/plugin.json | jq -r .version; }
 events() { cat "$T/pr/events" 2>/dev/null | tr "\n" " "; }
@@ -278,6 +283,8 @@ b=$(merge "hooks: a second change" hooks/y.sh)
 bump apply
 check_eq "update: exit 0" "$rc" "0"
 check_eq "update: the open pull request is edited, no second one" "$(events)" "create edit 100 "
+check_eq "update: the pull request was never empty, so GitHub left it open" "$(cat "$T/pr/state")" "OPEN"
+check_eq "update: the branch the commit is made on is gone" "$(draft_head)" "none"
 check_eq "update: still one patch" "$(version_on_branch)" "0.22.3"
 check_eq "update: the branch moved onto the new tip" "$(git -C "$T/origin.git" rev-parse 'refs/heads/release/next^')" "$b"
 check_eq "update: both merges in the notes" "$(at_branch tools/release/notes.md | tail -n +3 | tr '\n' '|')" \
@@ -496,8 +503,27 @@ touch "$T/graphql-fail"
 bump apply
 rm -f "$T/graphql-fail"
 check_eq "graphql: GitHub made no commit: exit 1" "$rc" "1"
-check_has "graphql: says so" "GitHub did not make the bump's commit on release/next; nothing else is tried" "$out"
+check_has "graphql: says so" "GitHub did not make the bump's commit on release/next-draft; nothing else is tried" "$out"
 check_eq "graphql: no pull request" "$(events)" ""
+check_eq "graphql: release/next is not made" "$(branch_head)" "none"
+check_eq "graphql: the branch the commit is made on is gone" "$(draft_head)" "none"
+# The same with a pull request open: it and its branch stay as they were, and the next run updates them. A branch that a run which
+# died left behind is in nobody's way.
+bump apply
+before=$(branch_head)
+b=$(merge "hooks: two" hooks/b.sh)
+touch "$T/graphql-fail"
+bump apply
+rm -f "$T/graphql-fail"
+check_eq "graphql: an update that fails: exit 1" "$rc" "1"
+check_eq "graphql: an update that fails leaves the branch" "$(branch_head)" "$before"
+check_eq "graphql: an update that fails leaves the pull request open" "$(cat "$T/pr/state") $(events)" "OPEN create "
+git -C "$T/origin.git" update-ref refs/heads/release/next-draft "$before"
+bump apply
+check_eq "leftover: exit 0" "$rc" "0"
+check_eq "leftover: the bump is on main's tip" "$(git -C "$T/origin.git" rev-parse 'refs/heads/release/next^')" "$b"
+check_eq "leftover: the pull request is updated" "$(cat "$T/pr/state") $(events)" "OPEN create edit 100 "
+check_eq "leftover: it is gone" "$(draft_head)" "none"
 world 1.0.0
 merge "hooks: one" hooks/a.sh >/dev/null
 GH_HOOK_graphql='in=$(jq -c ".variables.input.fileChanges.additions[1].contents = \"$(printf "other\n" | base64 -w0)\"" <<<"$(cat)"); exec <<<"$in"'
@@ -505,8 +531,9 @@ export GH_HOOK_graphql
 bump apply
 unset GH_HOOK_graphql
 check_eq "graphql: a commit that is not the bump checked: exit 1" "$rc" "1"
-check_has "graphql: says so" "the commit GitHub made on release/next is not the bump checked here; nothing else is done" "$out"
+check_has "graphql: says so" "the commit GitHub made on release/next-draft is not the bump checked here; nothing else is done" "$out"
 check_eq "graphql: no pull request for it" "$(events)" ""
+check_eq "graphql: release/next never holds it" "$(branch_head)" "none"
 world 1.0.0
 merge "hooks: one" hooks/a.sh >/dev/null
 bump apply
@@ -520,6 +547,17 @@ unset GH_HOOK_list
 check_eq "merged meanwhile: exit 0" "$rc" "0"
 check_has "merged meanwhile: says its merge runs this again" "its merge runs this again" "$out"
 check_eq "merged meanwhile: not edited, no new one" "$(events)" "create "
+# Closed and not merged: no merge runs this again, so a pull request is opened for what is pending.
+world 1.0.0
+merge "hooks: one" hooks/a.sh >/dev/null
+bump apply
+merge "hooks: two" hooks/b.sh >/dev/null
+GH_HOOK_list='echo CLOSED >"$T/pr/state.next"'
+export GH_HOOK_list
+bump apply
+unset GH_HOOK_list
+check_eq "closed meanwhile: exit 0" "$rc" "0"
+check_eq "closed meanwhile: a new pull request is open" "$(cat "$T/pr/state") $(events)" "OPEN create create "
 
 # 12. Settings.
 world 1.0.0

@@ -31,9 +31,9 @@
 # tools/release/notes.md, the release's notes, which tools/release/ci/run puts under "What changed". Before anything is pushed, main
 # is read again and the commit is checked against it: it may change only those two files, and plugin.json only in its version.
 # Anything else (main moved during the run, say) refuses, red, with nothing pushed; the next merge's run builds it again. The branch
-# is put at main's tip only if its head is still the one read before (never blind), and GitHub then makes the commit through its API
-# (createCommitOnBranch), which GitHub signs: the factory's pin policy approves a bump whose commits are all GitHub's. A refusal is
-# not tried again another way.
+# is moved only if its head is still the one read before (never blind), and straight to the finished commit, which GitHub makes on a
+# branch of its own through its API (createCommitOnBranch) and signs: the factory's pin policy approves a bump whose commits are all
+# GitHub's. A refusal is not tried again another way.
 # Exit 0: done, or nothing pending. Exit 1: refused, with the reason. Exit 2: the settings are wrong.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -274,31 +274,44 @@ old=$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')
 pr=$(gh pr list --repo "$repo" --head "$branch" --base main --state open --json number --jq '.[0].number // empty') ||
   refuse "cannot read the open pull requests"
 # GitHub makes the commit, so that GitHub signs it (committer web-flow): the factory's pin policy approves a bot's bump only when
-# every commit is GitHub's. The branch is put at main's tip first (made there, or moved there from the head read above, which is
-# read again just before the move: a branch that moved since is left alone), then createCommitOnBranch writes the same two files
-# the commit checked above holds, on that tip. What GitHub made is then read back: its parent is the tip and its tree is the tree
-# checked above, or nothing else is done.
-if [ -z "$old" ]; then
-  gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=$tip" >/dev/null ||
-    refuse "cannot make $branch at main's tip; nothing else is tried"
-elif [ "$old" != "$tip" ]; then
-  [ "$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')" = "$old" ] ||
-    refuse "$branch moved since it was read; nothing else is tried"
-  gh api -X PATCH "repos/$repo/git/refs/heads/$branch" -f "sha=$tip" -F force=true >/dev/null ||
-    refuse "cannot move $branch to main's tip; nothing else is tried"
+# every commit is GitHub's. It is made on a branch of its own, <branch>-draft, put at main's tip, where createCommitOnBranch writes
+# the same two files the commit checked above holds. What GitHub made is then read back: its parent is the tip and its tree is the
+# tree checked above, or nothing else is done. Only then does the bump's branch move, once, straight to that commit, from the head
+# read above (which is read again just before: a branch that moved since is left alone). It is never at main's bare tip: GitHub
+# closes an open pull request whose branch has nothing that main lacks. The draft goes at the end, however the run ends.
+draft=$branch-draft
+if [ -n "$(git ls-remote origin "refs/heads/$draft")" ]; then # left by a run that was cut off
+  gh api -X PATCH "repos/$repo/git/refs/heads/$draft" -f "sha=$tip" -F force=true >/dev/null ||
+    refuse "cannot move $draft to main's tip; nothing else is tried"
+else
+  gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$draft" -f "sha=$tip" >/dev/null ||
+    refuse "cannot make $draft at main's tip; nothing else is tried"
 fi
-input=$(jq -n --arg repo "$repo" --arg branch "$branch" --arg head "$tip" --arg title "$title" --arg notes "$notes" \
+body=$(mktemp)
+clean() {
+  rm -f "$idx" "$body"
+  gh api -X DELETE "repos/$repo/git/refs/heads/$draft" >/dev/null || echo "::notice title=A branch is left::$draft could not be deleted; the next run uses it again."
+}
+trap clean EXIT
+input=$(jq -n --arg repo "$repo" --arg branch "$draft" --arg head "$tip" --arg title "$title" --arg notes "$notes" \
   --arg pjp "$PJ" --arg pj "$(git show "$new:$PJ" | base64 -w0)" --arg np "$NOTES" --arg n "$(git show "$new:$NOTES" | base64 -w0)" \
   '{query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
     variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: $branch}, expectedHeadOid: $head,
       message: {headline: $title, body: $notes}, fileChanges: {additions: [{path: $pjp, contents: $pj}, {path: $np, contents: $n}]}}}}')
 made=$(gh api graphql --input - --jq '.data.createCommitOnBranch.commit.oid' <<<"$input") && [[ $made =~ ^[0-9a-f]{40}$ ]] ||
-  refuse "GitHub did not make the bump's commit on $branch; nothing else is tried"
-git fetch --quiet origin "refs/heads/$branch" || refuse "cannot read $branch back; nothing else is tried"
+  refuse "GitHub did not make the bump's commit on $draft; nothing else is tried"
+git fetch --quiet origin "refs/heads/$draft" || refuse "cannot read $draft back; nothing else is tried"
 [ "$(git rev-parse FETCH_HEAD)" = "$made" ] && [ "$(git rev-parse "FETCH_HEAD^")" = "$tip" ] && [ "$(git rev-parse "FETCH_HEAD^{tree}")" = "$tree" ] ||
-  refuse "the commit GitHub made on $branch is not the bump checked here; nothing else is done"
-body=$(mktemp)
-trap 'rm -f "$idx" "$body"' EXIT
+  refuse "the commit GitHub made on $draft is not the bump checked here; nothing else is done"
+if [ -z "$old" ]; then
+  gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=$made" >/dev/null ||
+    refuse "cannot make $branch at the bump's commit; nothing else is tried"
+else
+  [ "$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')" = "$old" ] ||
+    refuse "$branch moved since it was read; nothing else is tried"
+  gh api -X PATCH "repos/$repo/git/refs/heads/$branch" -f "sha=$made" -F force=true >/dev/null ||
+    refuse "cannot move $branch to the bump's commit; nothing else is tried"
+fi
 {
   echo "The version in \`$PJ\` goes from $base to $next: a $level release of what merged to main since the last one."
   echo
@@ -312,12 +325,16 @@ trap 'rm -f "$idx" "$body"' EXIT
     printf '\nPart of %s\n' "${list%, }"
   fi
 } >"$body"
+state=""
 if [ -n "$pr" ]; then
   state=$(gh pr view "$pr" --repo "$repo" --json state --jq .state) || refuse "cannot read pull request $pr"
-  if [ "$state" != OPEN ]; then
-    echo "::notice title=Bump merged meanwhile::Pull request $pr is $state now; its merge runs this again, from main as it is then."
+  if [ "$state" = MERGED ]; then
+    echo "::notice title=Bump merged meanwhile::Pull request $pr is merged now; its merge runs this again, from main as it is then."
     exit 0
   fi
+fi
+# One that was closed and not merged runs nothing again, so what is pending gets a new one.
+if [ "$state" = OPEN ]; then
   gh pr edit "$pr" --repo "$repo" --title "$title" --body-file "$body" >/dev/null || refuse "cannot edit pull request $pr"
   echo "::notice title=Bump updated::Pull request $pr: $title."
 else
