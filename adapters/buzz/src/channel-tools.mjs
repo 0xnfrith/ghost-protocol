@@ -3,6 +3,7 @@
 // here, apart from the server, so that what reads the server's own list (scripts/tool-manifest.mjs, the Tools manifest) imports the same objects the
 // server answers with, whatever features are on. Each tool has a skill (skills/<tool>.md), which the channel serves too
 // (src/channel-skills.mjs).
+import { DAYS, MAX_REMINDERS, REPEATS, WHAT_MAX } from "./reminders.mjs";
 import { ACTIONS } from "./senders.mjs";
 
 export const STATUS_TOOL = {
@@ -63,9 +64,50 @@ export const SENDERS_TOOL = {
   },
 };
 
+// The reminders (src/reminders.mjs): schedules of the agent's own that the relay keeps, so they come while its machine sleeps too.
+const skillLine = (tool) => `Read this tool's skill first (the resource skill://buzz-channel/${tool} of this server).`;
+export const SET_REMINDER_TOOL = {
+  name: "set_reminder",
+  description:
+    "Set a reminder for your owner, once or by a rule. The relay keeps it, so it comes on time while your machine sleeps, and wakes you: it is the only way to promise your owner something for later. " +
+    "Never use a timer of your own session for that (a cron or wake-up tool, a sleep): it ends with the session. " +
+    "It comes in the room where your owner asked, as a message that names you, and you then do what it says. " +
+    "said is your owner's message that asks for it. Give in_minutes for a time from now, or time with zone (and date, days or day). Never guess the zone: with none known, ask your owner and set nothing. " +
+    `At most ${MAX_REMINDERS}, none more often than once an hour. Say it is set only when this tool says so, with the day, hour and time zone it answers. ` +
+    skillLine("set_reminder"),
+  inputSchema: {
+    type: "object",
+    properties: {
+      said: { type: "string", description: "The event id (64 hex) of your owner's message that asks for it; the reminder comes in that message's room." },
+      what: { type: "string", maxLength: WHAT_MAX, description: "What it is for, in one line, in your owner's words. Everybody in the room can read it." },
+      repeat: { type: "string", enum: [...REPEATS], description: "How often; once when left out." },
+      in_minutes: { type: "integer", minimum: 2, maximum: 10080, description: "Once, this many minutes from now: instead of date and time." },
+      zone: { type: "string", description: "Your owner's time zone by its name, such as Europe/Berlin: needed with time." },
+      time: { type: "string", description: "Hour and minute on your owner's clock, such as 09:00. For hourly, only the minute counts." },
+      date: { type: "string", description: "once: the day, such as 2027-03-01." },
+      days: { type: "array", items: { type: "string", enum: [...DAYS] }, description: "weekly: the weekdays." },
+      day: { type: "integer", minimum: 1, maximum: 31, description: "monthly: the day of the month; a month without it takes its last day." },
+    },
+    required: ["said", "what"],
+  },
+};
+export const LIST_REMINDERS_TOOL = {
+  name: "list_reminders",
+  description: `The reminders you keep for your owner, as the relay has them: each with its id, what it is for, its rule with the time zone, when it comes next, and the room it was set in: in a room with others, say only what was set in that room. ${skillLine("list_reminders")}`,
+  inputSchema: { type: "object", properties: {} },
+};
+export const REMOVE_REMINDER_TOOL = {
+  name: "remove_reminder",
+  description: `Take off one reminder that you set, for good, when your owner asks. Say it is off only when this tool says so. ${skillLine("remove_reminder")}`,
+  inputSchema: { type: "object", properties: { id: { type: "string", description: "The reminder's id, from list_reminders or from the answer that set it." } }, required: ["id"] },
+};
+
 /** Every tool the channel can list, in its tools/list order, each with the setting that lists it. */
 export const ALL_TOOLS = Object.freeze([
   { tool: SENDERS_TOOL, listed: "on a hosted agent with an allowlist file" },
+  { tool: SET_REMINDER_TOOL, listed: "always; it sets one on a hosted agent alone, and elsewhere says why it can't" },
+  { tool: LIST_REMINDERS_TOOL, listed: "always" },
+  { tool: REMOVE_REMINDER_TOOL, listed: "always" },
   { tool: STATUS_TOOL, listed: "with BUZZ_STATUS=on" },
   { tool: AGENT_STATUS_TOOL, listed: "with BUZZ_STATUS=on, or BUZZ_STATUS_AGENTS set" },
 ]);

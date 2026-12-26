@@ -18,10 +18,12 @@
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { isAnswerMark, KIND_ANSWER_MARK } from "./mark-kind.mjs";
+import { isReminder, isReminderOff, KIND_WORKFLOW } from "./reminders.mjs";
 import { signerFromEnv } from "./signer.mjs";
 
 export const KINDS = new Set([
   0, // a profile
+  5, // a deletion: only of one of the agent's own workflows (a reminder taken off)
   7, // a reaction
   9, // a message
   20001, // presence
@@ -32,6 +34,7 @@ export const KINDS = new Set([
   27235, // Nostr HTTP auth
   30315, // the status line
   30617, // a git repository
+  30620, // a workflow: only a reminder, in its exact form (src/reminders.mjs)
   45010, // the answer mark (src/marks.mjs), and no other artifact
 ]);
 /** A profile's time may be a second or two ahead (docker/gp/profile.mjs), and clocks differ a little. */
@@ -51,6 +54,8 @@ export function refusal(event, pubkey, now = Date.now()) {
   if (!Array.isArray(event.tags) || !event.tags.every((t) => Array.isArray(t) && t.every((v) => typeof v === "string"))) return "the event's tags are not lists of words";
   if (typeof event.content !== "string") return "the event's content is not a text";
   if (event.kind === KIND_ANSWER_MARK && !isAnswerMark(event)) return "of this kind only the answer mark is signed here";
+  if (event.kind === KIND_WORKFLOW && !isReminder(event)) return "of this kind only a reminder is signed here";
+  if (event.kind === 5 && !isReminderOff(event, pubkey)) return "of this kind only the end of a reminder is signed here";
   if (event.pubkey !== undefined && event.pubkey !== pubkey) return "the event names another key";
   return null;
 }

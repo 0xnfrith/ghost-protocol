@@ -8,11 +8,13 @@
 // A tool that deletes something is allowed only when the owner's newest signed `/allow` names it; a tool on no list is refused, and so is input that cannot be read as a tool call (it is wired for Buzz tools alone).
 // A tool that is not a Buzz tool's, named in input that can be read, prints nothing.
 //
+// It also refuses CronCreate, Claude Code's own timer, and names the tool that keeps its word (set_reminder).
+//
 // The log holds the decision and the tool's name, never an argument.
 import { appendFileSync, chmodSync, mkdirSync, openSync, closeSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { allowedTools, allows, classify, refusal, serverRefusal, serverToolKind } from "../src/owner-guard.mjs";
+import { allowedTools, allows, classify, refusal, serverRefusal, serverToolKind, SESSION_TIMER } from "../src/owner-guard.mjs";
 
 // Any name after `buzz__`, or after `buzz-channel__` (the buzz channel's own tools, on a list of their own): a tool whose name is not made of lower-case letters and `_` is on no
 // list, so it is refused.
@@ -55,6 +57,8 @@ function main() {
   const name = data !== null && typeof data === "object" && !Array.isArray(data) ? data.tool_name : undefined;
   // The hook is wired for Buzz tools alone, so a call it cannot read is refused: it cannot be told from one that deletes.
   if (typeof name !== "string") return refuse(UNREADABLE, "other", String(data?.session_id ?? ""));
+  // Claude Code's own timer: it ends with the session, so on a machine that sleeps between messages it would be a promise nobody keeps.
+  if (name === "CronCreate") return refuse(SESSION_TIMER, name, String(data.session_id ?? ""));
   const c = CHANNEL_TOOL_RE.exec(name);
   const s = SERVER_TOOL_RE.exec(name);
   const m = c ?? s ?? TOOL_RE.exec(name);

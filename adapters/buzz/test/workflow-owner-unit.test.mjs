@@ -236,15 +236,22 @@ test("the thread context marks a workflow message by the same rule", () => {
   assert.ok(Object.values(keyless).every((e) => e.workflowOwner === undefined));
 });
 
-test("a workflow the agent owns is its own message, whether or not the allowlist would let it in", () => {
+test("a schedule the agent set itself is delivered, whatever the allowlist says of it; no other workflow gains by it", () => {
   const own = identity(); // the key the channel logs in with
   const withOwn = { ...opts, ownPubkey: own.pubkey };
-  for (const who of [watch, own]) {
-    const e = workflow({ owner: who.pubkey });
-    assert.equal(workflowOwner(e, flow), who.pubkey, "the stamp itself is fine");
-    assert.equal(rejectReason(e, { ...withOwn, allows: () => true }), "own message");
-    assert.equal(rejectReason(e, withOwn), "own message", "with no allowlist at all");
-  }
+  const nobody = { ...withOwn, allows: () => false };
+  const reminder = workflow({ owner: own.pubkey });
+  assert.equal(rejectReason(reminder, nobody), null, "the agent's own schedule wakes it, and no list has to name the agent");
+  assert.equal(rejectReason(workflow({ owner: watch.pubkey }), { ...nobody, ownPubkey: watch.pubkey }), null, "also where the two keys are one");
+  // Only the key it signs with: a watched identity that is another one's is still its own message.
+  assert.equal(rejectReason(workflow({ owner: watch.pubkey }), { ...withOwn, allows: () => true }), "own message");
+  // What the agent signed itself never comes back, and nobody else's workflow gains anything.
+  assert.equal(rejectReason(message(own.secret, { channel, mention: watch.pubkey, createdAt: now }), { ...withOwn, allows: () => true }), "own message");
+  assert.match(rejectReason(workflow({ owner: stranger.pubkey }), nobody), /^not on the sender allowlist/);
+  // The relay's stamps are what counts: with no key of the relay's, or signed by another key, it is judged by its signer.
+  assert.match(rejectReason(reminder, { ...nobody, relayKey: null }), /^not on the sender allowlist/);
+  // One that names another agent is not for this one.
+  assert.notEqual(rejectReason(workflow({ owner: own.pubkey, mentions: [stranger.pubkey], stamped: [stranger.pubkey] }), nobody), null);
   // Another owner is judged as before.
   assert.equal(rejectReason(workflow(), { ...withOwn, allows: allowOwner() }), null);
   // Stamps that do not hold are not the agent's: the relay is judged, as for any message.

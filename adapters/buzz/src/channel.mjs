@@ -67,7 +67,8 @@ import {
   watchInstance,
 } from "./status.mjs";
 import { instructionsFor, skillHandlers } from "./channel-skills.mjs";
-import { AGENT_STATUS_TOOL, SENDERS_TOOL, STATUS_TOOL } from "./channel-tools.mjs";
+import { AGENT_STATUS_TOOL, LIST_REMINDERS_TOOL, REMOVE_REMINDER_TOOL, SENDERS_TOOL, SET_REMINDER_TOOL, STATUS_TOOL } from "./channel-tools.mjs";
+import { ReminderStore } from "./reminder-store.mjs";
 import { changeNotification, INSTRUCTIONS, messageNotification } from "./notify.mjs";
 import { messageLink } from "./message-link.mjs";
 
@@ -194,7 +195,7 @@ if (keyService || instanceDir) {
 }
 // On a hosted agent with an allowlist file. With the owner's key unknown it is still listed, and refuses, saying why.
 const sendersOn = config.allowlistFile !== undefined && config.hosted;
-const listedTools = [...(sendersOn ? [SENDERS_TOOL] : []), ...(status ? [STATUS_TOOL] : []), ...(statusConf.on || statusConf.agents.length ? [AGENT_STATUS_TOOL] : [])];
+const listedTools = [...(sendersOn ? [SENDERS_TOOL] : []), SET_REMINDER_TOOL, LIST_REMINDERS_TOOL, REMOVE_REMINDER_TOOL, ...(status ? [STATUS_TOOL] : []), ...(statusConf.on || statusConf.agents.length ? [AGENT_STATUS_TOOL] : [])];
 
 const stateFile = stateFileFor(config.stateDir, config.relayUrl, config.watchPubkey);
 const lockMode = (setting(process.env, "BUZZ_CHANNEL_LOCK") ?? "off").toLowerCase();
@@ -281,6 +282,8 @@ if (keyService) {
 }
 
 const toolText = (text, isError = false) => ({ content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) });
+
+const toolAnswer = ({ text, refused = false }) => toolText(text, refused);
 
 /** The `status` tool: the agent's own words for its task and its wait. */
 function statusTool(args) {
@@ -433,6 +436,27 @@ async function sendersTool(args) {
   }
 }
 
+// The agent's reminders, on the relay (src/reminder-store.mjs). Each call has a connection of its own, as the other tools' do.
+const reminders = new ReminderStore({
+  connect: () => new RelayClient({ url: config.relayUrl, signer, authTag: config.authTag }).open(),
+  relayKey: () => listener.ensureRelayKey(true),
+  ownerDm: async (client, channel) => (await ownerDm(client, channel)) !== null,
+  agent: config.ownPubkey,
+  owner: config.hostedOwner,
+  hosted: config.hosted,
+  now,
+  log,
+});
+// A reminder names the agent by its display name, so one set under an older name would wake nobody: looked at after each login and now and then.
+const REMINDERS_SYNC_MS = 10 * 60 * 1000;
+let remindersSynced = 0;
+function syncReminders() {
+  if (stopping || !config.hosted || Date.now() - remindersSynced < REMINDERS_SYNC_MS / 2) return;
+  remindersSynced = Date.now();
+  reminders.sync().catch((err) => log(`reminders: not looked at (${err instanceof RelayError ? err.message.slice(0, 200) : "failed"})`));
+}
+if (config.hosted) setInterval(syncReminders, REMINDERS_SYNC_MS).unref();
+
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listedTools }));
 mcp.setRequestHandler(ListResourcesRequestSchema, async () => skills.listResources());
 mcp.setRequestHandler(ReadResourceRequestSchema, async (request) => skills.readResource(request.params.uri));
@@ -441,6 +465,9 @@ mcp.setRequestHandler(GetPromptRequestSchema, async (request) => skills.getPromp
 mcp.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args } = request.params;
   if (name === "senders" && sendersOn) return sendersTool(args);
+  if (name === "set_reminder") return toolAnswer(await reminders.set(args));
+  if (name === "list_reminders") return toolAnswer(await reminders.list());
+  if (name === "remove_reminder") return toolAnswer(await reminders.remove(args));
   if (name === "status" && status) return statusTool(args);
   if (name === "agent_status" && listedTools.includes(AGENT_STATUS_TOOL)) return agentStatusTool(args);
   return toolText(`no tool named ${String(name).slice(0, 40)}`, true);
@@ -512,6 +539,7 @@ const listener = new RelayListener({
     presence?.connected();
     activity?.connected();
     marks?.connected();
+    syncReminders();
   },
   onLost: () => {
     status?.disconnected();

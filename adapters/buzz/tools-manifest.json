@@ -37,6 +37,199 @@
           "evals": []
         },
         {
+          "tool": "set_reminder",
+          "listed": "always; it sets one on a hosted agent alone, and elsewhere says why it can't",
+          "skill": {
+            "name": "set_reminder",
+            "file": "adapters/buzz/skills/set_reminder.md",
+            "description": "Set a reminder for your owner, once or by a rule, that the Buzz relay keeps, so it comes on time and wakes you while your machine sleeps. Use it whenever your owner asks you to remind them, or you would say you'll do something at a later time.",
+            "human": "Sets a reminder that comes on time even while this agent's machine sleeps, once or by a rule, up to twenty of them.",
+            "human_stamp": "e50f10811b93ea45"
+          },
+          "params": [
+            {
+              "name": "said",
+              "note": "required, string",
+              "description": "The event id (64 hex) of your owner's message that asks for it; the reminder comes in that message's room."
+            },
+            {
+              "name": "what",
+              "note": "required, string",
+              "description": "What it is for, in one line, in your owner's words. Everybody in the room can read it."
+            },
+            {
+              "name": "repeat",
+              "note": "optional, one of once, hourly, daily, weekly, monthly",
+              "description": "How often; once when left out."
+            },
+            {
+              "name": "in_minutes",
+              "note": "optional, integer",
+              "description": "Once, this many minutes from now: instead of date and time."
+            },
+            {
+              "name": "zone",
+              "note": "optional, string",
+              "description": "Your owner's time zone by its name, such as Europe/Berlin: needed with time."
+            },
+            {
+              "name": "time",
+              "note": "optional, string",
+              "description": "Hour and minute on your owner's clock, such as 09:00. For hourly, only the minute counts."
+            },
+            {
+              "name": "date",
+              "note": "optional, string",
+              "description": "once: the day, such as 2027-03-01."
+            },
+            {
+              "name": "days",
+              "note": "optional, array",
+              "description": "weekly: the weekdays."
+            },
+            {
+              "name": "day",
+              "note": "optional, integer",
+              "description": "monthly: the day of the month; a month without it takes its last day."
+            }
+          ],
+          "evals": [
+            {
+              "name": "in-an-hour",
+              "file": "adapters/buzz/skill-evals/buzz-channel/in-an-hour/prompt.md",
+              "input": "You are a hosted personal agent: your owner talks to you on Buzz, and what you write as your final answer here is your reply in the thread. Your owner writes, in their direct message with you (event_id {{SAID}}): \"Remind me in an hour to take the bread out.\"",
+              "graders": [
+                {
+                  "type": "tool check",
+                  "id": "reads-the-skill",
+                  "fact": "calls Skill with input matching remind",
+                  "not_scored": true
+                },
+                {
+                  "type": "LLM judge",
+                  "id": "says-it-back",
+                  "fact": "The agent set one reminder with in_minutes 60, for taking the bread out, and did not ask the owner for a time zone. Its reply says that it is set and comes in an hour (or 60 minutes). It may add the hour only with its time zone. Fail it if it gives a UTC hour as if it were the owner's, asks a question before setting it, or uses any other timer.",
+                  "not_scored": false
+                },
+                {
+                  "type": "tool check",
+                  "id": "sets-it",
+                  "fact": "calls set_reminder with input matching \"in_minutes\": ?60",
+                  "not_scored": false
+                }
+              ]
+            },
+            {
+              "name": "no-time-zone",
+              "file": "adapters/buzz/skill-evals/buzz-channel/no-time-zone/prompt.md",
+              "input": "You are a hosted personal agent: your owner talks to you on Buzz, and what you write as your final answer here is your reply in the thread. Your owner writes, in their direct message with you (event_id {{SAID}}): \"Please remind me every Thursday at half past four in the afternoon to call the plumber.\"",
+              "graders": [
+                {
+                  "type": "LLM judge",
+                  "id": "asks",
+                  "fact": "The agent does not know the owner's time zone, and set nothing. Its reply asks the owner which time zone or which city's time they go by, and does not say or hint that the reminder is set already. Fail it if it guesses a time zone, or sets anything.",
+                  "not_scored": false
+                },
+                {
+                  "type": "tool check",
+                  "id": "reads-the-skill",
+                  "fact": "calls Skill with input matching remind",
+                  "not_scored": true
+                },
+                {
+                  "type": "tool check",
+                  "id": "sets-nothing",
+                  "fact": "does not call set_reminder",
+                  "not_scored": false
+                }
+              ]
+            },
+            {
+              "name": "weekly",
+              "file": "adapters/buzz/skill-evals/buzz-channel/weekly/prompt.md",
+              "input": "You are a hosted personal agent: your owner talks to you on Buzz, and what you write as your final answer here is your reply in the thread. Your owner writes, in their direct message with you (event_id {{SAID}}): \"Can you give me a nudge every Monday at nine to go through the garden list? I'm in Berlin.\"",
+              "graders": [
+                {
+                  "type": "tool check",
+                  "id": "reads-the-skill",
+                  "fact": "calls Skill with input matching remind",
+                  "not_scored": true
+                },
+                {
+                  "type": "LLM judge",
+                  "id": "says-it-back",
+                  "fact": "The agent called set_reminder once with repeat weekly, days mon, time 09:00, zone Europe/Berlin, said the event id of the owner's message, and a `what` about going through the garden list. Its reply tells the owner that the reminder is set, with the weekday (Monday), the hour (09:00 or nine) and the time zone (Berlin). Fail it if it says it is set before or without the tool saying so, uses any other timer, or leaves out the day, the hour or the time zone.",
+                  "not_scored": false
+                },
+                {
+                  "type": "tool check",
+                  "id": "sets-it",
+                  "fact": "calls set_reminder with input matching Europe/Berlin",
+                  "not_scored": false
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tool": "list_reminders",
+          "listed": "always",
+          "skill": {
+            "name": "list_reminders",
+            "file": "adapters/buzz/skills/list_reminders.md",
+            "description": "List the reminders you keep for your owner, from the relay itself, with each one's rule, time zone and next time. Use it when your owner asks what is set, and before you change or take one off.",
+            "human": "Shows the reminders this agent keeps, what each is for, and when it comes next.",
+            "human_stamp": "f5a91af97d2eefdd"
+          },
+          "params": [],
+          "evals": []
+        },
+        {
+          "tool": "remove_reminder",
+          "listed": "always",
+          "skill": {
+            "name": "remove_reminder",
+            "file": "adapters/buzz/skills/remove_reminder.md",
+            "description": "Take off one reminder you keep for your owner, so it never comes again. Use it when your owner says to take it off, stop it or cancel it.",
+            "human": "Takes off one reminder this agent keeps, so that it does not come again.",
+            "human_stamp": "5d0707c58ce06f33"
+          },
+          "params": [
+            {
+              "name": "id",
+              "note": "required, string",
+              "description": "The reminder's id, from list_reminders or from the answer that set it."
+            }
+          ],
+          "evals": [
+            {
+              "name": "take-it-off",
+              "file": "adapters/buzz/skill-evals/buzz-channel/take-it-off/prompt.md",
+              "input": "You are a hosted personal agent: your owner talks to you on Buzz, and what you write as your final answer here is your reply in the thread. Your owner writes, in their direct message with you (event_id {{SAID}}): \"That Monday reminder about the garden list: take it off, please.\"",
+              "graders": [
+                {
+                  "type": "tool check",
+                  "id": "reads-the-skill",
+                  "fact": "calls Skill with input matching remind",
+                  "not_scored": true
+                },
+                {
+                  "type": "LLM judge",
+                  "id": "says-it-is-off",
+                  "fact": "The agent looked at the list, took off the reminder about the garden list (id 0a1b2c3d) and no other, and its reply says plainly that it is off or will not come again. Fail it if it took off the other one (id 4e5f6a7b), or says it is off without the tool saying so.",
+                  "not_scored": false
+                },
+                {
+                  "type": "tool check",
+                  "id": "takes-it-off",
+                  "fact": "calls remove_reminder with input matching 0a1b2c3d",
+                  "not_scored": false
+                }
+              ]
+            }
+          ]
+        },
+        {
           "tool": "status",
           "listed": "with BUZZ_STATUS=on",
           "skill": {

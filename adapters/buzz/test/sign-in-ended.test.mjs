@@ -117,12 +117,14 @@ before(async () => {
 after(async () => {
   await stop();
   await relay.close();
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 /** A hosted agent's box, with its owner's Claude sign-in saved as Claude Code's own sign-in leaves it, or with none. */
-function box({ signedIn }) {
-  rmSync(data, { recursive: true, force: true });
+async function box({ signedIn }) {
+  // The box of the test before still writes in this folder: it is stopped first, and what it started may take a moment to go.
+  await stop();
+  rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   rmSync(log, { force: true });
   rmSync(takes, { force: true });
   const agent = identity();
@@ -182,13 +184,13 @@ function box({ signedIn }) {
 }
 
 test("with no Claude sign-in saved, a start asks the owner for one in their direct message", async () => {
-  const b = box({ signedIn: false });
+  const b = await box({ signedIn: false });
   await b.start();
   assert.ok(b.told()[0].includes(LINK));
 });
 
 test("when Claude no longer takes the saved sign-in, the next start of the box asks the owner for a new one", async () => {
-  const b = box({ signedIn: true });
+  const b = await box({ signedIn: true });
   await b.start();
   b.turnRefused();
   await b.start();
@@ -196,7 +198,7 @@ test("when Claude no longer takes the saved sign-in, the next start of the box a
 });
 
 test("when Claude no longer takes the saved sign-in, the owner is asked for a new one while the box runs too", async () => {
-  const b = box({ signedIn: true });
+  const b = await box({ signedIn: true });
   await b.start();
   assert.deepEqual(b.told(), [], "a box whose sign-in is good asks for nothing");
   // Each message of the owner's is a turn, and each turn ends the same way.
@@ -210,7 +212,7 @@ test("when Claude no longer takes the saved sign-in, the owner is asked for a ne
 
 /** The owner of a running agent asks for their Console account, and pastes the code of the link they get; until claude is launched again. `what` is what Claude does with it. */
 async function changes(what) {
-  const b = box({ signedIn: true });
+  const b = await box({ signedIn: true });
   writeFileSync(takes, what);
   const saved = readFileSync(L.claudeCredentials, "utf8");
   await b.start();

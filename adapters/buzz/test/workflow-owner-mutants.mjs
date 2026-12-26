@@ -9,7 +9,7 @@
 // thread context), the relay's key read for every kind of room list, and a
 // refusal kept under the owner, the relay's key read in the background (and
 // again at the heartbeat) instead of at the login's expense, and a workflow
-// the agent owns treated as its own message.
+// the agent owns ending the context, and who may pass as its owner.
 //
 // The adapter is copied once into a temporary folder (its node_modules
 // too); each break is written into that copy and taken out again, so the
@@ -24,7 +24,7 @@ import { ADAPTER, tempDir } from "./helpers.mjs";
 
 const RELAY = "src/relay.mjs";
 const STATE = "src/state.mjs";
-const CHANNEL = "src/channel.mjs";
+const NOTIFY = "src/notify.mjs";
 const UNIT = "test/workflow-owner-unit.test.mjs";
 const E2E = "test/workflow-owner.test.mjs";
 const STATE_SUITE = "test/state.test.mjs";
@@ -51,19 +51,19 @@ const MUTANTS = [
   ["a stamp for any agent counts", RELAY, [UNIT, E2E], [[" || !named.has(watchPubkey)", ""]]],
   // The one rule, in the three places.
   ["the allowlist is asked about the author, not the owner", RELAY, [UNIT], [["return { key: owner ?? event.pubkey, owner };", "return { key: event.pubkey, owner };"]]],
-  ["rejectReason asks about the author", RELAY, [UNIT], [["if (!allows(sender.key)) return", "if (!allows(event.pubkey)) return"]]],
+  ["rejectReason asks about the author", RELAY, [UNIT], [["if (!ownSchedule && !allows(sender.key)) return", "if (!ownSchedule && !allows(event.pubkey)) return"]]],
   ["a stamp is no mention", RELAY, [UNIT], [[" || sender.owner !== undefined;", ";"]]],
   [
     "the delivery path asks about the author",
     RELAY,
     [E2E],
-    [["          if (!this.allows(sender.key)) {\n", "          if (!this.allows(event.pubkey)) {\n"]],
+    [["await this.standingOf(sender.key);", "await this.standingOf(event.pubkey);"]],
   ],
   [
     "the thread context asks about the author",
     RELAY,
     [UNIT, E2E],
-    [["allowlisted: allows(sender.key) === true,", "allowlisted: allows(e.pubkey) === true,"]],
+    [["const listed = allows(sender.key) === true;", "const listed = allows(e.pubkey) === true;"]],
   ],
   ["the thread context never gets the relay's key", RELAY, [E2E], [["          relayKey: this.relayKey,\n          allows: this.allows,\n", "          allows: this.allows,\n"]]],
   ["the thread context never gets this agent's key", RELAY, [E2E], [["          watchPubkey: this.watchPubkey,\n          relayKey: this.relayKey,\n", "          relayKey: this.relayKey,\n"]]],
@@ -110,12 +110,7 @@ const MUTANTS = [
     [UNIT],
     [["(owner !== undefined && agents.includes(owner))", "agents.includes(owner)"]],
   ],
-  [
-    "rejectReason trusts an undefined owner",
-    RELAY,
-    [UNIT],
-    [["sender.owner !== undefined && (sender.owner === watchPubkey || sender.owner === ownPubkey)", "(sender.owner === watchPubkey || sender.owner === ownPubkey)"]],
-  ],
+  ["rejectReason trusts an undefined owner", RELAY, [UNIT], [["const ownSchedule = sender.owner !== undefined && sender.owner === ownPubkey;\n  if", "const ownSchedule = sender.owner === ownPubkey;\n  if"]]],
   [
     "a refusal made without the relay's key is kept",
     RELAY,
@@ -128,13 +123,11 @@ const MUTANTS = [
     [E2E],
     [["            relayKey: this.relayKey,\n            partners: this.partners,\n", "            partners: this.partners,\n"]],
   ],
-  // A workflow the agent owns is its own message.
-  [
-    "a workflow the agent owns wakes it",
-    RELAY,
-    [UNIT, E2E],
-    [['  if (sender.owner !== undefined && (sender.owner === watchPubkey || sender.owner === ownPubkey)) return "own message";\n', ""]],
-  ],
+  // A schedule the agent set itself is delivered; one of a watched identity that is another key's is not.
+  ["any workflow passes as the agent's own", RELAY, [UNIT, E2E], [["  const ownSchedule = sender.owner !== undefined && sender.owner === ownPubkey;\n", "  const ownSchedule = sender.owner !== undefined;\n"]]],
+  ["the agent's own schedule needs the allowlist", RELAY, [UNIT], [["  if (!ownSchedule && !allows(sender.key)) return", "  if (!allows(sender.key)) return"]]],
+  ["the agent's own schedules have no limit", RELAY, [E2E], [["ownSchedule ? this.ownScheduleStanding() :", 'ownSchedule ? { heard: true, ownersAgent: false } :']]],
+  ["the watched identity's own workflow wakes the agent", RELAY, [UNIT, E2E], [['sender.owner === watchPubkey && !ownSchedule) return "own message";', 'false) return "own message";']]],
   [
     "a workflow the agent owns does not end the thread context",
     RELAY,
@@ -143,8 +136,8 @@ const MUTANTS = [
   ],
   // What is passed on, and what is kept.
   ["the owner is not passed to the format", RELAY, [E2E], [["              workflowOwner: sender.owner,\n", ""]]],
-  ["the owner is not in the notification", CHANNEL, [E2E], [["          ...(workflowOwner ? { workflow_owner: workflowOwner } : {}),\n", ""]]],
-  ["the owner is not in the thread context", CHANNEL, [E2E], [['    const owner = e.workflowOwner ? ` workflow_owner="${e.workflowOwner}"` : "";\n', '    const owner = "";\n']]],
+  ["the owner is not in the notification", NOTIFY, [E2E], [["        ...(workflowOwner ? { workflow_owner: workflowOwner } : {}),\n", ""]]],
+  ["the owner is not in the thread context", NOTIFY, [E2E], [['(e.workflowOwner ? ` workflow_owner="${e.workflowOwner}"` : "") + ', ""]]],
   ["a refusal is kept under the signer", RELAY, [E2E], [["this.state.refuse(event, this.senderOf(event).key);", "this.state.refuse(event);"]]],
   [
     "a refusal is kept under the signer, in the state",

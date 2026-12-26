@@ -64,7 +64,8 @@ const ofAgent = (relay, kind) => relay.stats.events.filter((e) => e.pubkey === a
 const lines = (relay) => ofAgent(relay, 30315).map((e) => e.content);
 const lastLine = (relay) => lines(relay).at(-1);
 const waitLine = (relay, want, what = want) => waitFor(() => lastLine(relay) === want, { timeout: 8000, what: `the line ${what}` });
-const toolNames = async (ch) => (await ch.client.listTools()).tools.map((t) => t.name);
+// The reminder tools are always listed: these are the others.
+const toolNames = async (ch) => (await ch.client.listTools()).tools.map((t) => t.name).filter((n) => !/_reminders?$/.test(n));
 const callTool = (ch, name, args = {}) => ch.client.callTool({ name, arguments: args });
 
 /** A command run without blocking this process (which serves the fake relay). */

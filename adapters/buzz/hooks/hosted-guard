@@ -5,6 +5,8 @@
 # tool that is on no list is refused too, until someone has read what it does, and so is a tool of the buzz channel's that is not on its own
 # list. The wiring is hooks/hooks.json; the lists are in src/owner-guard.mjs.
 #
+# It refuses Claude Code's own timer too (CronCreate): this machine sleeps between messages, and the timer ends with the session. The agent is told to use set_reminder.
+#
 # WHAT IT READS: the hook input's tool_name and session_id, GP_GUARD_FILE and GP_GUARD_OWNER. It acts only when GP_GUARD_FILE is set, which the entrypoint does for a hosted agent
 # alone: every other agent gets nothing from it (destructive-deny, with the plugin option, is theirs). Log: one line per decision, the tool's name only, at
 # <plugin data>/hooks/hosted-guard.log (without the plugin: ~/.local/state/ghost-protocol/hooks/). Logic: hosted-guard.mjs next to this file, node.

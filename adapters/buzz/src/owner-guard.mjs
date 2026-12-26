@@ -29,9 +29,9 @@ export const OFF = [
 
 /**
  * The buzz channel's own tools (src/channel.mjs), which the hook sees as `buzz-channel__<tool>`: none deletes anything. `senders` changes who the agent listens to only on the owner's own signed message, which
- * it checks itself (src/senders.mjs), and the rest read or set the agent's own status line. A channel tool on no list is off.
+ * it checks itself (src/senders.mjs); the reminder tools make and take off the agent's own reminders alone (src/reminders.mjs); and the rest read or set the agent's own status line. A channel tool on no list is off.
  */
-export const CHANNEL_SAFE = ["status", "agent_status", "senders"];
+export const CHANNEL_SAFE = ["status", "agent_status", "senders", "set_reminder", "list_reminders", "remove_reminder"];
 
 /** `destructive` (the owner's word is needed), `safe`, or `off`: a tool that is on no list is off. `channel` is true for the buzz channel's own tools. */
 export const classify = (tool, channel = false) =>
@@ -91,6 +91,10 @@ export function allowedTools(file, owner) {
 
 // `gp guard watch` takes the owner's `/allow` at its next look, some seconds after the agent has read it.
 const JUST_ALLOWED = "If your owner sent you `/allow` for it a moment ago, wait ten seconds and try once more. Otherwise don't retry, and don't look for another way to do it.";
+
+/** Said when the agent reaches for Claude Code's own timer. */
+export const SESSION_TIMER =
+  "Refused: a timer of this session ends when the machine sleeps, which it does between messages, so it would not come. Nothing was set. For your owner, use the `set_reminder` tool of the Buzz channel (its skill is skill://buzz-channel/set_reminder): the relay keeps that one, and it wakes you. If it can't be used here, tell your owner that nothing is set.";
 
 /** Said to the agent when a call is refused. Never an argument of the call. */
 export const refusal = (tool, channel = false) =>

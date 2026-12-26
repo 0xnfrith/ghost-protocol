@@ -44,7 +44,7 @@
         ]
       },
       {
-        "matcher": "^mcp__.*(buzz|buzz-channel|buzz-megatech)__.+$",
+        "matcher": "^(CronCreate|mcp__.*(buzz|buzz-channel|buzz-megatech)__.+)$",
         "hooks": [
           {
             "type": "command",

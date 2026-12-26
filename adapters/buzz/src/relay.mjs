@@ -47,6 +47,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { attachmentsOf, contentMentions, KIND_PROFILE, mentionsOf, OVERLAY_KINDS, overlaysFor, profileNames } from "./extras.mjs";
 import { fetchMedia, MEDIA_TIMEOUT_MS, MediaError } from "./media.mjs";
 import { OWNER_AGENTS_MAX, OWNER_AGENTS_WINDOW_S, OwnerAgents } from "./owner-agents.mjs";
+import { OWN_SCHEDULE_DAY, OWN_SCHEDULE_HOUR } from "./reminders.mjs";
 
 export const KIND_MESSAGE = 9;
 /** A channel's shared canvas: each revision is a whole new event in the channel. */
@@ -234,8 +235,11 @@ export function senderOf(event, { relayKey, watchPubkey }) {
  * signed event, so the key it is asked about is the real one: the author, or
  * the owner of a workflow message from the relay (`relayKey`; see senderOf),
  * which also counts as naming this agent when its stamp does. A workflow
- * message whose owner is the watched identity or `ownPubkey` is the agent's
- * own message, so an agent cannot wake itself through its own workflow.
+ * message whose owner is `ownPubkey`, the key the agent signs with, is a
+ * schedule the agent set itself (its reminders, src/reminders.mjs): it is
+ * delivered, whatever the allowlist says of the agent's own key. Only the
+ * agent can own one: the relay stamps the owner, on what the owner signed.
+ * One of a watched identity that is not that key is the agent's own message.
  */
 export function rejectReason(
   event,
@@ -260,12 +264,12 @@ export function rejectReason(
   const channel = channelOf(event, channels);
   if (!channel) return "channel not allowlisted";
   const sender = senderOf(event, { relayKey, watchPubkey });
-  // A workflow the agent owns is its own message too: it must not wake itself.
-  if (sender.owner !== undefined && (sender.owner === watchPubkey || sender.owner === ownPubkey)) return "own message";
+  const ownSchedule = sender.owner !== undefined && sender.owner === ownPubkey;
+  if (sender.owner !== undefined && sender.owner === watchPubkey && !ownSchedule) return "own message";
   const mentioned = tagValues(event, "p").includes(watchPubkey) || sender.owner !== undefined;
   if (!mentioned && partners.get(channel) !== event.pubkey) return "no mention";
   if (!signed(event)) return "bad signature";
-  if (!allows(sender.key)) return notAllowedReason(event, sender);
+  if (!ownSchedule && !allows(sender.key)) return notAllowedReason(event, sender);
   return null;
 }
 
@@ -1339,7 +1343,8 @@ export class RelayListener {
             continue;
           }
           const sender = this.senderOf(event);
-          const standing = await this.standingOf(sender.key);
+          const ownSchedule = sender.owner !== undefined && sender.owner === this.ownPubkey;
+          const standing = ownSchedule ? this.ownScheduleStanding() : await this.standingOf(sender.key);
           if (!standing.heard) {
             this.log(`skipped ${id}: ${standing.why ?? notAllowedReason(event, sender)}`);
             // Kept only when definite: a "no" while the allowlist file or the
@@ -1365,6 +1370,7 @@ export class RelayListener {
               context: details.context,
               workflowOwner: sender.owner,
               ownersAgent: standing.ownersAgent,
+              ownSchedule,
               details,
             });
           } catch {
@@ -1460,9 +1466,18 @@ export class RelayListener {
     return { heard: true, ownersAgent: true };
   }
 
-  /** Counts a delivered message towards the limit on the owner's other agents; one the owner wrote themself (never a workflow's) starts it again. */
-  count(event, { ownersAgent }) {
-    if (ownersAgent) this.state.tookFromOwnerAgent();
+  /** Whether one more message of the agent's own schedules is taken: within OWN_SCHEDULE_HOUR and OWN_SCHEDULE_DAY, so that one that answers itself comes to an end. */
+  ownScheduleStanding() {
+    if (this.state.fromOwnSchedules(60 * 60) >= OWN_SCHEDULE_HOUR || this.state.fromOwnSchedules(24 * 60 * 60) >= OWN_SCHEDULE_DAY) {
+      return { heard: false, definite: true, why: `the agent's own schedules sent more than ${OWN_SCHEDULE_HOUR} messages in an hour or ${OWN_SCHEDULE_DAY} in a day; not heard until that has passed` };
+    }
+    return { heard: true, ownersAgent: false, ownSchedule: true };
+  }
+
+  /** Counts a delivered message towards the limit on the owner's other agents, or on the agent's own schedules; one the owner wrote themself (never a workflow's) starts the first again. */
+  count(event, { ownersAgent, ownSchedule = false }) {
+    if (ownSchedule) this.state.tookFromOwnSchedule();
+    else if (ownersAgent) this.state.tookFromOwnerAgent();
     else if (this.hostedOwner !== undefined && event.pubkey === this.hostedOwner) this.state.ownerWrote();
   }
 

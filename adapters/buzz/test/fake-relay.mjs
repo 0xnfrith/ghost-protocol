@@ -381,6 +381,14 @@ export async function startFakeRelay({
             for (let i = stored.length - 1; i >= 0; i--) {
               if (gone.has(stored[i].id) && stored[i].pubkey === event.pubkey) stored.splice(i, 1);
             }
+            // A workflow (kind 30620) is deleted by its address: kind, author and d tag.
+            const at = new Set(event.tags.filter((t) => t[0] === "a").map((t) => t[1]));
+            for (let i = stored.length - 1; i >= 0; i--) if (stored[i].kind === 30620 && stored[i].pubkey === event.pubkey && at.has(`30620:${event.pubkey}:${tagOf(stored[i], "d")}`)) stored.splice(i, 1);
+          }
+          // One saved again under its d tag takes the older one's place.
+          if (event.kind === 30620) {
+            const i = stored.findIndex((e) => e.kind === 30620 && e.pubkey === event.pubkey && tagOf(e, "d") === tagOf(event, "d"));
+            if (i >= 0) stored.splice(i, 1);
           }
           stored.push(event);
           send(conn, ["OK", id, true, ""]);

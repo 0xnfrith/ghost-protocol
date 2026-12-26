@@ -49,7 +49,7 @@ async function open(extra = {}) {
 
 /** It answers tools/list with none of the four, refuses a call of one, and delivers a message. */
 async function works({ ch, chan }, listed) {
-  assert.deepEqual((await ch.client.listTools()).tools.map((t) => t.name), listed);
+  assert.deepEqual((await ch.client.listTools()).tools.map((t) => t.name).filter((n) => !/_reminders?$/.test(n)), listed);
   for (const name of GONE) {
     const r = await ch.client.callTool({ name, arguments: { channel: chan, id: "ab".repeat(32), state: "open", title: "x", detail: "y" } });
     assert.equal(r.isError, true, name);
@@ -61,7 +61,7 @@ async function works({ ch, chan }, listed) {
   assert.ok(!relay.stored().some((e) => e.pubkey === agent.pubkey && e.tags.some((t) => t[1] === m.id)), "the channel put nothing on the message");
 }
 
-test("with nothing else on, the channel lists no tool, says nothing of tasks, and still delivers", async () => {
+test("with nothing else on, the channel lists no tool but the reminders', says nothing of tasks, and still delivers", async () => {
   const a = await open();
   await works(a, []);
   const instructions = a.ch.client.getInstructions();
@@ -78,7 +78,7 @@ test("with nothing else on, the channel lists no tool, says nothing of tasks, an
 
 test("with the other features on, their tools are listed and none of the four", async () => {
   const a = await open({ BUZZ_STATUS: "on", GP_INSTANCE_NAME: "t-agent", BUZZ_ALLOWED_PUBKEYS: operator.pubkey });
-  const names = (await a.ch.client.listTools()).tools.map((t) => t.name);
+  const names = (await a.ch.client.listTools()).tools.map((t) => t.name).filter((n) => !/_reminders?$/.test(n));
   assert.ok(names.includes("status") && names.includes("agent_status"), names.join());
   await works(a, names.filter((n) => !GONE.includes(n)));
   await a.ch.close();

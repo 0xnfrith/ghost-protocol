@@ -28,7 +28,7 @@ test("the committed manifest is what the generator prints: run node scripts/tool
 
 test("it lists every tool each server can serve, from the server's own list, whatever features are on", async () => {
   const [channel, profile] = built.servers;
-  assert.deepEqual(channel.tools.map((t) => t.tool), ["senders", "status", "agent_status"]);
+  assert.deepEqual(channel.tools.map((t) => t.tool), ["senders", "set_reminder", "list_reminders", "remove_reminder", "status", "agent_status"]);
   assert.deepEqual(channel.tools.map((t) => t.tool), ALL_TOOLS.map((t) => t.tool.name), "the channel's own list");
   assert.deepEqual(profile.tools.map((t) => t.tool), ["profile_update", "uploadStorage", "downloadStorage", "send_request"]);
   const st = await import("../../../docker/gp/storagetool.mjs");
@@ -205,11 +205,11 @@ test("over stdio, the channel lists its skills as resources and prompts, and its
   const ch = await startChannel({ relayUrl: relay.url, key: identity(), env: { BUZZ_CHANNELS: "*", BUZZ_STATUS: "on", GP_INSTANCE_NAME: "t-agent", BUZZ_STATE_DIR: join(dir, "state"), BUZZ_LOG_FILE: join(dir, "channel.log") } });
   await waitFor(() => relay.stats.reqs.slice(reqs).length > 0, { what: "the channel's first request" });
   const tools = (await ch.client.listTools()).tools.map((t) => t.name);
-  assert.deepEqual(tools, ["status", "agent_status"]);
+  assert.deepEqual(tools, ["set_reminder", "list_reminders", "remove_reminder", "status", "agent_status"]);
   assert.deepEqual((await ch.client.listResources()).resources.map((r) => r.uri), tools.map(uriOf), "the skills of the tools listed, and no other");
   assert.deepEqual((await ch.client.listPrompts()).prompts.map((p) => p.name), tools);
   const read = await ch.client.readResource({ uri: uriOf("status") });
   assert.equal(read.contents[0].text, readFileSync(join(REPO, "adapters/buzz/skills/status.md"), "utf8"));
-  assert.match(ch.client.getInstructions(), /skill:\/\/buzz-channel\/<tool> \(status, agent_status\)/);
+  assert.match(ch.client.getInstructions(), /skill:\/\/buzz-channel\/<tool> \(set_reminder, list_reminders, remove_reminder, status, agent_status\)/);
   await assert.rejects(ch.client.readResource({ uri: uriOf("senders") }), "senders is not listed, so neither is its skill");
 });

@@ -261,6 +261,17 @@ test("the buzz channel's own tools are checked on a list of their own: each pass
   verdict(run(call(`${CHANNEL}status`), { guard, path: bin, shell: "bash" }), "deny", "owner guard could not run");
 });
 
+test("a hosted agent's session timer is refused, and it is told of the reminder the relay keeps; anywhere else nothing is said", () => {
+  const guard = keep(sign("/allow all"));
+  const r = run(call("CronCreate", { cron: "0 9 * * 1", prompt: CANARY }), { guard });
+  verdict(r, "deny", "`set_reminder`", "Nothing was set");
+  assert.match(r.log, /decision=deny tool=CronCreate$/m);
+  verdict(run(call("CronCreate")), "allow");
+  for (const tool of ["CronList", "CronDelete", "ScheduleWakeup"]) verdict(run(call(tool), { guard }), "allow");
+  const wired = JSON.parse(readFileSync(new URL("../../../hooks/hooks.json", import.meta.url), "utf8")).hooks.PreToolUse.find((e) => e.hooks.some((h) => h.command.includes("hosted-guard")));
+  assert.ok(new RegExp(wired.matcher).test("CronCreate") && !new RegExp(wired.matcher).test("CronList"));
+});
+
 test("every tool the channel can list is on the guard's list of the channel's tools", async () => {
   const { ALL_TOOLS } = await import("../src/channel-tools.mjs");
   assert.deepEqual(ALL_TOOLS.map((t) => t.tool.name).sort(), [...CHANNEL_SAFE].sort(), "a new channel tool must be classified in src/owner-guard.mjs");

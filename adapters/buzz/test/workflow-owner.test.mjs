@@ -454,18 +454,34 @@ test("a message whose stamp is its only mention is delivered", async () => {
   await shut(ch);
 });
 
-test("a workflow the agent itself owns does not wake it, allowlisted or not", async () => {
-  // Both of the agent's keys are on the allowlist, so only the rule against its own messages can stop them.
-  const { chan, env, logText } = setup("wf-own", { BUZZ_ALLOWED_PUBKEYS: [owner.pubkey, watch.pubkey, agent.pubkey].join(",") });
+test("a schedule of the agent's own wakes it, marked as its own, with neither of its keys on the allowlist; the watched identity's does not", async () => {
+  const { chan, env, logText } = setup("wf-own");
   const ch = await open(env);
   const byWatched = flow(chan, { owner: watch.pubkey, content: "owned by the watched identity" });
   const byLogin = flow(chan, { owner: agent.pubkey, content: "owned by the key it logs in with" });
-  const ok = flow(chan, { content: "the control" });
-  for (const e of [byWatched, byLogin, ok]) relay.publish(e);
-  await waitFor(() => ch.received.length >= 1, { what: "the control" });
+  const strangers = flow(chan, { owner: stranger.pubkey, content: "a stranger's, naming the agent" });
+  const ok = flow(chan, { content: "the owner's" });
+  for (const e of [byWatched, strangers, byLogin, ok]) relay.publish(e);
+  await waitFor(() => ch.received.length >= 2, { what: "the agent's own and the owner's" });
   await pause(150);
-  assert.deepEqual(ids(ch.received), [ok.id]);
-  for (const e of [byWatched, byLogin]) assert.ok(logText().includes(`skipped ${e.id}: own message`));
+  assert.deepEqual(ids(ch.received), [byLogin.id, ok.id]);
+  assert.equal(ch.received[0].meta.own_schedule, "true");
+  assert.equal(ch.received[0].meta.workflow_owner, agent.pubkey);
+  assert.equal(ch.received[1].meta.own_schedule, undefined);
+  assert.ok(logText().includes(`skipped ${byWatched.id}: own message`));
+  await shut(ch);
+});
+
+test("the agent's own schedules are taken twenty-one times an hour at most, so one that answers itself comes to an end", async () => {
+  const { chan, env, logText } = setup("wf-own-cap");
+  const ch = await open(env);
+  const at = Math.floor(Date.now() / 1000);
+  for (let i = 0; i < 23; i += 1) relay.publish(flow(chan, { owner: agent.pubkey, content: `own ${i}`, createdAt: at }));
+  const ok = flow(chan, { content: "the owner's" });
+  relay.publish(ok);
+  await waitFor(() => ids(ch.received).includes(ok.id), { what: "the owner's, after the cap" });
+  assert.equal(ch.received.length, 22, "all twenty at one time, the hourly one again, and the owner's");
+  assert.equal(logText().match(/the agent's own schedules sent more than 21/g).length, 2);
   await shut(ch);
 });
 

@@ -103,8 +103,8 @@ EOF
     check "the destructive deny runs before the ten Buzz tools that delete, archive, leave or stop something, alone" \
         [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*(buzz|buzz-megatech)__(delete|channel_delete|channel_archive|channel_leave|channel_move|member_remove|mem_rm|notes_rm|solo_worker_archive|solo_worker_stop)$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/destructive-deny" 5' ]
     # shellcheck disable=SC2016  # the command is text, as hooks.json holds it
-    check "the hosted guard runs before every Buzz tool and every tool of the channel's, alone, and the plugin's own hooks still name the ten" \
-        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^mcp__.*(buzz|buzz-channel|buzz-megatech)__.+$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/hosted-guard" 5' ]
+    check "the hosted guard runs before every Buzz tool, every tool of the channel's and the session's own timer, alone, and the plugin's own hooks still name the ten" \
+        [ "$(t_env jq -r '.hooks.PreToolUse[] | select(.matcher == "^(CronCreate|mcp__.*(buzz|buzz-channel|buzz-megatech)__.+)$") | .hooks[] | "\(.command) \(.timeout)"' "$SRC/hooks/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}/adapters/buzz/hooks/hosted-guard" 5' ]
     check "plugin.json: no Buzz tool is refused by default, and the old allow option is gone" \
         [ "$(t_env jq -r '.userConfig.buzz_deny_tools.default, (.userConfig | has("buzz_allow_destructive"))' "$SRC/.claude-plugin/plugin.json" | tr '\n' ' ')" = " false " ]
     v="$(t_env jq -r '[.userConfig | (.root_limit_lines, .root_limit_chars, .root_limit_exempt, .root_limit_channels) | .default] | join(",")' "$SRC/.claude-plugin/plugin.json")"

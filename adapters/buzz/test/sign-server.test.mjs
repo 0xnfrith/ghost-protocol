@@ -11,6 +11,7 @@ import { after, test } from "node:test";
 import { decrypt, getConversationKey } from "nostr-tools/nip44";
 import { verifyEvent } from "nostr-tools/pure";
 import { markTemplate } from "../src/marks.mjs";
+import { definitions, specOf } from "../src/reminders.mjs";
 import { AHEAD_SECONDS, answer, KINDS, refusal, serveConnection } from "../src/sign-server.mjs";
 import { agentSigner, canSignWith, hasAgent, KEY_FOLDER, keyFolder, keyIs, keySigner, signerFromEnv, socketSigner } from "../src/signer.mjs";
 import { ADAPTER, identity, LAUNCH, tempDir } from "./helpers.mjs";
@@ -95,6 +96,26 @@ test("the kinds are the ones our code signs: no more, no fewer", () => {
   // An event to sign is written out where it is made: { kind: …, created_at: … }.
   const signed = new Set(code.flatMap((c) => [...c.matchAll(/\bkind: (KIND_[A-Z_]+|\d+),\s*created_at\b/g)].map((m) => (named.has(m[1]) ? named.get(m[1]) : Number(m[1])))));
   assert.deepEqual([...signed].sort((a, b) => a - b), [...KINDS].sort((a, b) => a - b));
+});
+
+test("of workflows only a reminder is signed, in exactly its form, and of deletions only one reminder's end", () => {
+  const spec = (a) => specOf({ what: 'say "hi" \\ to {{trigger.text}}', ...a }, now());
+  const made = [{ in_minutes: 5 }, ...["hourly", "daily"].map((repeat) => ({ repeat, time: "09:00", zone: "Europe/Berlin" })), { repeat: "weekly", days: ["mon", "sun"], time: "00:30", zone: "Asia/Bangkok" }, { repeat: "monthly", day: 31, time: "23:00", zone: "America/New_York" }]
+    .flatMap((a) => definitions({ id: "0a1b2c3d", spec: spec(a), name: "Rem", channel: randomUUID(), link: "link", now: now(), ids: [randomUUID(), randomUUID()] }));
+  for (const e of made) assert.equal(refusal(e, agent.pubkey), null, e.content);
+  const good = made[1];
+  const text = (a, b) => ({ ...good, content: good.content.replace(a, b) });
+  for (const e of [
+    text("on: schedule", "on: message_posted"), text("action: send_message", "action: call_webhook"), text(/cron: "0 \d+/, 'cron: "0 *'), text(/cron: "0 \d+/, 'cron: "0 1,2,3'), text(/cron: "0/, 'cron: "*'),
+    text("reminder:", "{{trigger.text}}"), text("reminder:", "\\u007b\\u007btrigger.text}}"), text("reminder:", "{\\u007btrigger.text}}"), text("reminder:", "\\x7b\\x7btrigger.text}}"), text("reminder:", "\\u0072eminder:"), { ...good, content: `${good.content}  - id: more\n    action: send_message\n    text: "x"\n` }, { ...good, content: "" },
+    { ...good, tags: good.tags.slice(0, 2) }, { ...good, tags: [...good.tags, ["p", other.pubkey]] }, { ...good, tags: [["d", "x"], ...good.tags.slice(1)] },
+  ]) assert.equal(refusal(e, agent.pubkey), "of this kind only a reminder is signed here", e.content);
+  const off = (tags, content = "") => ({ kind: 5, created_at: now(), tags, content });
+  const d = randomUUID();
+  assert.equal(refusal(off([["a", `30620:${agent.pubkey}:${d}`]]), agent.pubkey), null);
+  for (const e of [off([["e", "a".repeat(64)]]), off([["a", `30620:${other.pubkey}:${d}`]]), off([["a", `30617:${agent.pubkey}:${d}`]]), off([["a", `30620:${agent.pubkey}:${d}`], ["e", "a".repeat(64)]]), off([]), off([["a", `30620:${agent.pubkey}:${d}`]], "x")]) {
+    assert.equal(refusal(e, agent.pubkey), "of this kind only the end of a reminder is signed here", JSON.stringify(e.tags));
+  }
 });
 
 test("of Buzz's artifacts only the answer mark is signed, in exactly its shape", () => {

@@ -65,6 +65,7 @@ export class State {
     this.refused = new Map(); // id -> [created_at, refused key], never a delivered id
     this.threads = new Map(); // thread root id -> [created_at, id] of the last message the agent was shown there
     this.agentTimes = []; // when each message of the owner's other agents was taken, since the owner last wrote
+    this.ownTimes = []; // when each message of a schedule of the agent's own was taken
   }
 
   load() {
@@ -102,6 +103,7 @@ export class State {
         this.pruneThreads();
       }
       if (Array.isArray(data.agentTimes)) this.agentTimes = data.agentTimes.filter(Number.isInteger).slice(-MAX_AGENT_TIMES);
+      if (Array.isArray(data.ownTimes)) this.ownTimes = data.ownTimes.filter(Number.isInteger).slice(-MAX_AGENT_TIMES);
     }
     if (!this.cursor) {
       // First start: begin at now and replay nothing older. Persist the
@@ -205,6 +207,17 @@ export class State {
     this.agentTimes = [];
   }
 
+  /** How many messages of the agent's own schedules were taken in the last `windowS` seconds. */
+  fromOwnSchedules(windowS) {
+    const floor = this.now() - windowS;
+    return this.ownTimes.filter((at) => at > floor).length;
+  }
+
+  /** Counts one; the write goes with the delivered message's, as for the owner's other agents. */
+  tookFromOwnSchedule() {
+    this.ownTimes = [...this.ownTimes, this.now()].slice(-MAX_AGENT_TIMES);
+  }
+
   /** At most MAX_THREADS threads, the ones seen longest ago going first. */
   pruneThreads() {
     if (this.threads.size <= MAX_THREADS) return;
@@ -290,7 +303,7 @@ export class State {
     const tmp = `${this.file}.${process.pid}.tmp`;
     const refused = [...this.refused].map(([id, [at, author]]) => [id, at, author]);
     const threads = [...this.threads].map(([id, [at, last]]) => [id, at, last]);
-    const body = JSON.stringify({ version: 1, cursor: this.cursor, wholeFrom: this.wholeFrom, seen: [...this.seen], refused, threads, agentTimes: this.agentTimes });
+    const body = JSON.stringify({ version: 1, cursor: this.cursor, wholeFrom: this.wholeFrom, seen: [...this.seen], refused, threads, agentTimes: this.agentTimes, ownTimes: this.ownTimes });
     writeFileSync(tmp, body, { mode: 0o600 });
     chmodSync(tmp, 0o600);
     renameSync(tmp, this.file);
