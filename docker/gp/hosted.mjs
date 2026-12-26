@@ -131,10 +131,12 @@ export function checkConfig(c, { owner = null } = {}) {
   }
   if (c.trendtrack !== undefined && c.trendtrack !== null && typeof c.trendtrack !== "boolean") throw bad("trendtrack is not true, false or null");
   if (c.storage !== undefined && c.storage !== null && typeof c.storage !== "boolean") throw bad("storage is not true, false or null");
+  if (c.paused !== undefined && c.paused !== null && typeof c.paused !== "boolean") throw bad("paused is not true, false or null");
+  if (c.silentBefore !== undefined && c.silentBefore !== null && !(Number.isSafeInteger(c.silentBefore) && c.silentBefore >= 0)) throw bad("silentBefore is not a time in seconds or null");
   const others = othersFrom(c.others);
   if (others === undefined) throw bad("whether other people may talk to the agent is not described");
   // Questions that are not of the shape are none: they never stop the agent from starting.
-  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, others, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, backup, trendtrack: c.trendtrack !== false, storage: c.storage === true, toolsUrl: toolsAddress(c.toolsUrl), picture: pictureAddress(c.picture), instructions: c.instructions ?? null, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
+  return { agentPubkey, ownerPubkey, relayUrl, attestation, senders, others, claudeToken: claudeToken ?? null, pack: pack ?? null, onboarding: onboardingFrom(c.onboarding), zernioKey: zernioKey ?? null, backup, trendtrack: c.trendtrack !== false, paused: c.paused === true, silentBefore: c.silentBefore ?? 0, storage: c.storage === true, toolsUrl: toolsAddress(c.toolsUrl), picture: pictureAddress(c.picture), instructions: c.instructions ?? null, name: typeof c.name === "string" && c.name.trim() && !/[\u0000-\u001f\u007f]/.test(c.name) ? c.name.trim() : null };
 }
 
 // What a checked config puts in the volume. The relay is checked first, and a refused one is not written. Nothing here writes the agent's own key. Returns what became of the owner's instructions.
@@ -175,8 +177,10 @@ async function apply(cfg, { lookup }) {
   else retireTrendTrackerTools();
   // Whether the agent has its own file storage (storagetool.mjs): the profile tool's server lists the two storage tools only where the last config said so. No word on it is none.
   // And where the tools of the server are (servertools.mjs): no address, no such tools.
+  // And a pause (docs/hosted.md, "A pause"): whether the agent rests now, which the entrypoint reads before it starts one, and since when it hears again (silentBefore, below, and the channel).
   const h = readJson(L.hosted);
-  if (Object.keys(h).length > 0 && (h.storage !== cfg.storage || (h.tools_url ?? null) !== cfg.toolsUrl)) writeJson(L.hosted, { ...h, storage: cfg.storage, tools_url: cfg.toolsUrl });
+  const word = { storage: cfg.storage, tools_url: cfg.toolsUrl, paused: cfg.paused, silent_before: cfg.silentBefore };
+  if (Object.keys(h).length > 0 && Object.entries(word).some(([k, v]) => (h[k] ?? ({ paused: false, silent_before: 0 }[k] ?? null)) !== v)) writeJson(L.hosted, { ...h, ...word });
   // The browser tools, when the image has them (GP_CHROME_MCP_JS names the server's script): the agent's claude drives the machine's one shared Chrome (gp chrome).
   setChromeTools(existsSync(process.env.GP_CHROME_MCP_JS ?? ""));
   // What the owner wants of the agent, in their own signed word (instructions.mjs), as a rules file. A running session has read its rules already, so a change owes it a restart (settleRestart).

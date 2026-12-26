@@ -28,7 +28,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { verifyEvent } from "nostr-tools/pure";
 import { GpError } from "./out.mjs";
 import { L, NAME } from "./layout.mjs";
-import { readJson, writeJson } from "./files.mjs";
+import { silentBefore, readJson, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
 import { busyReasons, workPids } from "./pulse.mjs";
 import { readAllowlist } from "./allow.mjs";
@@ -49,6 +49,7 @@ const CHANGING = "\u{1F511}";
 const KIND_MESSAGE = 9;
 const KIND_REACTION = 7;
 const HANDLED_KEPT = 200;
+const PAGE = 50;
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 // A restart asked for while a start is under way (the state says running, claude's session is not up yet) waits this long for the session, looking this often.
 export const START_WAIT_MS = 30000;
@@ -239,16 +240,22 @@ export async function takeOrderStop({ fetchImpl = fetch } = {}) {
 }
 
 /**
- * The watch. `tools` is { since(authors, seconds) -> messages, react(message, content) }, `who()` the keys whose words count (the owner and the allowlist), `stop()` the stop. Each message
+ * The watch. `tools` is { since(authors, seconds, until) -> messages, react(message, content) }, `who()` the keys whose words count (the owner and the allowlist), `stop()` the stop. Each message
  * of those keys that is only the words is stopped for and reacted to once; `store` keeps the start and what was handled, so that a restart answers nothing twice. `agent` is the agent's own key, and `type`
- * types a line to it (after() says when). That line names the messages of the keys of `told()` alone: it carries nobody's name to the hook that keeps who began the agent's work, so on a hosted agent it is the owner's.
+ * types a line to it (after() says when). `silent` (seconds) is when the agent's last pause ended: of the words from before it only the owner's sign-out is taken, once. That line names the messages of the keys of `told()` alone: it carries nobody's name to the hook that keeps who began the agent's work, so on a hosted agent it is the owner's.
  */
-export async function watch({ tools, who, told = who, stop, owner, store, orderStop, restart = restartNow, signOut: leave = async () => null, change = async () => null, agent, type = typeIntoClaude, working = () => true, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
+export async function watch({ tools, who, told = who, stop, owner, store, orderStop, restart = restartNow, signOut: leave = async () => null, change = async () => null, agent, type = typeIntoClaude, working = () => true, silent = 0, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   const since = Number.isInteger(saved.since) ? saved.since : Math.floor(now() / 1000);
-  store.save({ since, handled: [...handled] });
-  let from = since; // each look starts LOOK_BACK_S before the newest message it has read (its sender's clock may be right and the owner's behind), so that it asks for what is new and not for everything since the start, and never later than the clock: a message dated ahead (signed, and so believed) must not push the look past the owner's real words
+  // How far the messages were read, kept so that the first look after a pause finds the owner's sign-out in it however much was written since.
+  let read = Number.isInteger(saved.read) ? saved.read : null;
+  const save = () => store.save({ since, handled: [...handled].slice(-HANDLED_KEPT), ...(read === null ? {} : { read }) });
+  save();
+  let paused = silent > (read ?? since); // the pause's own messages are still to be read
+  let until = silent - 1; // read back from here, a page a look
+  let lastPauseError = "";
+  let from = Math.max(since, silent); // each look starts LOOK_BACK_S before the newest message it has read (its sender's clock may be right and the owner's behind), so that it asks for what is new and not for everything since the start, and never later than the clock: a message dated ahead (signed, and so believed) must not push the look past the owner's real words
   let seen = new Set(); // the ids of the look before
   let lastError = "";
   let lastOrderError = "";
@@ -269,7 +276,7 @@ export async function watch({ tools, who, told = who, stop, owner, store, orderS
         // The owner's restart: the owner's alone, never an allowed sender's.
         if (!handled.has(m.id) && m.kind === KIND_MESSAGE && m.pubkey === owner && RESTART_WORDS.test(m.content ?? "")) {
           handled.add(m.id);
-          store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
+          save();
           const done = await restart(m);
           restarted ||= done;
           await tools.react(m, done ? RESTARTED : NOT_RUNNING);
@@ -282,23 +289,56 @@ export async function watch({ tools, who, told = who, stop, owner, store, orderS
           const answer = await account(m);
           restarted ||= Boolean(answer);
           handled.add(m.id);
-          store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
+          save();
           if (answer) await tools.react(m, answer);
           log(answer ? "took the owner's word on the Claude account" : "a word on the Claude account outside the owner's direct message is none");
           continue;
         }
         if (handled.has(m.id) || m.kind !== KIND_MESSAGE || !keys.includes(m.pubkey) || !STOP_WORDS.test(m.content ?? "")) continue;
         handled.add(m.id);
-        store.save({ since, handled: [...handled].slice(-HANDLED_KEPT) });
+        save();
         const done = await stop();
         ended ||= done.turn;
         await tools.react(m, done.turn || done.jobs > 0 ? "\u{1F6D1}" : "\u{1F44C}");
         log(`stopped for a message (turn ${done.turn}, jobs ${done.jobs})`);
       }
+      if (!paused && from > (read ?? 0)) {
+        read = from;
+        save();
+      }
     } catch (err) {
       const why = `${err?.message ?? err}`;
       if (why !== lastError) log(why);
       lastError = why;
+    }
+    // The sign-out from a pause: after the look, one page of it and in its own try, so that it never holds back a stop, and goes on where it was after an error.
+    if (paused) {
+      try {
+        const start = read ?? since;
+        const page = (await tools.since([owner], start, until)).filter((m) => m.pubkey === owner && Number.isInteger(m.created_at) && m.created_at <= until);
+        for (const m of page) {
+          if (handled.has(m.id) || m.kind !== KIND_MESSAGE || !LOGOUT_WORDS.test(m.content ?? "")) continue;
+          const answer = await leave(m);
+          restarted ||= Boolean(answer);
+          handled.add(m.id);
+          save();
+          if (answer) await tools.react(m, answer).catch((err) => log(`the answer was not posted: ${err?.message ?? err}`));
+          log(answer ? "took the owner's sign-out from the pause" : "a word on the Claude account outside the owner's direct message is none");
+        }
+        // `until` takes its own second in, for what of it did not fit; a page of that one second alone is stepped over. Without a kept `read` the newest page is all.
+        const oldest = Math.min(...page.map((m) => m.created_at));
+        until = oldest === until ? oldest - 1 : oldest;
+        if (!page.length || read === null || until < start) {
+          paused = false;
+          read = Math.max(silent, from);
+          save();
+        }
+        lastPauseError = "";
+      } catch (err) {
+        const why = `the pause's messages: ${err?.message ?? err}`;
+        if (why !== lastPauseError) log(why);
+        lastPauseError = why;
+      }
     }
     // After the catch, so that a reaction the relay does not take loses no order.
     if (ended && !restarted && newer.length) {
@@ -347,7 +387,8 @@ export function stopTools({ url, signer, authTag, Client }) {
     }
   };
   return {
-    since: (authors, seconds) => use(async (c) => (await c.query([{ kinds: [KIND_MESSAGE], authors, since: seconds, limit: 50 }])).filter(signed)),
+    // The newest ones from then on, or of those not after `until`.
+    since: (authors, seconds, until) => use(async (c) => (await c.query([{ kinds: [KIND_MESSAGE], authors, since: seconds, ...(until === undefined ? {} : { until }), limit: PAGE }])).filter(signed)),
     react: (message, content) => {
       const channel = message.tags?.find((t) => t[0] === "h")?.[1];
       if (!channel) return Promise.resolve();
@@ -389,6 +430,7 @@ export async function stop(argv, out, deps = {}) {
     signOut: (m) => signOut(m, { dm, logout: () => (deps.logout ?? logout)({ kv() {}, log }), log }),
     change: (m) => changeAccount(m, { dm }),
     store: { load: () => readJson(L.stop), save: (v) => writeJson(L.stop, v) },
+    silent: silentBefore(L.hosted),
     log,
     ...(deps.timing ?? {}),
   });

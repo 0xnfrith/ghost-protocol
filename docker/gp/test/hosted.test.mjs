@@ -442,3 +442,28 @@ test("Trend Tracker's tools are in Claude's file unless the config says the mach
   assert.deepEqual(tt(), OURS, "a config that is refused changes nothing");
   await s.close();
 });
+
+test("a pause is kept in the hosted state: whether the agent rests now, and when the last one ended; a config with no word on it is of an agent that was never paused", async () => {
+  reset();
+  const s = await fakeOrder();
+  await boot(s);
+  const { silentBefore } = await import("../files.mjs");
+  const now = async (paused, at) => {
+    s.paused = paused;
+    s.silentBefore = at;
+    assert.equal((await gp(["sync"])).code, 0);
+    return [readJson(L.hosted).paused ?? false, silentBefore(L.hosted)];
+  };
+  assert.deepEqual(await now(undefined, undefined), [false, 0]);
+  assert.deepEqual(await now(true, undefined), [true, 0]);
+  assert.deepEqual(await now(undefined, 1_800_000_000), [false, 1_800_000_000]);
+  assert.deepEqual(await now(true, 1_800_000_000), [true, 1_800_000_000], "paused again, it still knows when the last pause ended");
+  assert.deepEqual(await now(null, null), [false, 0]);
+  assert.equal(readJson(L.hosted).order_url, s.origin, "and the rest of the state is as it was");
+  for (const [paused, at] of [["yes", undefined], [1, undefined], [undefined, -1], [undefined, 1.5], [undefined, "soon"]]) {
+    s.paused = paused;
+    s.silentBefore = at;
+    assert.equal((await gp(["sync"])).error, "bad-config", `${paused} ${at}`);
+  }
+  await s.close();
+});

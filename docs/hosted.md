@@ -62,6 +62,13 @@ GP_ORDER_URL=<the order service's address>
 - It is removed once the token is spent (`GP_BOOTFILE=wiped`): the order service answered 200, which put the key in the volume, or 401, which says the token was spent already. It stays at every other end: nothing was sent (`bad-order-url`, `bad-boot-token`), nothing answered (`order-unreachable`), or any other answer, a 5xx that the service gave before it spent the token among them (`boot-failed`). So a start that comes before the network, or while the service is down, asks again within the token's fifteen minutes. `GP_BOOTFILE=kept` says it could not be removed, and the side that made it has to remove it. On a volume that was booted already, a file that is still there is removed at the next start.
 - An agent started before its file is there, or while it is empty, waits for it (`waiting-for-boot`), three seconds at a time. A file with no line of the two, blank lines alone, is refused like any other that is not one (`bad-boot-file`).
 
+## A pause
+
+An order service can pause an agent, as a partner of the service may do for the person it looks after. It stops the machine once the agent has finished what it is writing. Two words of the config belong to it, and an agent that was never paused gets neither:
+
+- **`paused`** is `true` while the agent rests. A machine that something starts meanwhile starts no agent and answers nobody. Its state is `paused`, it reports `idle`, so that the order service can stop it again, and it asks every half a minute whether the pause is over.
+- **`silentBefore`** is when the last pause ended, in Unix seconds. The agent has its memory and its sign-in as before, and nothing that was written before that time is delivered to it: no message, no reminder that came due, and no command. One kind of command still counts, because the owner took something back with it: a `/logout`, an `/apps off`, and an `/allow` that allows less than before are done when the agent is back, and answered. An old `/allow` never allows anything new: one that takes something away and names something new leaves nothing allowed. What is said in a thread stays there, so the agent can still read it when somebody asks about it.
+
 ## Busy and idle
 
 The agent tells its order service when it has work, so that an order service that stops a quiet machine never stops one that is working. `gp hosted pulse` looks every fifteen seconds and reports `busy` when the agent is:

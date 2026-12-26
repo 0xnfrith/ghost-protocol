@@ -4,7 +4,11 @@
 // handshake fires `error` only and stays CONNECTING, close() fires nothing
 // once the handlers are cleared, and a closing socket may never fire `close`.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { silentBefore } from "../src/config.mjs";
 import { RelayListener } from "../src/relay.mjs";
 import { keySigner } from "../src/signer.mjs";
 import { identity, waitFor } from "./helpers.mjs";
@@ -188,4 +192,31 @@ test("stop() leaves nothing running", async () => {
   listener.stop();
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(sockets.length, 1);
+});
+
+test("a hosted agent whose pause ended asks for nothing from before that, at every connection, as its file says then", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "silent-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const guard = join(dir, "guard.json");
+  const say = (v) => writeFileSync(join(dir, "hosted.json"), typeof v === "string" ? v : JSON.stringify(v));
+  assert.equal(silentBefore(undefined), 0, "an agent of a person's own has none");
+  assert.equal(silentBefore(guard), 0, "no file yet");
+  for (const bad of ["{", {}, { silent_before: "1" }, { silent_before: -5 }, { silent_before: 1.5 }]) {
+    say(bad);
+    assert.equal(silentBefore(guard), 0);
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const { Socket, sockets } = scriptedSockets();
+  const { listener } = listen(Socket, { state: { since: () => now - 86_400, has: () => false, record() {} }, silentBefore: () => silentBefore(guard) });
+  t.after(() => listener.stop());
+  const since = (socket) => socket.sent.find(([type, id]) => type === "REQ" && id.startsWith("buzz-channel-sub-")).slice(2).map((f) => f.since);
+  sockets[0].open();
+  await waitFor(() => subscribed(sockets[0]), { what: "the first subscription" });
+  assert.ok(since(sockets[0]).every((s) => s === now - 86_400), "never paused: from the cursor");
+  say({ silent_before: now - 60 });
+  sockets[0].readyState = CLOSING;
+  await waitFor(() => sockets.length >= 2, { what: "a new connection" });
+  sockets[1].open();
+  await waitFor(() => subscribed(sockets[1]), { what: "the second subscription" });
+  assert.ok(since(sockets[1]).every((s) => s === now - 60));
 });

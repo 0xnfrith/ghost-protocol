@@ -12,7 +12,7 @@
 // newer one, and one dated ahead of the clock is not taken, so that it cannot hold back the owner's next word; the answer says so, and that the sender's clock is probably wrong.
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
-import { readJson, writeJson } from "./files.mjs";
+import { silentBefore, readJson, writeJson } from "./files.mjs";
 import { adapter } from "./paths.mjs";
 import { restartNow, signed, writtenAt } from "./stop.mjs";
 import { parseApps, takeApps } from "./apps.mjs";
@@ -37,7 +37,7 @@ const tagged = (m, channel) => Array.isArray(m.tags) && m.tags.some((t) => Array
  * the owner's `/allow` is kept. `apps(asked)` does what an `/apps` asks and gives the answer (takeApps). `store` keeps the start, what was handled and when the last `/apps` that was taken was written, so that a
  * restart answers nothing twice, and how far the messages were read (`read`), so that an agent restored from a backup reads all that came after it, however many messages that is, and any other start only a look.
  */
-export async function watch({ tools, owner, channel, file = L.guard, apps = async () => null, store, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
+export async function watch({ tools, owner, channel, file = L.guard, apps = async () => null, store, silent = 0, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {} }) {
   const { parseAllow, keptEvent, allowedTools, answer } = await lib();
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
@@ -59,6 +59,16 @@ export async function watch({ tools, owner, channel, file = L.guard, apps = asyn
     const minutes = Math.round((m.created_at - now() / 1000) / 60);
     return `I did not take that \`${word}\`: it is dated ${minutes} minutes ahead of my clock, so the clock of the computer or phone you sent it from is probably wrong. Set that clock right, then send it again.`;
   };
+  // `silent` (seconds) is when the agent's last pause ended (docs/hosted.md, "A pause"). Of the words from before it only one that takes something away is taken, for the owner took it back; nothing old gives the agent anything. Null: no answer.
+  const old = (m) => m.created_at < silent;
+  const takeOld = (m, asked) => {
+    const current = allowedTools(file, owner);
+    if (!asked.tools || asked.unknown.length > 0 || m.created_at < (keptEvent(file, owner)?.created_at ?? 0) || [...current].every((t) => asked.tools.includes(t))) return null;
+    // One that names something new too can not be kept as it is: then nothing is allowed, and the answer says so.
+    writeJson(file, { event: asked.tools.every((t) => current.has(t)) ? m : null });
+    log("an allow from the pause took something away");
+    return answer(allowedTools(file, owner));
+  };
   // What the message does, and the words to answer it with.
   const take = (m, asked) => {
     const current = allowedTools(file, owner);
@@ -73,6 +83,7 @@ export async function watch({ tools, owner, channel, file = L.guard, apps = asyn
   };
   // An `/apps`: marked before it is done, because a change restarts the session and must not do so twice. Of several in one look only the newest on or off counts.
   const takeAppsWord = async (m, asked, newest) => {
+    if (old(m) && asked.on !== false) return mark(m) ?? null;
     const choice = "on" in asked;
     let say = ahead(m, "/apps");
     if (!say && choice && m.created_at < appsAt) say = "I left that one: I already have a newer `/apps` from you. If you meant this one, send it again.";
@@ -95,9 +106,9 @@ export async function watch({ tools, owner, channel, file = L.guard, apps = asyn
       }
       const asked = parseAllow(m.content);
       if (!asked) continue;
-      const say = take(m, asked);
+      const say = old(m) ? takeOld(m, asked) : take(m, asked);
       mark(m);
-      await tools.post(m, say).catch((err) => log(`the answer was not posted: ${err?.message ?? err}`));
+      if (say) await tools.post(m, say).catch((err) => log(`the answer was not posted: ${err?.message ?? err}`));
     }
   };
   for (;;) {
@@ -197,6 +208,7 @@ export async function guard(argv, out, deps = {}) {
     channel,
     apps: deps.apps ?? ((asked) => takeApps(asked, { restart: () => restartNow(null), log })),
     store: { load: () => readJson(L.guardState), save: (v) => writeJson(L.guardState, v) },
+    silent: silentBefore(L.hosted),
     log,
     ...(deps.timing ?? {}),
   });

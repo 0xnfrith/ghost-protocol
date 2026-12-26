@@ -495,3 +495,35 @@ test("gp guard: the commands, and `show` prints the owner and what is allowed", 
   assert.equal(lines[1], "GUARD_ALLOWED=none");
   assert.deepEqual(DESTRUCTIVE.includes("repo"), true);
 });
+
+test("a word written while the agent was paused is not taken when it runs again", async () => {
+  reset();
+  const h = harness({ store: { saved: { since: Math.floor(T0 / 1000) - 86_400 }, load() { return this.saved; }, save(v) { this.saved = v; } } });
+  h.say("/allow delete", { at: T0 - 3_600_000 }); // during the pause
+  h.at(5_000, () => h.say("/allow notes_rm"));
+  await h.run({ silent: Math.floor(T0 / 1000) });
+  assert.deepEqual([allowedNow(), h.posts.length], [["notes_rm"], 1]);
+});
+
+test("what the owner took back while the agent was paused is taken when it runs again; an old word gives nothing", async () => {
+  const at = (h, words, content) => {
+    reset();
+    if (words) writeJson(L.guard, { event: sign(words, { at: T0 - 7_200_000 }) });
+    for (const [i, c] of content.entries()) h.say(c, { at: T0 - 3_600_000 + i * 1000 });
+  };
+  const run = async (words, ...content) => {
+    const h = harness({ store: { saved: { since: Math.floor(T0 / 1000) - 86_400 }, load() { return this.saved; }, save(v) { this.saved = v; } } });
+    at(h, words, content);
+    const apps = [];
+    await h.run({ silent: Math.floor(T0 / 1000), apps: async (asked) => (apps.push(asked.on), "ok") });
+    return { allowed: allowedNow(), answers: h.posts.length, apps };
+  };
+  assert.deepEqual(await run("/allow delete channel_delete", "/allow none"), { allowed: [], answers: 1, apps: [] });
+  assert.deepEqual(await run("/allow delete channel_delete", "/allow delete"), { allowed: ["delete"], answers: 1, apps: [] });
+  assert.deepEqual(await run("/allow delete", "/allow notes_rm"), { allowed: [], answers: 1, apps: [] }, "it took delete back; the new one is not given");
+  assert.deepEqual(await run("/allow delete", "/allow delete notes_rm"), { allowed: ["delete"], answers: 0, apps: [] });
+  assert.deepEqual(await run("/allow delete", "/allow none", "/allow all"), { allowed: [], answers: 1, apps: [] });
+  assert.deepEqual(await run("/allow delete", "/allow", "/allow nonsense"), { allowed: ["delete"], answers: 0, apps: [] });
+  assert.deepEqual(await run(null, "/apps off"), { allowed: [], answers: 1, apps: [false] });
+  assert.deepEqual(await run(null, "/apps on", "/apps"), { allowed: [], answers: 0, apps: [] });
+});

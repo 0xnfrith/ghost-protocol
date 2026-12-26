@@ -634,6 +634,7 @@ export class RelayListener {
     this.onDeliveryError = o.onDeliveryError;
     this.log = o.log;
     this.catchupMaxAge = o.catchupMaxAge;
+    this.silentBefore = o.silentBefore ?? (() => 0);
     this.backoffMs = o.backoffMs;
     this.backoffMaxMs = Math.min(o.backoffMaxMs, BACKOFF_CEILING_MS);
     this.heartbeatMs = o.heartbeatMs;
@@ -1063,7 +1064,8 @@ export class RelayListener {
       this.synced = true; // nothing to catch up on
       return;
     }
-    const since = this.state.since(this.catchupMaxAge);
+    // Nothing from before the end of a hosted agent's pause, whatever the cursor says.
+    const since = Math.max(this.state.since(this.catchupMaxAge), this.silentBefore());
     const base = { kinds: [KIND_MESSAGE], since, limit: CATCHUP_LIMIT };
     const filters = [{ ...base, "#h": this.channels, "#p": [this.watchPubkey] }];
     const dms = [...this.partners.keys()];

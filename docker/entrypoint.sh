@@ -145,6 +145,15 @@ step hosted "$(printf '%s\n' "$h" | sed -n 's/^GP_STEPS=//p' | head -1)"
 hosted=0
 [ -e "$GPDIR/hosted.json" ] && hosted=1
 
+# A paused agent (docs/hosted.md, "A pause"): its machine should be stopped, so one that something started meanwhile starts no agent and answers nobody. It says that it is up, so that the order service can stop it, and asks again
+# every half a minute whether the pause is over.
+while [ "$hosted" = 1 ] && [ "$(jq -r '.paused // false' "$GPDIR/hosted.json" 2>/dev/null)" = true ]; do
+    state paused
+    gp hosted report idle >/dev/null 2>&1 || true
+    sleep 30
+    gp hosted sync >/dev/null 2>&1 || true
+done
+
 # A hosted agent says when it is busy and when it is idle (gp hosted pulse), from here on, so a sign-in that waits for its owner counts as work too.
 pulse_pid=""
 if [ "$hosted" = 1 ]; then

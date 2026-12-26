@@ -52,6 +52,8 @@ export async function fakeOrder({ pack = null } = {}) {
     ...(s.picture === undefined ? {} : { picture: s.picture }),
     ...(s.toolsUrl === undefined ? {} : { toolsUrl: s.toolsUrl }),
     ...(s.backup === undefined ? {} : { backup: s.backup }),
+    ...(s.paused === undefined ? {} : { paused: s.paused }),
+    ...(s.silentBefore === undefined ? {} : { silentBefore: s.silentBefore }),
     ...(s.restoreUrl ? { restore: { run: s.restore.run, url: s.restoreUrl } } : {}),
     ...(s.pack === null ? { pack: null } : { pack: { name: s.pack.name, sha256: s.pack.sha256, url: s.packUrl ?? `${s.origin}/v1/machine/pack?${s.pack.query}`, expiresAt: Date.now() + 300_000 } }),
   });

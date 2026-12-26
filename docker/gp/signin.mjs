@@ -33,7 +33,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GpError } from "./out.mjs";
 import { L } from "./layout.mjs";
-import { readJson, writeJson } from "./files.mjs";
+import { silentBefore, readJson, writeJson } from "./files.mjs";
 import { signedInFast } from "./signedin.mjs";
 import { adapter, GP_ROOT } from "./paths.mjs";
 import { agentSigner, hasAgent, keyFolder, keyForBuzzTools } from "./signer.mjs";
@@ -242,12 +242,13 @@ export const WELCOME = "Signed in, and I'm online. Hello! What would you like to
  * `change` ({ way, until }) is a change of the account of an agent that is signed in: one link, for that account, until that time (ms). It ends when the new sign-in is in its place ("signed-in"), or with the
  * first thing that stops it ("kept"): a sign-in that failed, no code in time, the owner's "cancel". The old sign-in was never touched, and the owner is told that it is still there.
  */
-export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {}, from, again = false, change = null }) {
+export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {}, from, again = false, silent = 0, change = null }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   // Where the owner's words are read from: `from` (in seconds) when the caller says, which is the channel's cursor, or now.
   const start = Number.isInteger(from) ? from : Math.floor(now() / 1000);
-  const since = Number.isInteger(saved.since) ? saved.since : again ? start - LOOK_BACK_S : start;
+  // `silent` (seconds) is when the agent's last pause ended: nothing from before it is read.
+  const since = Math.max(Number.isInteger(saved.since) ? saved.since : again ? start - LOOK_BACK_S : start, silent);
   // In a later wait, until its first look: what is there from before it began is still to be told from what is new. Kept, so that a restart after that look takes nothing new for old.
   let sorting = Number.isInteger(saved.since) ? saved.sorting === true : again;
   // Whether a link was posted before: a wait that starts again after one (a restart) has lost that link's sign-in program, and says so with the new one.
@@ -612,6 +613,7 @@ export async function signinBuzz(out, deps = {}) {
     log,
     from,
     again,
+    silent: silentBefore(L.hosted),
     ...(deps.timing ?? {}),
   });
   rmSync(L.signinChange, { force: true });

@@ -2,8 +2,9 @@
 //
 // Every error message here is fixed text. A message never repeats the value
 // it rejects, because a misplaced secret must not reach a log.
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getPublicKey } from "nostr-tools/pure";
 import { bytesToHex, hexToBytes } from "nostr-tools/utils";
 import { decode } from "nostr-tools/nip19";
@@ -18,6 +19,20 @@ export function setting(env, name) {
   const value = env[name]?.trim();
   if (!value || /^\$\{[^}]*\}$/.test(value)) return undefined;
   return value;
+}
+
+/**
+ * When a hosted agent's last pause ended, in Unix seconds, or 0 (docs/hosted.md, "A pause"): the container keeps it in hosted.json, beside the owner's guard (GP_GUARD_FILE). What was written before then is never delivered. It is
+ * read at each subscription, because the file changes while the channel runs.
+ */
+export function silentBefore(guardFile) {
+  if (!guardFile) return 0;
+  try {
+    const at = JSON.parse(readFileSync(join(dirname(guardFile), "hosted.json"), "utf8")).silent_before;
+    return Number.isSafeInteger(at) && at > 0 ? at : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** Parses a secret key given as 64 hex characters or as nsec1. */
@@ -225,6 +240,7 @@ export function loadConfig(env, signer) {
     // A hosted agent's owner may write a first task and sign in to Claude days later, and is told that it is next in line: 14 days. Any
     // other agent keeps one day, so that after a long absence it does not act on hundreds of old messages at once.
     catchupMaxAge: positiveInt(env, "BUZZ_CATCHUP_MAX_AGE", (hosted ? 14 : 1) * 24 * 60 * 60),
+    silentBefore: () => silentBefore(setting(env, "GP_GUARD_FILE")),
     backoffMs: positiveInt(env, "BUZZ_BACKOFF_MS", 1000),
     backoffMaxMs: positiveInt(env, "BUZZ_BACKOFF_MAX_MS", 60_000),
     heartbeatMs: positiveInt(env, "BUZZ_HEARTBEAT_MS", 30_000),

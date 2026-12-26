@@ -21,3 +21,9 @@ export function writeFileAtomic(p, text, mode = 0o600) {
 }
 
 export const writeJson = (p, v, mode = 0o600) => writeFileAtomic(p, JSON.stringify(v, null, 2) + "\n", mode);
+
+/** When a hosted agent's last pause ended, in Unix seconds, or 0: what was written to it before then is never answered (docs/hosted.md, "A pause"). `file` is its hosted.json. */
+export function silentBefore(file) {
+  const at = readJson(file).silent_before;
+  return Number.isSafeInteger(at) && at > 0 ? at : 0;
+}

@@ -697,3 +697,55 @@ test("a sign-out that did not work, and one while the agent waits for a sign-in,
   assert.deepEqual(logs, ["the sign-out did not work: no"]);
   assert.equal(await signOut(m, { ...opts, phase: () => "needs-claude", logout: () => assert.fail("there is nothing to sign out of") }), "\u{1F44C}");
 });
+
+test("a word written while the agent was paused is not taken when it runs again", async () => {
+  const h = harness({ store: { saved: { since: Math.floor(T0 / 1000) - 86_400 }, load() { return this.saved; }, save(v) { this.saved = v; } } });
+  h.t = T0 - 3_600_000;
+  h.say("/stop"); // during the pause
+  h.t = T0;
+  h.at(10_000, () => h.say("/stop"));
+  await h.run({ silent: Math.floor(T0 / 1000) });
+  assert.equal(h.stops, 1);
+});
+
+test("the owner's sign-out from a pause is taken once when the agent runs again, and no other word of theirs or anybody's is", async () => {
+  const T = Math.floor(T0 / 1000);
+  const store = { saved: { since: T - 86_400, read: T - 7_200 }, load() { return this.saved; }, save(v) { this.saved = JSON.parse(JSON.stringify(v)); } };
+  const go = async (say) => {
+    const h = harness({ store });
+    const did = [];
+    h.t = T0 - 3_600_000;
+    say(h);
+    h.t = T0;
+    await h.run({ silent: T, signOut: async (m) => (did.push(m.content), "\u{1F44B}"), change: async () => (did.push("change"), "x"), restart: async () => (did.push("restart"), true) });
+    return [did, h.stops, h.reactions.length];
+  };
+  const logout = (h) => (h.ids = 500, h.say("/logout"), h.say("/logout", { from: SENDER }), h.say("/stop"), h.say("/restart"), h.say("/login"));
+  assert.deepEqual(await go(logout), [["/logout"], 0, 1]);
+  assert.ok(store.saved.read >= T);
+  assert.deepEqual(await go(logout), [[], 0, 0], "not again at the next start");
+});
+
+test("the pause's messages are read back a page a look, and a failure there never holds back a stop", async () => {
+  const T = Math.floor(T0 / 1000);
+  const h = harness({ store: { saved: { since: T - 86_400, read: T - 7_200 }, load() { return this.saved; }, save(v) { this.saved = JSON.parse(JSON.stringify(v)); } } });
+  const did = [];
+  h.t = T0 - 3_600_000;
+  h.say("/logout");
+  for (let i = 0; i < 120; i++) (h.t += 1000), h.say(`m${i}`);
+  h.t = T0;
+  const { since } = h.tools;
+  let fails = 3;
+  h.tools.since = async (authors, seconds, until) => {
+    if (until === undefined) return since(authors, seconds);
+    if (fails-- > 0) throw new Error("no answer");
+    return (await since(authors, seconds)).filter((m) => m.created_at <= until).sort((a, b) => b.created_at - a.created_at).slice(0, 50);
+  };
+  let stoppedWhileFailing = false;
+  h.at(1, () => h.say("/stop"));
+  h.at(POLL_MS * 12, () => {});
+  await h.run({ silent: T, stop: async () => ((stoppedWhileFailing = fails > 0), { turn: true, jobs: 0 }), signOut: async (m) => (did.push(m.content), "\u{1F44B}") });
+  assert.equal(stoppedWhileFailing, true);
+  assert.deepEqual(did, ["/logout"]);
+  assert.ok(h.store.saved.read >= T, "and the pause is not read again at the next start");
+});
