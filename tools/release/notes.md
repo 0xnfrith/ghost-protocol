@@ -1,8 +1,5 @@
-# v0.23.37
+# v0.23.38
 
-- Read a message by its id together with its kind, which every relay answers quickly
-- install: Claude Code 2.1.358
-- A note for the owner names them by their key, and the live tests count one telling
-- A hosted agent takes its owner's signed instructions and its picture from its order
-- An owner turns their connected claude.ai apps off and on for their agent, with one message
-- Reminders that come while a hosted agent's machine sleeps
+- An open release pull request is never emptied, so GitHub never closes it
+- The owner of a hosted agent can let other people talk to it: off until they turn it on
+- A hosted agent can be paused, and never answers what was written meanwhile
