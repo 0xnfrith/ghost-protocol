@@ -5,7 +5,8 @@ run-name: "merge-after #${{ inputs.pr }} at ${{ inputs.head }}"
 # is missing (README.md, "The branch ruleset"). A service of the team that runs this repository reads the line and looks for the thing. When there is
 # something to write it starts this workflow, which asks the service how the lines stand and writes one commit status for each of them, in plain words,
 # and one for all of them, `linear-refs`, which merge-by-policy.yml reads: that one is pending until every line is there. Then it starts the merge job,
-# which switches auto-merge off for a line that has just come and arms the pull request when the last one closes.
+# which switches auto-merge off for a line that has just come and arms the pull request when the last one closes. While merge-by-policy.yml is switched
+# off, something else merges here and reads the same statuses: there is no merge job to start then, and the run is green.
 #
 # THE INPUTS ARE THE PULL REQUEST, ITS HEAD AND A QUESTION, never an answer. The service gives every run it starts a random number and answers that
 # number alone: what somebody types into a run closes nothing, and a run that is started again asks again. No key and no timer: the token is the run's own.
@@ -170,7 +171,11 @@ jobs:
                       gh("a status could not be written, so the open checks may be half new; another run is started", "api", "--method", "POST", "repos/%s/statuses/%s" % (repo, head), "--input", "-",
                          input=json.dumps({"context": context, "state": state, "description": description, "target_url": url}))
 
-          # 4. The merge job reads everything again
+          # 4. The merge job reads everything again. GitHub refuses to start a workflow that is switched off
+          open_now = "the open checks of #%s say how its lines stand (%d still open)" % (pr, len(missing) + len(unread))
+          state = gh("whether the merge job is switched on could not be read", "api", "repos/%s/actions/workflows/merge-by-policy.yml" % repo, "--jq", ".state").strip()
+          if state in ("disabled_manually", "disabled_inactivity"):
+              end(open_now + ", and the merge job is switched off, so none was started")
           gh("the merge job could not be started", "workflow", "run", "merge-by-policy.yml", "--ref", "main", "-f", "pr=" + pr, "-f", "head=" + head)
-          end("the open checks of #%s say how its lines stand (%d still open), and the merge job was started" % (pr, len(missing) + len(unread)))
+          end(open_now + ", and the merge job was started")
           PY

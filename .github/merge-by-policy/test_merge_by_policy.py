@@ -869,7 +869,8 @@ case "$*" in
   "api repos/o/r/pulls/7") cat "$FAKE_DIR/pull" ;;
   "api repos/o/r/commits/$HEAD_SHA/status?per_page=100") cat "$FAKE_DIR/statuses" ;;
   "api --method POST repos/o/r/statuses/$HEAD_SHA --input -") tr -d '\n' >>"$FAKE_DIR/posts"; echo >>"$FAKE_DIR/posts" ;;
-  "workflow run merge-by-policy.yml --ref main -f pr=7 -f head=$HEAD_SHA") ;;
+  "api repos/o/r/actions/workflows/merge-by-policy.yml --jq .state") cat "$FAKE_DIR/state" ;;
+  "workflow run merge-by-policy.yml --ref main -f pr=7 -f head=$HEAD_SHA") if grep -q ^disabled "$FAKE_DIR/state"; then echo "HTTP 422: Cannot trigger a 'workflow_dispatch' on a disabled workflow" >&2; exit 1; fi ;;
   *) echo "unexpected gh call: $*" >&2; exit 99 ;;
 esac
 '''
@@ -888,12 +889,12 @@ def found(n, there=False, **over):
     return d
 
 
-def answer(body="", lines=(), have=None, pull=None, url="https://github.com/o/r/pull/7", reply=None, code="200", refuse="", **env):
+def answer(body="", lines=(), have=None, pull=None, url="https://github.com/o/r/pull/7", reply=None, code="200", refuse="", state="active", **env):
     """One run of merge-after.yml: how it ended, its calls, what it wrote in its order, and the head's statuses after it."""
     d = tempfile.mkdtemp(prefix="ma-")
     try:
         os.mkdir(os.path.join(d, "bin"))
-        table = {"pull": json.dumps(dict(pr(body=body), **(pull or {}))), "statuses": json.dumps(statuses(have or {}, url)), "code": code, "refuse": refuse,
+        table = {"pull": json.dumps(dict(pr(body=body), **(pull or {}))), "statuses": json.dumps(statuses(have or {}, url)), "code": code, "refuse": refuse, "state": state + "\n",
                  "answer": json.dumps({"pr": 7, "head": HEAD, "found": list(lines)}) if reply is None else reply,
                  "bin/gh": FAKE_ANSWER_GH, "bin/curl": FAKE_CURL, "calls": "", "posts": "", "curl": "", "summary": ""}
         for name, text in table.items():
@@ -965,6 +966,20 @@ class WaitsForWhatIsNotThereYet(Base):
             w = with_pr(no_approval_world(), body=body)
             w[STATUS_Q] = {"out": statuses(have)}
             self.assertEqual(run_script(w, REVIEWER_LOGINS=REVIEWER).enabled, want)
+
+    def test_with_the_merge_job_switched_off_the_checks_are_written_and_no_job_is_started(self):
+        body = "Merge after: " + PR50
+        for state in ("disabled_manually", "disabled_inactivity"):
+            for there, want in ((False, "pending"), (True, "success")):
+                with self.subTest(state=state, there=there):
+                    r = answer(body, [found(50, there)], state=state)
+                    self.assertEqual([r.exit, r.after["linear-refs"][0], WOKEN in r.calls], [0, want, False], r.out)
+                    self.assertIn("the merge job is switched off, so none was started", r.summary)
+        # a state that can't be read, or a deleted job, is a failure that is seen, after the checks were written
+        for over in ({"refuse": "actions/workflows"}, {"state": "deleted", "refuse": "workflow run"}):
+            with self.subTest(over):
+                r = answer(body, [found(50, True)], **over)
+                self.assertEqual([r.exit, r.after["linear-refs"][0]], [1, "success"], r.out)
 
     def test_a_closed_check_speaks_of_the_lines_it_was_written_for_alone(self):
         body = "Merge after: " + PR50
