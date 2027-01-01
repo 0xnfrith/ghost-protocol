@@ -1,5 +1,5 @@
-# v0.23.38
+# v0.23.39
 
-- An open release pull request is never emptied, so GitHub never closes it
-- The owner of a hosted agent can let other people talk to it: off until they turn it on
-- A hosted agent can be paused, and never answers what was written meanwhile
+- merge-after ends green while the merge job is switched off
+- Every job's runner at GitHub can be named by one repository variable
+- ws updated to 8.23.4
