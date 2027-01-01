@@ -71,7 +71,8 @@ jobs:
       id-token: write # the job's GitHub ID token, which each agent's Claude Code trades at Anthropic for its sign-in (lib/eval.sh, "workload identity federation"): no Claude credential is a secret of this job
     # Why the job passed without its evals: `cap` when the daily cap was reached and GP_EVAL_CAP_SKIP let it pass (evals/ci/run), `limit`
     # when Anthropic's usage limit stopped them and it let that pass, `off` for
-    # the outage switch GP_EVAL_OFF, `none` where the tree has no evals/ci/run; empty when the evals ran.
+    # the outage switch GP_EVAL_OFF, `terminal` when the evals ran and passed and the usage limit stopped only the run in the real terminal, on the
+    # pull request that moves the Claude Code pin, `none` where the tree has no evals/ci/run; empty when the evals ran.
     # The job `mark` below reads it: this job holds the secrets, so it never gets a token that can write to the pull request.
     outputs:
       not_run: ${{ steps.run.outputs.not_run }}
@@ -203,9 +204,11 @@ jobs:
           fi
           exec ./evals/ci/run
       # The pull request that moves the Claude Code pin (claude-code-pin.yml) merges with nobody looking, so it never passes on evals that did not
-      # run: the daily cap, a usage limit and the outage switch fail it here. The next daily look starts its tests again.
+      # run: the daily cap, a usage limit and the outage switch fail it here. The next daily look starts its tests again. `terminal` passes: every eval ran
+      # and passed with claude -p, and only the run in the real terminal had no credit. Our own agents start the version in a terminal before any
+      # customer gets it, and the job `mark` says so on the pull request.
       - name: a new Claude Code needs evals that ran
-        if: github.event_name == 'pull_request' && github.head_ref == 'claude-code/next' && steps.run.outputs.not_run != ''
+        if: github.event_name == 'pull_request' && github.head_ref == 'claude-code/next' && steps.run.outputs.not_run != '' && steps.run.outputs.not_run != 'terminal'
         env:
           NOT_RUN: ${{ steps.run.outputs.not_run }}
         run: |
@@ -264,7 +267,7 @@ jobs:
     # A short job (tests.yml, "The short jobs"). The job `evals` above takes minutes and never runs there.
     runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     permissions:
-      pull-requests: write # the label evals-not-run, and nothing else
+      pull-requests: write # the label evals-not-run and the one comment below, and nothing else
     timeout-minutes: 5
     steps:
       - name: the label evals-not-run
@@ -288,7 +291,7 @@ jobs:
             else
               echo "::warning title=Evals not run::the pull request could not be labelled $label (HTTP ${code:-000}); the evals job's summary still says which evals did not run"
             fi
-          elif [ -n "$NOT_RUN" ]; then
+          elif [ -n "$NOT_RUN" ] && [ "$NOT_RUN" != terminal ]; then
             echo "no eval ran ($NOT_RUN), and not for a limit: the label $label is left as it is"
           else
             code=$(api -X DELETE "$url/$label")
@@ -298,4 +301,22 @@ jobs:
               *) echo "::warning title=Evals label::the label $label could not be taken off (HTTP ${code:-000})" ;;
             esac
           fi
+          exit 0
+      # The evals ran, but not in the real terminal (`terminal`, above): one comment says so, and names the commit, so it stays true when the
+      # pull request goes on to another version.
+      - name: say that no test started it in a terminal
+        if: needs.evals.outputs.not_run == 'terminal'
+        continue-on-error: true
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_API_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          say="The tests have not started the Claude Code version of ${HEAD:0:12} in a real terminal, for want of credit: our own agents do that first, before any customer gets it."
+          api() { curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$GH_API_TOKEN") \
+            -H 'Accept: application/vnd.github+json' "$@" 2>/dev/null || true; }
+          code=$(api -X POST --data "{\"body\":\"$say\"}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$PR/comments")
+          if [ "$code" = 201 ]; then echo "said on the pull request: $say"
+          else echo "::warning title=Not started in a terminal::the pull request could not be told (HTTP ${code:-000}); the evals job's summary says it"; fi
           exit 0

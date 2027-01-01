@@ -338,7 +338,8 @@ check_eq "PR check step: a base with no copy fails" "$rc" "1"
 run RUNNER_TEMP="$T" HEAD_REF=other BASE="" HEAD="" bash -c "$step"
 check_eq "PR check step: any other pull request passes" "$rc" "0"
 evals=$(sed -n '/a new Claude Code needs evals that ran/,/exit 1/p' "$ROOT/.github/workflows/evals.yml")
-check_has "evals: skipped evals fail this pull request alone" "github.head_ref == 'claude-code/next' && steps.run.outputs.not_run != ''" "$evals"
+check_has "evals: skipped evals fail this pull request alone, but for a terminal run with no credit" \
+  "github.head_ref == 'claude-code/next' && steps.run.outputs.not_run != '' && steps.run.outputs.not_run != 'terminal'" "$evals"
 check_has "evals: with the title the look reads" "::error title=Evals not run::" "$evals"
 
 echo "$pass passed, $fail failed"
