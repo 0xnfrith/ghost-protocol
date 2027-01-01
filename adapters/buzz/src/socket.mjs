@@ -73,7 +73,8 @@ export class RelaySocket {
   }
 
   dial(authorization) {
-    const ws = new this.Impl(this.url, authorization ? { headers: { authorization } } : undefined);
+    // Plain frames: the connection asks for no compression, which nothing here needs.
+    const ws = new this.Impl(this.url, { perMessageDeflate: false, ...(authorization ? { headers: { authorization } } : {}) });
     this.ws = ws;
     ws.on("unexpected-response", (req, res) => {
       if (ws !== this.ws || this.ended) return;
