@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const workflows = join(dirname(fileURLToPath(import.meta.url)), "workflows");
 const runsOn = (last) =>
-  `\${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || '${last}' }}`;
+  `\${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || '${last}' }}`;
 const SHORT = {
   "tests.yml/changes": runsOn("ubuntu-latest"),
   "tests.yml/all-tests": runsOn("ubuntu-latest"),

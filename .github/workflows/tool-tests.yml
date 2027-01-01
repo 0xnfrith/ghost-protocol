@@ -36,7 +36,7 @@ jobs:
             paths: docker/test
     # GitHub's runner, unless the repository variable GP_CI_RUNS_ON names other runner labels as JSON (see install-test.yml).
     # The way back is to delete the variable.
-    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     # About 6 minutes for each leg on a self-hosted runner (2026-12-02); a slower runner has room, so 60. On a runner without
     # pwsh, docker/test skips its parse check of docker/get.ps1.
     timeout-minutes: 60

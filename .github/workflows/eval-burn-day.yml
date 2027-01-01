@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   burn-day:
-    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read

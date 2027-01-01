@@ -33,7 +33,8 @@ jobs:
       vars.MERGE_APP_CLIENT_ID != '' &&
       github.event.repository.private == true &&
       github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    # This job holds a key or a token that writes: GP_CI_HOSTED_RUNS_ON never names a machine that also runs a pull request's code.
+    runs-on: ${{ vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 10
     environment: merge-by-policy
     permissions:

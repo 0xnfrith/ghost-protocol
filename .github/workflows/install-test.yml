@@ -25,7 +25,8 @@ jobs:
       matrix:
         # macOS is paused: its runner minutes cost too much on a private repo. To
         # turn it back on, restore macos-latest here. all-tests covers every
-        # leg of the matrix, so .github/required-checks does not change.
+        # leg of the matrix, so .github/required-checks does not change. The leg
+        # needs a variable for its runner first (.github/hosted-jobs.test.mjs).
         os: [ubuntu-latest] # paused: macos-latest
     # Where the Linux leg runs: GitHub's runner, unless the repository variable
     # GP_CI_RUNS_ON names other runner labels as JSON (for example
@@ -33,7 +34,15 @@ jobs:
     # minutes and this job is the bulk of them, so it can point the job at its
     # own runners; a public copy, where GitHub's runners cost nothing, leaves
     # the variable unset. The way back is to delete the variable.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || matrix.os }}
+    # Where GitHub's runner is meant, here and in every other workflow, the
+    # repository variable GP_CI_HOSTED_RUNS_ON can name which of GitHub's own
+    # runners, as JSON too (for example {"group":"<group>"}), for a repository
+    # that may not use the standard ones. Jobs that hold a key or write a
+    # release read it, so it must name runners that GitHub hosts, and never a
+    # machine that also runs a pull request's code. Unset, it is the standard
+    # runner. .github/hosted-jobs.test.mjs holds that no job
+    # names a standard runner without it.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || matrix.os == 'ubuntu-latest' && vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || matrix.os }}
     # On GitHub's runners Linux takes 15 to 32 minutes (32 on 2026-11-17).
     # A self-hosted runner may be several times slower (3 to 6.5 times on
     # 2026-11-17), so 240 leaves room for that and a queue. When macOS ran it

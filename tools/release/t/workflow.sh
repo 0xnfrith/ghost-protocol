@@ -142,7 +142,7 @@ check_job=$(block "$WF" '^  check:$' '  ')
 check_has "the check job needs the release job" "    needs: release" "$check_job"
 check_has "the check job does not run on a release event" "    if: github.event_name != 'release'" "$check_job"
 check_eq "the check job has one if" "$(grep -c '^    if:' <<<"$check_job")" "1"
-check_has "the check job runs on GitHub's runner" "    runs-on: ubuntu-latest" "$check_job"
+check_has "the check job runs on GitHub's runner" "    runs-on: \${{ vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}" "$check_job"
 check_perm=$(block <(printf '%s\n' "$check_job") '^    permissions:$' '    ' | sed 's/ *#.*//')
 check_eq "the check job's token: contents write (the release), packages write (the tag), nothing else" "$check_perm" $'      contents: write\n      packages: write'
 check_eq "the check job's checkout pin is the release job's" "$(pin_of "$check_job")" "$(pin_of "$release_job")"

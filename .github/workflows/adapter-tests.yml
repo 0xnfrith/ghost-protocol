@@ -15,7 +15,7 @@ permissions:
 jobs:
   adapter-tests:
     # GitHub's runner, unless the repository variable GP_CI_RUNS_ON names other runner labels as JSON (see install-test.yml).
-    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     # About 3.5 minutes on GitHub's runners (2026-11-17); 30 leaves room for a slower self-hosted runner.
     timeout-minutes: 30
     defaults:

@@ -25,11 +25,12 @@ jobs:
       matrix:
         # macOS is paused: its runner minutes cost too much on a private repo. To
         # turn it back on, restore macos-latest here. all-tests covers every
-        # leg of the matrix, so .github/required-checks does not change.
+        # leg of the matrix, so .github/required-checks does not change. The leg
+        # needs a variable for its runner first (.github/hosted-jobs.test.mjs).
         os: [ubuntu-latest] # paused: macos-latest
     # Where the Linux leg runs: GitHub's runner, unless the repository variable GP_CI_RUNS_ON names other runner labels as JSON
     # (see install-test.yml). A macOS leg always runs on GitHub's runner. The way back is to delete the variable.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || matrix.os == 'ubuntu-latest' && vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || matrix.os }}
     # About 1 minute on GitHub's runners (2026-11-17); 40 leaves room for a slower self-hosted runner and its package download.
     timeout-minutes: 40
     steps:

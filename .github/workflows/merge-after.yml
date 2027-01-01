@@ -53,7 +53,8 @@ jobs:
       pull-requests: read
       statuses: write
     # GitHub's runner, as merge-by-policy.yml: the token may write statuses and start a workflow
-    runs-on: ubuntu-24.04
+    # This job holds a key or a token that writes: GP_CI_HOSTED_RUNS_ON never names a machine that also runs a pull request's code.
+    runs-on: ${{ vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Ask, write the open checks and start the merge job

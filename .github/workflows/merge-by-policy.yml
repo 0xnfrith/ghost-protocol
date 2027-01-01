@@ -157,7 +157,8 @@ jobs:
       cancel-in-progress: false
     # Always GitHub's runner, never GP_CI_RUNS_ON: the job holds the merge App's key, which no branch can reach (its environment is main
     # only). A self-hosted machine that also runs pull requests' code in other jobs at the same time would put the key beside that code.
-    runs-on: ubuntu-24.04
+    # This job holds a key or a token that writes: GP_CI_HOSTED_RUNS_ON never names a machine that also runs a pull request's code.
+    runs-on: ${{ vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     environment: merge-by-policy
     permissions:

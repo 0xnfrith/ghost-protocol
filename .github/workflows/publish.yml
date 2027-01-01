@@ -35,7 +35,8 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    # This job holds a key or a token that writes: GP_CI_HOSTED_RUNS_ON never names a machine that also runs a pull request's code.
+    runs-on: ${{ vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     environment: publish
     timeout-minutes: 20
     steps:

@@ -63,8 +63,8 @@ jobs:
   evals:
     # GitHub's runner, unless the repository variable GP_CI_RUNS_ON names other runner labels as JSON (see install-test.yml), as
     # for every other job. This job holds the eval secret (the box provider's key) and a GitHub ID token that Anthropic takes for a Claude sign-in, so the runners that variable names must be single-use: one job each, in a container or VM that is thrown away
-    # after it. The way back is to delete the variable (every job moves back) or to put ubuntu-latest here (this job alone).
-    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    # after it. The way back is to delete the variable (every job moves back) or to take GP_CI_RUNS_ON out of the line below (this job alone).
+    runs-on: ${{ vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     permissions:
       contents: read
       actions: read # the status of the run attempt that made an eval box, for the start sweep (evals/ci/run)
@@ -262,7 +262,7 @@ jobs:
     needs: evals
     if: ${{ always() && needs.evals.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     # A short job (tests.yml, "The short jobs"). The job `evals` above takes minutes and never runs there.
-    runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || 'ubuntu-latest' }}
+    runs-on: ${{ vars.GP_CI_FAST_RUNS_ON != '' && fromJSON(vars.GP_CI_FAST_RUNS_ON) || vars.GP_CI_RUNS_ON != '' && fromJSON(vars.GP_CI_RUNS_ON) || vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     permissions:
       pull-requests: write # the label evals-not-run, and nothing else
     timeout-minutes: 5

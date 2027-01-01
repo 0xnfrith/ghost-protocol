@@ -48,7 +48,8 @@ jobs:
     # the repository the variable is set in. Its build also needs buildx, arm64 emulation it registers itself (a privileged container)
     # and gh, and its token writes the public image and release.
     if: github.event_name != 'release'
-    runs-on: ubuntu-latest
+    # This job holds a key or a token that writes: GP_CI_HOSTED_RUNS_ON never names a machine that also runs a pull request's code.
+    runs-on: ${{ vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: write # the release and its files
@@ -90,7 +91,8 @@ jobs:
     # pre-release, and this job fails with the check's reason.
     needs: release
     if: github.event_name != 'release'
-    runs-on: ubuntu-latest
+    # This job holds a key or a token that writes: GP_CI_HOSTED_RUNS_ON never names a machine that also runs a pull request's code.
+    runs-on: ${{ vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
       contents: write # mark promote: the release's pre-release mark and notes
@@ -137,7 +139,8 @@ jobs:
     # GitHub's runner, as the release job: a release is promoted on the public copy (and its staging copy), and its token writes
     # the public image's tags.
     if: github.event_name == 'release'
-    runs-on: ubuntu-latest
+    # This job holds a key or a token that writes: GP_CI_HOSTED_RUNS_ON never names a machine that also runs a pull request's code.
+    runs-on: ${{ vars.GP_CI_HOSTED_RUNS_ON != '' && fromJSON(vars.GP_CI_HOSTED_RUNS_ON) || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read # the release and its get.sh
