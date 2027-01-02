@@ -206,7 +206,8 @@ jobs:
       # The pull request that moves the Claude Code pin (claude-code-pin.yml) merges with nobody looking, so it never passes on evals that did not
       # run: the daily cap, a usage limit and the outage switch fail it here. The next daily look starts its tests again. `terminal` passes: every eval ran
       # and passed with claude -p, and only the run in the real terminal had no credit. Our own agents start the version in a terminal before any
-      # customer gets it, and the job `mark` says so on the pull request.
+      # agent that we host for a customer gets it; one on a person's own computer takes it a day after its release, when ours have run it, or at once
+      # when its owner asks for it. The job `mark` says so on the pull request.
       - name: a new Claude Code needs evals that ran
         if: github.event_name == 'pull_request' && github.head_ref == 'claude-code/next' && steps.run.outputs.not_run != '' && steps.run.outputs.not_run != 'terminal'
         env:
@@ -313,7 +314,7 @@ jobs:
           GH_API_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          say="The tests have not started the Claude Code version of ${HEAD:0:12} in a real terminal, for want of credit: our own agents do that first, before any customer gets it."
+          say="The tests have not started the Claude Code version of ${HEAD:0:12} in a real terminal, for want of credit: our own agents do that first, before any agent that we host for a customer gets it. An agent on a person's own computer takes it by itself a day after its release, when ours have run it, or at once when its owner asks for it."
           api() { curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$GH_API_TOKEN") \
             -H 'Accept: application/vnd.github+json' "$@" 2>/dev/null || true; }
           code=$(api -X POST --data "{\"body\":\"$say\"}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$PR/comments")

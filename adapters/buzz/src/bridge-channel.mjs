@@ -16,9 +16,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { SenderAllowlist } from "./allowlist.mjs";
 import { BridgeClient, DEFAULT_SOCKET } from "./bridge.mjs";
-import { ConfigError, parsePublicKey, setting } from "./config.mjs";
+import { ConfigError, ownerKeys, parsePublicKey, setting } from "./config.mjs";
 import { createLog } from "./log.mjs";
-import { INSTRUCTIONS, messageNotification } from "./notify.mjs";
+import { instructions, messageNotification } from "./notify.mjs";
 import { rejectReason, threadContext, threadOf } from "./relay.mjs";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -55,6 +55,7 @@ export function bridgeConfig(env) {
     channels: allRooms ? [] : entries,
     dmAll: dmMode === "all",
     trusted: keys(env, "BUZZ_TRUSTED_PUBKEYS"),
+    owners: ownerKeys(env),
     listed: listedRaw === undefined ? undefined : { keys: keys(env, "BUZZ_ALLOWED_PUBKEYS"), skipped: 0 },
     allowlistFile: setting(env, "BUZZ_ALLOWLIST_FILE"),
     socketPath: setting(env, "GP_BRIDGE_SOCKET") ?? DEFAULT_SOCKET,
@@ -96,7 +97,7 @@ export function notificationFor(delivery, { config, allows, seen, now = Math.flo
   const overlay = context && !context.unavailable ? context.overlay : undefined;
   if (overlay?.deleted) return { reason: "deleted by its author" };
   return {
-    notification: messageNotification(event, { channel, dm, context, details: { overlay }, watchPubkey: config.watchPubkey }),
+    notification: messageNotification(event, { channel, dm, context, details: { overlay }, watchPubkey: config.watchPubkey, owners: config.owners }),
   };
 }
 
@@ -121,7 +122,7 @@ async function main() {
 
   const mcp = new Server(
     { name: "buzz-channel", version: VERSION },
-    { capabilities: { experimental: { "claude/channel": {} }, tools: {} }, instructions: INSTRUCTIONS },
+    { capabilities: { experimental: { "claude/channel": {} }, tools: {} }, instructions: instructions(config.owners) },
   );
   // The channel's own tools need its key, so none is offered here (README.md, "Desktop bridge").
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));

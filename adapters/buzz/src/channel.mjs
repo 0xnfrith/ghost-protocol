@@ -71,7 +71,7 @@ import {
 import { instructionsFor, skillHandlers } from "./channel-skills.mjs";
 import { AGENT_STATUS_TOOL, LIST_REMINDERS_TOOL, REMOVE_REMINDER_TOOL, SENDERS_TOOL, SET_REMINDER_TOOL, STATUS_TOOL } from "./channel-tools.mjs";
 import { ReminderStore } from "./reminder-store.mjs";
-import { changeNotification, INSTRUCTIONS, messageNotification } from "./notify.mjs";
+import { changeNotification, instructions, messageNotification } from "./notify.mjs";
 
 const VERSION = "0.3.0";
 
@@ -255,7 +255,7 @@ const mcp = new Server(
   { name: "buzz-channel", version: VERSION },
   {
     capabilities: { experimental: { "claude/channel": {} }, tools: {}, resources: {}, prompts: {} },
-    instructions: `${INSTRUCTIONS} ${instructionsFor(listedTools.map((t) => t.name).filter((n) => !skills.missing.includes(n)))}`.trim(),
+    instructions: `${instructions(config.owners)} ${instructionsFor(listedTools.map((t) => t.name).filter((n) => !skills.missing.includes(n)))}`.trim(),
   },
 );
 
@@ -458,7 +458,7 @@ const listener = new RelayListener({
   // (hex ids and keys, a sane timestamp), or a name cut to one safe line
   // (src/extras.mjs, attributeLabel); a value that fails a check is left out.
   format: (event, info) =>
-    info.change ? changeNotification(event, info) : messageNotification(event, { ...info, watchPubkey: config.watchPubkey }),
+    info.change ? changeNotification(event, { ...info, owners: config.owners }) : messageNotification(event, { ...info, watchPubkey: config.watchPubkey, owners: config.owners }),
   // The status line learns only the delivered message's root id, and whether
   // its room is a public channel (only there may the line show that id).
   deliver: async (notification, room) => {

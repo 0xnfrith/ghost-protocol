@@ -22,7 +22,7 @@
 #   --settings <file>      the Buzz settings, KEY=value lines (# comments, no
 #                          quotes): BUZZ_RELAY_URL and BUZZ_CHANNELS, and any of
 #                          BUZZ_CHANNEL, BUZZ_WATCH_PUBKEY, BUZZ_DM_MESSAGES,
-#                          BUZZ_TRUSTED_PUBKEYS, BUZZ_ALLOWED_PUBKEYS,
+#                          BUZZ_TRUSTED_PUBKEYS, BUZZ_OPERATOR_PUBKEYS, BUZZ_ALLOWED_PUBKEYS,
 #                          BUZZ_ALLOWLIST_FILE, BUZZ_CATCHUP_MAX_AGE. Needed
 #                          the first time; afterwards the installed buzz.env is kept
 #                          unless this is given again
@@ -518,6 +518,7 @@ if [ "$APPLY" = 0 ]; then
     if [ "$KS_GH" = 1 ]; then
         say "and ask the GitHub socket, as $KS_AGENT, for the key's fingerprint$([ "$KS_GH_SKIP_CHECK" = 1 ] && echo ' (not GitHub: --skip-github-check)' || echo ', then GitHub for the App (GET /app with a JWT, made on the key'"'"'s side)')"
     fi
+    [ "$MODE" = rollback ] || ks_warn_operator
     record PLAN keyservice "would $MODE the key service of $KS_NAME at $KS_COMMIT"
     report_print
     echo "READY"
@@ -665,5 +666,6 @@ else
         record DONE "$MODE" "the key service of $KS_NAME runs $KS_COMMIT (it ran $KS_CUR)"
     fi
 fi
+[ "$MODE" = rollback ] || ks_warn_operator
 report_print
 [ "$REPORT_FAILS" -eq 0 ]

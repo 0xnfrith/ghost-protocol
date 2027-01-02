@@ -154,6 +154,21 @@ function lenientPublicKeys(env, name) {
   return { keys: [...keys], skipped };
 }
 
+/**
+ * The owner's keys, as the settings name them: whose messages the channel marks `from_owner` (src/notify.mjs). On a hosted agent the one key the
+ * order service gave (GP_GUARD_OWNER), and nothing else: none when it is missing or no key. Anywhere else the operator (BUZZ_OPERATOR_PUBKEYS,
+ * where an install with the image puts its owner, the first key); with no operator set, nobody: a trusted person, even the only one, is somebody
+ * whose direct messages need no mention, and no owner. An entry that is no key names nobody. Empty when no owner is known.
+ */
+export function ownerKeys(env) {
+  const keys = (name) => lenientPublicKeys(env, name)?.keys ?? [];
+  if (setting(env, "GP_GUARD_FILE") || setting(env, "GP_GUARD_OWNER")) {
+    const owner = keys("GP_GUARD_OWNER");
+    return owner.length === 1 ? owner : [];
+  }
+  return keys("BUZZ_OPERATOR_PUBKEYS");
+}
+
 /** A path from the settings, with a leading ~/ taken as the home folder. */
 function pathSetting(env, name) {
   const value = setting(env, name);
@@ -232,6 +247,7 @@ export function loadConfig(env, signer) {
     allowlistFile,
     hostedOwner,
     hosted,
+    owners: ownerKeys(env),
     ownPubkey,
     watchPubkey,
     authTag: parseAuthTag(env, ownPubkey),

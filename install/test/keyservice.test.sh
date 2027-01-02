@@ -1072,6 +1072,15 @@ check "update: the listeners started again" grep -qx 'systemctl start: gp-key-in
 check "update: the whole instance restarted" [ "$(cat "$T/state/unit-inst.service.restarts" 2>/dev/null)" = 1 ]
 check "update: the key kept" sh -c "[ \"\$(cat '$ETC_GP/buzz-key')\" = '$STANDIN' ]"
 check "update: prints how to go back" out_has 'to go back: install/keyservice/setup --name inst --agent-user agent --rollback --apply'
+# Settings from before the operator was one of them: the update names what is missing and the command, and that command, followed, sets it.
+check "update, no operator set: a warning says which setting is missing" out_has "WARNING: $ETC_GP/buzz.env sets no BUZZ_OPERATOR_PUBKEYS"
+check "update, no operator set: and how to set it" out_has "--name inst --agent-user agent --update --settings <the copy's full path> --commit $C2 --apply"
+{ cat "$ETC_GP/buzz.env"; echo "BUZZ_OPERATOR_PUBKEYS=$(printf '%064d' 0 | tr 0 b)"; } >"$T/with-operator.env"
+cp "$T/state/unit-inst.service.restarts" "$T/restarts"
+ks --update --settings "$T/with-operator.env" --commit "$C2" --apply
+check "update, the operator set as the warning says: exit 0, in buzz.env, no warning left" sh -c "[ $RC = 0 ] && grep -q '^BUZZ_OPERATOR_PUBKEYS=b' '$ETC_GP/buzz.env' && ! grep -q 'sets no BUZZ_OPERATOR_PUBKEYS' '$OUT'"
+check "update, the operator set as the warning says: the instance restarted, so its channel reads it" sh -c "! cmp -s '$T/restarts' '$T/state/unit-inst.service.restarts'"
+cp "$T/restarts" "$T/state/unit-inst.service.restarts"
 : >"$T/state/calls"
 ks --rollback --apply
 check "rollback: exit 0" rc_is 0

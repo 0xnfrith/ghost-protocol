@@ -169,7 +169,7 @@ KS_MIN_SYSTEMD=253
 KS_MIN_NODE=22
 # Settings buzz.env may hold, in the order it is written. The units set the
 # rest (the state folder, buzz-mcp's path and root, the lock).
-KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_STATUS GP_SITREP_URL"
+KS_SETTING_KEYS="BUZZ_RELAY_URL BUZZ_CHANNELS BUZZ_CHANNEL BUZZ_WATCH_PUBKEY BUZZ_DM_MESSAGES BUZZ_TRUSTED_PUBKEYS BUZZ_OPERATOR_PUBKEYS BUZZ_ALLOWED_PUBKEYS BUZZ_ALLOWLIST_FILE BUZZ_CATCHUP_MAX_AGE BUZZ_STATUS GP_SITREP_URL"
 # Settings the key service had and has no more: a file that still holds one is good. The line is left out, whatever its value, and the run says
 # so. Known until the manifest gets its next schema.
 KS_OLD_KEYS="BUZZ_TASK_ROOTS BUZZ_TASK_OPEN_EMOJI BUZZ_TASK_OPEN_EMOJI_URL BUZZ_TASK_DONE_EMOJI BUZZ_TASK_DONE_EMOJI_URL BUZZ_TASK_EMERGENCY_EMOJI BUZZ_TASK_EMERGENCY_EMOJI_URL BUZZ_TASK_CHANNEL BUZZ_TASK_ASSIGNEE_LABEL"
@@ -1129,7 +1129,7 @@ ks_setting_problem() {   # key value
         BUZZ_WATCH_PUBKEY)
             re="^$KS_RE_PUBKEY\$"
             [[ $v =~ $re ]] || echo "BUZZ_WATCH_PUBKEY must be a public key (64 hex or npub1)" ;;
-        BUZZ_TRUSTED_PUBKEYS|BUZZ_ALLOWED_PUBKEYS)
+        BUZZ_TRUSTED_PUBKEYS|BUZZ_OPERATOR_PUBKEYS|BUZZ_ALLOWED_PUBKEYS)
             re="^$KS_RE_PUBKEY(,$KS_RE_PUBKEY)*\$"
             [[ $v =~ $re ]] || echo "$k must be comma-separated public keys (64 hex or npub1)" ;;
         BUZZ_DM_MESSAGES)
@@ -1232,6 +1232,16 @@ ks_render_env() {   # dest
         printf '# root-owned. It never holds the key, which is in buzz-key beside it.\n'
         printf '%s' "$KS_ENV_LINES"
     } >"$1" 2>/dev/null
+}
+
+# Says so when the settings name no operator: the channel then marks nobody's
+# messages as the owner's (adapters/buzz/src/config.mjs, ownerKeys). Settings
+# from before BUZZ_OPERATOR_PUBKEYS was one of them never have it, an update
+# keeps them, and the plugin's own operator setting does not reach this side.
+# Nobody is guessed: not the trusted people, not the only one allowed.
+ks_warn_operator() {
+    case "$KS_ENV_LINES" in *BUZZ_OPERATOR_PUBKEYS=*) return 0 ;; esac
+    warn "$KS_ETC/buzz.env sets no BUZZ_OPERATOR_PUBKEYS: no message is marked as the owner's (from_owner), so the agent may treat its owner's orders as anybody's requests. The plugin's own Operator setting does not count here. To set it, copy that file, add the line BUZZ_OPERATOR_PUBKEYS=<the owner's public key>, and run: install/keyservice/setup --name $KS_NAME --agent-user $KS_AGENT --update --settings <the copy's full path> --commit $KS_COMMIT --apply"
 }
 
 # The allowlist file decides who can instruct the agent, so only root may

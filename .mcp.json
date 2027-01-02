@@ -13,6 +13,7 @@
         "BUZZ_CHANNELS": "${user_config.buzz_channels}",
         "BUZZ_DM_MESSAGES": "${user_config.buzz_dm_messages}",
         "BUZZ_TRUSTED_PUBKEYS": "${user_config.buzz_trusted_pubkeys}",
+        "BUZZ_OPERATOR_PUBKEYS": "${user_config.buzz_operator_pubkeys}",
         "BUZZ_WATCH_PUBKEY": "${user_config.buzz_watch_pubkey}",
         "BUZZ_ALLOWED_PUBKEYS": "${user_config.buzz_allowed_pubkeys}",
         "BUZZ_ALLOWLIST_FILE": "${user_config.buzz_allowlist_file}",

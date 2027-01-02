@@ -98,7 +98,7 @@
     "buzz_operator_pubkeys": {
       "type": "string",
       "title": "Operator",
-      "description": "Comma-separated public keys (hex or npub1) of the operator, whose Buzz messages the reply guard makes sure get an answer. Leave empty to use Trusted people.",
+      "description": "Comma-separated public keys (hex or npub1) of the operator, whose Buzz messages are marked as the owner's and get an answer, which the reply guard makes sure of. Left empty, the reply guard uses Trusted people, and no message is marked as the owner's.",
       "default": ""
     },
     "buzz_operator_names": {
