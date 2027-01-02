@@ -1,5 +1,4 @@
-# v0.23.39
+# v0.23.40
 
-- merge-after ends green while the merge job is switched off
-- Every job's runner at GitHub can be named by one repository variable
-- ws updated to 8.23.4
+- A new Claude Code is not held back when only its one terminal test has no credit
+- The agent knows which messages are its owner's
