@@ -586,6 +586,8 @@ data_volume() { docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"
 volume_is_there() { [ -n "$1" ] && docker volume inspect "$1" >/dev/null 2>&1; }
 # (It is gone when Docker answers and does not list it, not when Docker fails to answer.)
 volume_is_gone() { local all; [ -n "$1" ] && all="$(docker volume ls -q)" && ! grep -qxF -- "$1" <<<"$all"; }
+# volume_goes <volume>: it is gone within 30 seconds. For the old helper after an update: the new one runs before the old one is removed, with its volume.
+volume_goes() { local _; for _ in $(seq 1 30); do volume_is_gone "$1" && return 0; sleep 1; done; return 1; }
 # leave_note <container>, kept_files <container>: a note in its data volume, and the sums of that note and of the agent's key.
 leave_note() { docker exec -u node "$1" sh -c 'echo "a made-up note" >/data/work/note'; }
 kept_files() { docker exec "$1" sha256sum /data/.gp-key/agent.key /data/work/note; }
@@ -858,7 +860,7 @@ check "and the one a stopped container uses, and the version before, are there" 
 docker rm "$run_id-older" >/dev/null
 nothing_kept() { ! docker inspect "$1.before-update" >/dev/null 2>&1; }
 check "after the update the old container is gone" nothing_kept "$a"
-check "the update leaves no volume of the old helper behind" volume_is_gone "$helper_volume"
+check "the update leaves no volume of the old helper behind" volume_goes "$helper_volume"
 check "and the agent has its named volume, its key and its note unchanged" test "$(data_volume "$a") $(kept_files "$a")" = "$v $kept"
 for _ in $(seq 1 30); do docker exec "$a" find /data/.gp/updater-seen -newermt '-5 seconds' 2>/dev/null | grep -q . && break; sleep 1; done
 out="$(docker exec "$a" gp update rollback 2>/dev/null)" || true
