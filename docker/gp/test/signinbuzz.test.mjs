@@ -12,7 +12,7 @@ const data = mkdtempSync(join(tmpdir(), "gp-signinbuzz-"));
 process.env.GP_DATA = data;
 const { L } = await import("../layout.mjs");
 const { login } = await import("../claude.mjs");
-const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, triedCode, QUIET_LINKS, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, LINK_TRIES, LINK_LIFE_MS, LOOK_BACK_S, NUDGE_MS, POLL_MS, waitFrom, BEFORE_BOOT_S, WELCOME, wayAsked, LOGOUT_WORDS, CHANGE_WORDS, CHANGED } = await import("../signin.mjs");
+const { wait, SAID_KEPT, SAID_LENGTH, REASON_LENGTH, codeIn, triedCode, QUIET_LINKS, asksLogin, stateOfUrl, linkState, stateOfCode, cleanCode, markDelivered, buzzTools, makeLogin, openDm, ownerMessage, signinBuzz, LINK_TRIES, LINK_LIFE_MS, WOKEN_HOLD_MS, SLEPT_MS, wakeWatch, LOOK_BACK_S, NUDGE_MS, POLL_MS, waitFrom, BEFORE_BOOT_S, WELCOME, wayAsked, LOGOUT_WORDS, CHANGE_WORDS, CHANGED } = await import("../signin.mjs");
 const { signedInFast } = await import("../signedin.mjs");
 const { writeJson, writeFileAtomic } = await import("../files.mjs");
 // Where the checkout is is the image's business (paths.mjs: GP_ROOT, /opt/ghost-protocol), and a test run elsewhere sets GP_ROOT.
@@ -888,6 +888,97 @@ test("a restart between the link and the code, then the code of the link sent af
   assert.deepEqual(h.logins[1].submitted, [goodCode(2)]);
   assert.ok(!h.posts.some((p) => /older sign-in link/.test(p)), "no refusal");
   assert.equal(h.posts.at(-1), WELCOME);
+});
+
+// An agent waits for its sign-in for an hour, so its links have expired and it said so. Then its machine sleeps, and the owner's message wakes it with its memory: the program from before the sleep runs on, and after
+// `restartAfter` the agent is started anew (null: it is not). `lost`: the new start finds the disk as it was before the wake. Returns what the agent sent from the wake on, each with its time after it.
+async function wokenByAMessage({ restartAfter, lost = false }) {
+  const HOUR = 60 * 60_000;
+  const NEW_START = new Error("the agent is started anew");
+  const h = harness();
+  const sent = [];
+  let wokeAt = null;
+  let disk = null;
+  let endsAt = Infinity;
+  const { sleep, startLogin } = h;
+  const post = h.tools.post;
+  h.tools.post = async (channel, text) => {
+    if (wokeAt !== null) sent.push({ after: h.t - wokeAt, text });
+    return post(channel, text);
+  };
+  h.startLogin = (way) => {
+    const made = startLogin(way);
+    h.logins.at(-1).until = h.t + LINK_LIFE_MS;
+    return made;
+  };
+  h.sleep = async (ms) => {
+    h.ticks = 0;
+    if (wokeAt === null && h.t - T0 >= HOUR) {
+      disk = structuredClone(h.store.saved);
+      h.t += 8 * 60_000;
+      wokeAt = h.t;
+      if (restartAfter !== null) endsAt = h.t + restartAfter;
+      h.say("Good morning, are you there?");
+    } else await sleep(ms);
+    for (const l of h.logins) if (h.t >= l.until) l.end();
+    if (h.t >= endsAt) {
+      endsAt = Infinity;
+      throw NEW_START;
+    }
+    if (wokeAt !== null && h.t - wokeAt > 10 * 60_000) h.signed = true;
+  };
+  await h.run({ wokeAt: () => wokeAt }).catch((err) => {
+    assert.equal(err, NEW_START);
+    if (lost) h.store.saved = disk;
+    return h.run(); // a program that has seen no sleep
+  });
+  return sent.filter((p) => p.text !== WELCOME);
+}
+
+for (const lost of [false, true]) {
+  test(`a message that wakes the machine brings one link, though the program from before the sleep runs on for 45 seconds before the agent is started anew${lost ? ", on a disk from before the wake" : ""}, and its words say that the one before no longer works`, async () => {
+    const sent = await wokenByAMessage({ restartAfter: 45_000, lost });
+    assert.equal(sent.length, 1, `the owner wrote once, and got: ${sent.map((p) => `${p.after / 1000} s: ${p.text.slice(0, 60)}`).join(" | ")}`);
+    assert.match(sent[0].text, /the sign-in link I sent before no longer works.*https:/is);
+  });
+}
+
+test("a machine that woke and whose agent is not started anew sends its one link when the hold is over", async () => {
+  const sent = await wokenByAMessage({ restartAfter: null });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /^I am waiting for your Claude sign-in before I can answer\. The sign-in link I sent before no longer works\..*https:/s);
+  assert.ok(sent[0].after >= WOKEN_HOLD_MS && sent[0].after <= WOKEN_HOLD_MS + 3 * POLL_MS, `${sent[0].after} ms`);
+});
+
+test("a link that was being made when the machine slept is not sent at the wake, and one goes out after the hold", async () => {
+  const h = harness();
+  let wokeAt = null;
+  const startLogin = h.startLogin;
+  h.startLogin = (way) => {
+    const made = startLogin(way);
+    if (h.logins.length > 1) return made;
+    return { ...made, url: made.url.then((url) => ((h.t += 8 * 60_000), (wokeAt = h.t), url)) }; // asleep between the question and the answer
+  };
+  const sentAt = [];
+  const post = h.tools.post;
+  h.tools.post = async (channel, text) => (sentAt.push(h.t), post(channel, text));
+  h.at(8 * 60_000 + 3 * 60_000, () => h.say(goodCode(2)));
+  await h.run({ wokeAt: () => wokeAt });
+  assert.ok(h.logins[0].cancelled);
+  assert.deepEqual(h.posts.map((p) => /state=(ST\d+)$/.exec(p)?.[1] ?? p), ["ST2", WELCOME]);
+  assert.ok(sentAt[0] - wokeAt >= WOKEN_HOLD_MS);
+});
+
+test("a sleep of the machine is seen as a clock that jumped, and a slow look at it is not", () => {
+  let t = T0;
+  const watch = wakeWatch({ now: () => t });
+  t += SLEPT_MS - 1;
+  assert.equal(watch.wokeAt(), null);
+  t += 8 * 60_000;
+  assert.equal(watch.wokeAt(), t);
+  t += 1000;
+  assert.equal(watch.wokeAt(), t - 1000, "the time of the wake, not of the look");
+  watch.stop();
 });
 
 test("a wait that starts before any link was sent says the first words, not the restart's", async () => {

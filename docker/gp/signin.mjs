@@ -26,6 +26,11 @@
 // An agent that had a sign-in and lost it (L.signedIn, which the entrypoint keeps) waits again, while it runs or at a start: the first words then say that the sign-in ended, and only what
 // the owner sends from that moment on is read, so that no old message is taken for a code. A message is dated by its sender's clock, which may be behind: so it reads LOOK_BACK_S further back, and what the relay
 // already holds from before, at its first look and before its link goes out, is old and is left alone. What comes later is new, however it is dated.
+//
+// A hosted agent's machine sleeps. Woken within some minutes, the old machine can come back first, with its memory: this program goes on where it was, for some seconds, until a new machine, made from the disk as it was
+// when the sleep began, takes its place and starts the agent anew. A link that the old machine sends then is dead at once, and the new start knows nothing of it. So after a wake (`wakeWatch`: a clock that jumped) nothing
+// is sent for WOKEN_HOLD_MS, and the program of the new start sends the one link. Where no new start comes, this one goes on after that time. The words of every link that follows another say that the one before no longer
+// works, whether the owner has just written or not.
 import { PassThrough } from "node:stream";
 import { verifyEvent } from "nostr-tools/pure";
 import { existsSync, readFileSync, rmSync } from "node:fs";
@@ -55,6 +60,10 @@ export const LINK_TRIES = 3;
 export const QUIET_LINKS = 3;
 /** How far behind the owner's clock may be (in seconds) for their words to be read in a wait that comes after a sign-in ended. As far as a /stop may be (stop.mjs). */
 export const LOOK_BACK_S = 15 * 60;
+/** How long the program from before a sleep sends nothing after the wake: the agent was seen to be started anew up to 45 seconds after one. */
+export const WOKEN_HOLD_MS = 90 * 1000;
+/** A clock that moved this much further than the time that was waited is a machine that slept. */
+export const SLEPT_MS = 20 * 1000;
 const KIND_MESSAGE = 9;
 const HANDLED_KEPT = 200;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
@@ -201,12 +210,14 @@ const OPEN = (way) => (way === "console" ? `${BY_USE(way)}Open` : `${OFFER} For 
 const FIRST = (url, way) => `Your agent is ready. First it needs your own Claude account${way === "console" ? "" : ", because it runs on your plan"}. ${OPEN(way)} this link, sign in with your Claude account, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
 const ENDED = (url, way) =>
   `Your agent's Claude sign-in has ended, so I can't answer until you sign in again. ${OPEN(way)} this link, sign in with ${ACCOUNT[way]}, then paste the code it shows you as a reply here, within ${WINDOW}. If you have just written to me, please send that again afterwards:\n\n${url}`;
-const FRESH = (url, way) => `Here is a fresh sign-in link. ${BY_USE(way)}Open it, sign in with ${ACCOUNT[way]}, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
+// In the words of a link that takes the place of one sent before, where they do not say so by themselves (`gone`): the one before is dead.
+const GONE = (gone) => (gone ? "The sign-in link I sent before no longer works. " : "");
+const FRESH = (url, way, gone = false) => `Here is a fresh sign-in link. ${BY_USE(way)}${GONE(gone)}Open ${gone ? "the new one" : "it"}, sign in with ${ACCOUNT[way]}, then paste the code it shows you as a reply here, within ${WINDOW}:\n\n${url}`;
 const STALE = (url, way) => `That code is from an older sign-in link. ${BY_USE(way)}Use this one, then paste its code here:\n\n${url}`;
 const EXPIRED = (url, way) => `That link expired after ${WINDOW}. ${BY_USE(way)}Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
 const RESTARTED = (url, way) => `I restarted, so the sign-in link I sent before no longer works. ${BY_USE(way)}Here is a fresh one; paste its code within ${WINDOW}:\n\n${url}`;
-const NUDGE = (url, way) => `I am waiting for your Claude sign-in before I can answer. ${BY_USE(way)}Open this link, sign in, then paste the code it shows you here (or say "sign in to Claude" for a fresh link${way === "console" ? "" : ', or "console" to pay by use with your own Claude Console account'}):\n\n${url}`;
-const NOT_CODE = (url, way) => `I could not find the whole code in that. ${BY_USE(way)}Open this link, sign in, then copy the code the page shows you and paste it here with nothing else:\n\n${url}`;
+const NUDGE = (url, way, gone = false) => `I am waiting for your Claude sign-in before I can answer. ${BY_USE(way)}${GONE(gone)}Open this link, sign in, then paste the code it shows you here (or say "sign in to Claude" for a fresh link${way === "console" ? "" : ', or "console" to pay by use with your own Claude Console account'}):\n\n${url}`;
+const NOT_CODE = (url, way, gone = false) => `I could not find the whole code in that. ${BY_USE(way)}${GONE(gone)}Open this link, sign in, then copy the code the page shows you and paste it here with nothing else:\n\n${url}`;
 const WAITING = 'That link expired too, so I will send no more until I hear from you. When you are ready, write "sign in to Claude" here and I will send a fresh link.';
 // Why a sign-in failed, by the error of gp claude login: what the owner can do about it, in plain words. Any other is the code's.
 const WHY = {
@@ -242,7 +253,7 @@ export const WELCOME = "Signed in, and I'm online. Hello! What would you like to
  * `change` ({ way, until }) is a change of the account of an agent that is signed in: one link, for that account, until that time (ms). It ends when the new sign-in is in its place ("signed-in"), or with the
  * first thing that stops it ("kept"): a sign-in that failed, no code in time, the owner's "cancel". The old sign-in was never touched, and the owner is told that it is still there.
  */
-export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {}, from, again = false, silent = 0, change = null }) {
+export async function wait({ tools, startLogin, signedIn, owner, store, onDone = () => {}, now = Date.now, sleep = sleepMs, pollMs = POLL_MS, log = () => {}, from, again = false, silent = 0, change = null, wokeAt = () => null }) {
   const saved = store.load();
   const handled = new Set(saved.handled ?? []);
   // Where the owner's words are read from: `from` (in seconds) when the caller says, which is the channel's cursor, or now.
@@ -271,6 +282,12 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
 
   // The words that began this wait, which gp stop watch took.
   const asked = (m) => m.pubkey === owner && m.kind === KIND_MESSAGE && (LOGOUT_WORDS.test(m.content) || CHANGE_WORDS.test(m.content));
+
+  // Whether the machine woke so short a time ago that the agent may still be started anew (the header). A change of the account is not held: its agent is signed in and has work.
+  const justWoke = () => {
+    const at = change ? null : wokeAt();
+    return at !== null && now() - at < WOKEN_HOLD_MS;
+  };
 
   // A word to the owner that is no new link. One the relay does not take is sent again at the next round; the owner may then read it twice, when only the relay's answer was lost.
   const tell = async (text, of = null) => {
@@ -308,12 +325,17 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
       }
       throw new Error("the sign-in gave no usable link");
     }
+    // The machine slept and woke while the link was made: it is not sent, and `owed` keeps that one is due.
+    if (justWoke()) {
+      made.cancel();
+      return;
+    }
     noLinkTold = false;
     // The handlers hold this attempt itself: the sign-in of a link that was replaced ends later, and must not mark the link that replaced it.
     const mine = made;
     mine.done.then(() => ((mine.settled = true), (mine.ok = true)), (err) => ((mine.settled = true), (mine.why = err?.code)));
     attempt = mine;
-    await tools.post(channel, say(mine.url, way));
+    await tools.post(channel, say(mine.url, way, linked));
     owed = null;
     if (!linked) {
       linked = true;
@@ -327,6 +349,10 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
     // Before the relay is asked for anything: one that does not answer must not hold a working agent.
     if (change && now() >= change.until) kept = CHANGE_LATE(way);
     if (kept !== null) break;
+    if (justWoke()) {
+      await sleep(pollMs);
+      continue;
+    }
     try {
       channel ??= await tools.channel(owner);
       if (sorting) {
@@ -362,6 +388,7 @@ export async function wait({ tools, startLogin, signedIn, owner, store, onDone =
       if (owed) await link(owed);
       const heard = await tools.since(channel, since);
       lastError = "";
+      if (justWoke()) continue; // what was heard is heard again after the hold, or by the new start
       for (const m of heard) {
         if (handled.has(m.id) || m.pubkey !== owner || m.kind !== KIND_MESSAGE) continue;
         handled.add(m.id);
@@ -581,6 +608,21 @@ export function waitFrom(bootedAt, nowMs) {
   return Number.isFinite(booted) ? Math.min(nowS, Math.floor(booted / 1000) - BEFORE_BOOT_S) : nowS;
 }
 
+/** Sees the machine sleep: a clock looked at every second that moved SLEPT_MS or more between two looks. `wokeAt()` is when it last woke (ms), or null; it looks too, so a wake is seen before the next second. */
+export function wakeWatch({ now = Date.now, every = 1000 } = {}) {
+  let last = now();
+  let woke = null;
+  const look = () => {
+    const t = now();
+    if (t - last >= SLEPT_MS) woke = t;
+    last = t;
+    return woke;
+  };
+  const timer = setInterval(look, every);
+  timer.unref();
+  return { wokeAt: look, stop: () => clearInterval(timer) };
+}
+
 /** gp claude signin-buzz */
 export async function signinBuzz(out, deps = {}) {
   const s = await (deps.settings ?? settings)();
@@ -601,8 +643,10 @@ export async function signinBuzz(out, deps = {}) {
   const tools = deps.tools ?? buzzTools({ url: s.relay, signer: s.signer, authTag: s.authTag, owner: s.owner, Client: RelayClient, dm: (who) => openDm({ owner: who, relay: s.relay, authTag: s.authTag }) });
   const log = (line) => process.stderr.write(`${new Date().toISOString()} gp-signin: ${line}\n`);
   out.header();
+  const watch = wakeWatch();
   const end = await wait({
     tools,
+    wokeAt: watch.wokeAt,
     startLogin: deps.startLogin ?? makeLogin({ login }),
     // In a change the agent is signed in all along: the new sign-in's own end is what counts.
     signedIn: deps.signedIn ?? (change ? () => false : signedInFast),
@@ -616,6 +660,7 @@ export async function signinBuzz(out, deps = {}) {
     silent: silentBefore(L.hosted),
     ...(deps.timing ?? {}),
   });
+  watch.stop();
   rmSync(L.signinChange, { force: true });
   out.kv("SIGNIN", end);
   return 0;
